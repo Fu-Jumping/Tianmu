@@ -923,10 +923,15 @@ final class EvaluationVideoCanonEntry {
         }
 
         private AgentException refuse(String role, String model, long bytes) {
+            return refuse(STOPPED, role, model, bytes,
+                    "the pairing entry is stopped; the dispatch never reaches the ledger or the wire");
+        }
+
+        private AgentException refuse(String code, String role, String model, long bytes, String message) {
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("at", Instant.now().toString());
             row.put("pid", ProcessHandle.current().pid());
-            row.put("code", STOPPED);
+            row.put("code", code);
             row.put("role", role);
             row.put("model", model);
             row.put("payload_bytes", bytes);
@@ -938,7 +943,22 @@ final class EvaluationVideoCanonEntry {
                 throw new AgentException("STOP_REFUSAL_WRITE_FAILED",
                         "the stopped dispatch could not be recorded; nothing was sent");
             }
-            return new AgentException(STOPPED, "the pairing entry is stopped; the dispatch never reaches the ledger or the wire");
+            return new AgentException(code, message);
+        }
+
+        @Override
+        public void beforeFeedbackAttempt(int attempt) {
+            if (attempt > 1)
+                throw refuse("AUTOMATIC_RETRY_REFUSED", "analysis", "", 0,
+                        "automatic_retry=false refuses feedback retry attempt " + attempt);
+        }
+
+        @Override
+        public EvaluationFeeGate.AnalysisRetry planAnalysisRetry(
+                com.tianmu.agent.model.TransportFault fault,
+                com.tianmu.agent.model.ModelRecovery.CallAttempt attempt,
+                int durableAttempt, int productionMaxAttempts, long remainingMillis) {
+            return new EvaluationFeeGate.AnalysisRetry(1, 0, "AUTOMATIC_RETRY_DISABLED", false);
         }
 
         @Override
@@ -1087,5 +1107,7 @@ final class EvaluationVideoCanonEntry {
                 "rerank is a paid exit without a fee gate and must stay off");
         assertTrue(!environment.getProperty("agent.feedback.milvus.enabled", Boolean.class, false),
                 "the vector store is an external exit and must stay off in the frozen-source pair");
+        assertEquals(1, environment.getProperty("agent.feedback.runtime.max-attempts", Integer.class, 3),
+                "automatic_retry=false requires agent.feedback.runtime.max-attempts=1");
     }
 }

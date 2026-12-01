@@ -49,6 +49,7 @@ import static org.junit.jupiter.api.Assertions.*;
         "agent.feedback.compression.enabled=false",
         "agent.feedback.embedding.enabled=false",
         "agent.feedback.rerank.enabled=false",
+        "agent.feedback.runtime.max-attempts=1",
         "agent.video.asr.enabled=false",
         "agent.video.enabled=true",
         "agent.video.provider=minimax",

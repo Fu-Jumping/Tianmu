@@ -271,9 +271,18 @@ final class EvaluationAOnlyCanonEntry {
         private final List<Map<String, Object>> recorded = new CopyOnWriteArrayList<>();
 
         AOnlyAdmission(EvaluationFeeLedger ledger) {
+            this(ledger, EvaluationVideoCanonEvidence.ROOT);
+        }
+
+        AOnlyAdmission(EvaluationFeeLedger ledger, Path root) {
             this.ledger = ledger;
-            this.refusals = EvaluationVideoCanonEvidence.requireOwned(
-                    EvaluationVideoCanonEvidence.ROOT.resolve("config").resolve("refusals.jsonl"));
+            Path normalizedRoot = root.toAbsolutePath().normalize();
+            Path refusal = normalizedRoot.resolve("config").resolve("refusals.jsonl").normalize();
+            if (!refusal.startsWith(normalizedRoot))
+                throw new IllegalStateException("refusal evidence outside the root: " + refusal);
+            this.refusals = root.equals(EvaluationVideoCanonEvidence.ROOT)
+                    ? EvaluationVideoCanonEvidence.requireOwned(refusal)
+                    : refusal;
             try {
                 Files.createDirectories(refusals.getParent());
             } catch (IOException error) {
@@ -317,6 +326,21 @@ final class EvaluationAOnlyCanonEntry {
                 throw new IllegalStateException("cannot record the refusal", error);
             }
             return new AgentException(code, why);
+        }
+
+        @Override
+        public void beforeFeedbackAttempt(int attempt) {
+            if (attempt > 1)
+                throw refuse("AUTOMATIC_RETRY_REFUSED", "", "analysis", 0,
+                        "automatic_retry=false refuses feedback retry attempt " + attempt);
+        }
+
+        @Override
+        public EvaluationFeeGate.AnalysisRetry planAnalysisRetry(
+                com.tianmu.agent.model.TransportFault fault,
+                com.tianmu.agent.model.ModelRecovery.CallAttempt attempt,
+                int durableAttempt, int productionMaxAttempts, long remainingMillis) {
+            return new EvaluationFeeGate.AnalysisRetry(1, 0, "AUTOMATIC_RETRY_DISABLED", false);
         }
 
         @Override
@@ -755,5 +779,7 @@ final class EvaluationAOnlyCanonEntry {
                 "embedding is a paid exit without a fee gate and must stay off");
         assertTrue(!environment.getProperty("agent.feedback.rerank.enabled", Boolean.class, false),
                 "rerank is a paid exit without a fee gate and must stay off");
+        assertEquals(1, environment.getProperty("agent.feedback.runtime.max-attempts", Integer.class, 3),
+                "automatic_retry=false requires agent.feedback.runtime.max-attempts=1");
     }
 }

@@ -36,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
         "agent.feedback.embedding.enabled=false",
         "agent.feedback.milvus.enabled=false",
         "agent.feedback.rerank.enabled=false",
+        "agent.feedback.runtime.max-attempts=1",
         "agent.feedback.model-timeout=120s",
         "agent.video.asr.enabled=false",
         "agent.video.enabled=true",

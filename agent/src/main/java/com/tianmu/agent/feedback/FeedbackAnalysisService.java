@@ -171,7 +171,8 @@ public final class FeedbackAnalysisService {
             com.tianmu.agent.evaluation.admission.EvaluationFeeGate.feedbackFailed(e.code(),diagnosticReason(e),diagnosticStage(work));
             com.tianmu.agent.harness.trace.TraceAttributes.apply(io.opentelemetry.api.trace.Span.current(),Map.of("analysis.result_accepted",false,"analysis.validation_issue",e.correction().issue()));
             if(token.cancelled())store.cancel(id);
-            else if(work!=null && input!=null)store.retry(work,e.code(),retryAt(work),3,
+            else if(work!=null && input!=null && work.attempts()<governance.maxAttempts())
+                store.retry(work,e.code(),retryAt(work),governance.maxAttempts(),
                     objects.put(id,new Input(input.kind(),input.groups(),input.children(),null,nextCorrection(input,e.correction()))));
             else store.fail(id,e.code());
             return Optional.of(e);
@@ -207,7 +208,7 @@ public final class FeedbackAnalysisService {
                 else if(plan!=null && !plan.retryable())
                     store.transitionClaim(work,Phase.FAILED,plan.reason());
                 else if(Set.of("BUSINESS_TIMEOUT","BUSINESS_UNAVAILABLE","OBJECT_STORE_UNAVAILABLE","STORAGE_UNAVAILABLE").contains(e.code()))
-                    store.retry(work,e.code(),retryAt(work),3);
+                    store.retry(work,e.code(),retryAt(work),governance.maxAttempts());
                 else store.transitionClaim(work,Phase.FAILED,e.code());
                 return Optional.of(e);
             }
