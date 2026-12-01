@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.*;
 
 class FeedbackNarrativeRetryTest {
+    private static final LocalDateTime WINDOW_START = LocalDate.now(DanmakuTypes.ZONE).minusDays(2).atStartOfDay();
     @Test void durableScheduleHonoursTheStatedIntervalAndRefusesWhatItCannotWait(){
         // A stated interval inside the logical call is used exactly, so the durable retry and the
         // row that recorded it can never disagree.
@@ -42,7 +43,7 @@ class FeedbackNarrativeRetryTest {
         var source=new FeedbackSnapshotPort(){
             public void authorize(AccessScope caller,long video){}
             public Receipt export(Request request,AccessScope caller,CallControl control,java.util.function.Consumer<List<Unit>> sink){
-                var at=Instant.parse("2026-11-01T01:00:00Z");
+                var at=WINDOW_START.plusHours(9).atZone(DanmakuTypes.ZONE).toInstant();
                 sink.accept(List.of(new Unit("C:1",Source.COMMENT,"1","我补充背景说明","",true,null,"author",at),
                         new Unit("C:2",Source.COMMENT,"2","不加配乐更自然","",false,null,"viewer1",at),
                         new Unit("C:3",Source.COMMENT,"3","轻一点的配乐更好","",false,null,"viewer2",at)));
@@ -61,7 +62,7 @@ class FeedbackNarrativeRetryTest {
         var policy=FeedbackPolicy.defaults();var service=new FeedbackAnalysisService(jobs,objects,source,model,policy);
         var prep=new FeedbackPreparationService(service,new MemoryFeedbackPreparationStore(),objects,policy,new FeedbackClusters(null,null));
         var owner=new AccessScope("t","u",Set.of(1001L));var deadline=Instant.now().plusSeconds(20);
-        var request=new Request(new DanmakuTypes.Query(1001,LocalDateTime.of(2026,11,1,0,0),LocalDateTime.of(2026,11,2,0,0)),Set.of(Source.COMMENT),Grounding.FEEDBACK_ONLY,null,null,FeedbackPreparationService.VERSION);
+        var request=new Request(new DanmakuTypes.Query(1001,WINDOW_START,WINDOW_START.plusDays(1)),Set.of(Source.COMMENT),Grounding.FEEDBACK_ONLY,null,null,FeedbackPreparationService.VERSION);
         var job=prep.request(UUID.randomUUID(),owner,request,null,deadline,Source.COMMENT);var token=new CancellationToken();
         prep.advance(job.id(),FeedbackPreparationStore.Step.SNAPSHOT,token);prep.advance(job.id(),FeedbackPreparationStore.Step.COMMENT,token);
         prep.startReport(job.id(),owner,new CallControl(deadline,token));service.advance(job.id());
