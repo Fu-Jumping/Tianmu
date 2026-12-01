@@ -145,6 +145,7 @@ public final class DeepSeekClient {
                 for(var message:messages){var copy=new LinkedHashMap<String,Object>(message);if("assistant".equals(copy.get("role")))copy.putIfAbsent("reasoning_content","");replay.add(copy);}
                 messages=replay;
             }
+            if(!supportsThinking && nativeTools!=null)messages=foldSystemPrefix(messages);
             requestBody.put("model",model);requestBody.put("messages",messages);if(supportsThinking)requestBody.put("thinking",Map.of("type",thinking?"enabled":"disabled"));
             requestBody.put("temperature",0);requestBody.put("stream",streaming);
             if(streaming)requestBody.put("stream_options",Map.of("include_usage",true));requestBody.put("max_tokens",maxTokens);
@@ -246,6 +247,7 @@ public final class DeepSeekClient {
         try(var registration=control.cancellation().onCancel(close)){
             var response=future.get(remaining,TimeUnit.MILLISECONDS);body.set(response.body());control.checkpoint();if(!Instant.now().isBefore(control.deadline()))throw unavailable();
             TraceAttributes.apply(Span.current(),Map.of("model.http_status",response.statusCode()));
+            if(response.statusCode()==400){try{captureRejection(response.body().readNBytes(4097));}catch(IOException ignored){}}
             if(response.statusCode()==401||response.statusCode()==403)throw new AgentException("MODEL_AUTH_FAILED","Provider authentication failed");
             if(response.statusCode()==402){quotaBlockedUntil=System.nanoTime()+QUOTA_COOLDOWN_NANOS;throw new AgentException("MODEL_QUOTA_EXHAUSTED","Model quota exhausted");}
             if(response.statusCode()!=200)throw unavailable();
@@ -282,6 +284,7 @@ public final class DeepSeekClient {
                 catch (CancellationException e) { control.checkpoint(); throw unavailable(); }
                 control.checkpoint();
                 TraceAttributes.apply(Span.current(), Map.of("model.http_status", response.statusCode(), "model.response_ms", Math.max(0, (System.nanoTime() - requestStarted) / 1_000_000)));
+                if (response.statusCode() == 400) captureRejection(response.body());
                 if (response.statusCode() == 401 || response.statusCode() == 403)
                     throw new AgentException("MODEL_AUTH_FAILED", "Model provider authentication failed");
                 if(response.statusCode()==402){
@@ -295,6 +298,46 @@ public final class DeepSeekClient {
         } catch (AgentException e) { throw e; }
         catch (Exception e) { control.checkpoint(); throw unavailable(); }
         finally{TraceAttributes.apply(Span.current(),Map.of("model.response_ms",Math.max(0,(System.nanoTime()-requestStarted)/1_000_000)));}
+    }
+    private static List<? extends Map<String, ?>> foldSystemPrefix(List<? extends Map<String, ?>> messages) {
+        int systemCount = 0;
+        boolean needsFold = false;
+        for (int i = 0; i < messages.size(); i++) {
+            var message = messages.get(i);
+            if ("system".equals(message.get("role")) && message.get("content") instanceof String) {
+                systemCount++;
+                if (i > 0 || systemCount > 1) needsFold = true;
+            }
+        }
+        if (!needsFold) return messages;
+        var instructions = new StringJoiner("\n\n");
+        var normalized = new ArrayList<Map<String, ?>>(messages.size());
+        for (var message : messages) {
+            if ("system".equals(message.get("role")) && message.get("content") instanceof String content)
+                instructions.add(content);
+            else normalized.add(message);
+        }
+        normalized.add(0, Map.of("role", "system", "content", instructions.toString()));
+        return normalized;
+    }
+    private void captureRejection(byte[] body) {
+        if (body == null || body.length == 0 || body.length > 4096) return;
+        try {
+            JsonNode response = mapper.readTree(body);
+            if (response == null) return;
+            JsonNode error = response.path("error");
+            if (!error.isObject()) error = response;
+            Map<String, String> diagnostic = new LinkedHashMap<>();
+            for (String field : List.of("code", "type", "param", "message")) {
+                JsonNode value = error.path(field);
+                if (value.isTextual() || value.isNumber()) {
+                    String safe = value.asText().replace(config.apiKey(), "[REDACTED]");
+                    diagnostic.put(field, safe.substring(0, Math.min(safe.length(), 512)));
+                }
+            }
+            if (!diagnostic.isEmpty())
+                TraceDetails.capture("provider_output", diagnostic, "MODEL_PROVIDER_REJECTION");
+        } catch (IOException | RuntimeException ignored) { /* Keep the original HTTP rejection. */ }
     }
     private AgentException unavailable() { return new AgentException("MODEL_UNAVAILABLE","Model response unavailable"); }
 }

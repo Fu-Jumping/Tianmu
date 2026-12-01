@@ -37,12 +37,14 @@ class QwenFeedbackEmbeddingTest {
     }
     @Test void rateLimitAndCredentialErrorsDoNotLeakProviderBody(){
         response="test-only-token";
-        for(int code:List.of(429,401,403,302)){
+        for(int code:List.of(429,401,403,302,400,503)){
             status=code;var failure=assertThrows(AgentException.class,()->embedding.embed(List.of("x"),control()));
             assertFalse(failure.getMessage().contains("test-only-token"));
-            assertEquals(code==429?"EMBEDDING_RATE_LIMITED":code==401 || code==403?"EMBEDDING_AUTH_FAILED":"EMBEDDING_UNAVAILABLE",failure.code());
+            String expected=code==429?"EMBEDDING_RATE_LIMITED":code==401 || code==403?"EMBEDDING_AUTH_FAILED":code==400?"EMBEDDING_REQUEST_REJECTED":"EMBEDDING_UNAVAILABLE";
+            assertEquals(expected,failure.code());
+            if(code==400 || code==503 || code==302)assertTrue(failure.getMessage().contains("HTTP "+code));
         }
-        assertEquals(4,requests.size());
+        assertEquals(6,requests.size());
     }
     @Test void inputBudgetsAndCancellationPrecedeDispatch(){
         assertThrows(IllegalArgumentException.class,()->embedding.embed(Collections.nCopies(21,"x"),control()));
@@ -59,5 +61,15 @@ class QwenFeedbackEmbeddingTest {
         response=json.writeValueAsString(Map.of("model","qwen3.7-text-embedding","data",List.of(row(0,1))));
         assertEquals(256,standardSmall.embed(List.of("画面清晰"),control()).get(0).size());
         assertEquals("qwen3.7-text-embedding",requests.get(0).path("model").asText());
+    }
+    @Test void siliconFlowEmbeddingProfileRequires2560DimensionsAndIsolatesCacheVersion()throws Exception {
+        String endpoint="http://127.0.0.1:"+server.getAddress().getPort()+"/embeddings";
+        var siliconFlow=new QwenFeedbackEmbedding(endpoint,"test-only-token","Qwen/Qwen3-Embedding-4B","test-20261105",2560,json);
+        assertEquals(2560,siliconFlow.dimension());assertNotEquals(embedding.version(),siliconFlow.version());
+        assertThrows(IllegalArgumentException.class,()->new QwenFeedbackEmbedding(endpoint,"test-only-token","Qwen/Qwen3-Embedding-4B","test-20261105",256,json));
+        var vector=new ArrayList<>(Collections.nCopies(2560,0f));vector.set(0,1f);
+        response=json.writeValueAsString(Map.of("model","Qwen/Qwen3-Embedding-4B","data",List.of(Map.of("index",0,"embedding",vector))));
+        assertEquals(2560,siliconFlow.embed(List.of("声音太小"),control()).get(0).size());
+        assertEquals("Qwen/Qwen3-Embedding-4B",requests.get(0).path("model").asText());
     }
 }
