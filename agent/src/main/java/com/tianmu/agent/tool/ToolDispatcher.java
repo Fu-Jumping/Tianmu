@@ -93,7 +93,9 @@ public class ToolDispatcher {
     }
     /** All individual admissions succeeded; only this combination cannot safely suspend together. */
     public static final class BatchAdmissionRejected extends AgentException {
-        public BatchAdmissionRejected(){super("INVALID_TOOL_BATCH","Run tools from different suspension groups in separate model turns; do not repeat this mixed batch.");}
+        private static final String DEFAULT_HINT = "Run tools from different suspension groups in separate model turns; do not repeat this mixed batch.";
+        public BatchAdmissionRejected(){this(DEFAULT_HINT);}
+        public BatchAdmissionRejected(String hint){super("INVALID_TOOL_BATCH",hint);}
     }
     public static final class BatchInputRejected extends AgentException {
         public BatchInputRejected(){super("INVALID_ARGUMENTS","Correct the arguments using the declared tool schema; no handler has executed.");}
@@ -111,7 +113,13 @@ public class ToolDispatcher {
         if(calls.stream().anyMatch(c->registry.get(c.name()).suspensionGroup()!=null)) {
             if(calls.stream().map(ToolCall::name).distinct().count()!=calls.size())
                 throw new AgentException("INVALID_DECISION","Source preparation batches contain one call per selected source only");
-            if(!sharedSuspension(calls,run))throw new BatchAdmissionRejected();
+            if(!sharedSuspension(calls,run)) {
+                boolean videoAndFeedback = calls.stream().anyMatch(call -> call.name().equals("analyze_video_content"))
+                        && calls.stream().anyMatch(call -> "feedback-sources".equals(registry.get(call.name()).suspensionGroup()));
+                throw new BatchAdmissionRejected(videoAndFeedback
+                        ? "No tool in this batch ran. First call analyze_video_content alone and obtain its evidence. Then call analyze_comments and analyze_danmaku for the selected sources."
+                        : BatchAdmissionRejected.DEFAULT_HINT);
+            }
         }
     }
     public ToolResult execute(ToolCall call, RunState run) {

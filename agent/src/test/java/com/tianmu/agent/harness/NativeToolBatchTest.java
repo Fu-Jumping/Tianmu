@@ -38,6 +38,11 @@ class NativeToolBatchTest {
                 assertTrue(f.recording.spans.stream().noneMatch(s->s.getName().equals("agent.tool")));
                 assertEquals(List.of("video-1","comments-1"),context.exchanges().stream().map(e->e.call().providerCallId()).toList());
                 assertTrue(context.exchanges().stream().allMatch(e->e.result().data().get("error_code").equals("INVALID_TOOL_BATCH") && e.result().evidenceId()==null && e.result().pending()==null));
+                assertTrue(context.exchanges().stream().allMatch(e->{
+                    @SuppressWarnings("unchecked") var validation=(Map<String,Object>)e.result().data().get("batch_validation");
+                    String hint=String.valueOf(validation.get("hint"));
+                    return hint.contains("No tool in this batch ran") && hint.contains("First call analyze_video_content alone");
+                }));
                 var json=new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules();
                 var client=new com.tianmu.agent.model.deepseek.DeepSeekClient(new com.tianmu.agent.model.deepseek.DeepSeekProperties(java.net.URI.create("http://localhost"),"test","fixture","fixture",Duration.ofSeconds(2),384,1536),json);
                 var messages=json.valueToTree(client.harnessMessages("rules",context));
