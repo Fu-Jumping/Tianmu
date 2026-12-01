@@ -214,12 +214,12 @@ final class EvaluationVideoCanonEntry {
         var run = runs.create(PROMPT, scope);
         boolean gateUnloaded = false;
         List<Map<String, Object>> window = List.of();
-        if (Boolean.getBoolean("eval.a.cancel.after.launch")) {
-            long delay = Long.getLong("eval.a.cancel.after.millis", 250);
-            Thread.sleep(delay);
-            try { runs.cancel(run.id, scope); } catch (RuntimeException ignored) { }
-        }
         try {
+            if (Boolean.getBoolean("eval.a.cancel.after.launch")) {
+                long delay = Long.getLong("eval.a.cancel.after.millis", 250);
+                Thread.sleep(delay);
+                try { runs.cancel(run.id, scope); } catch (RuntimeException ignored) { }
+            }
             var reached = awaitLaunch(() -> run.snapshot().status(), launchSeconds);
             window = EvaluationVideoCanonLoopback.endWindow();
             String error = run.snapshot().errorCode();

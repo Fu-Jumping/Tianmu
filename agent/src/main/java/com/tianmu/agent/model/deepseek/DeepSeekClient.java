@@ -169,6 +169,7 @@ public final class DeepSeekClient {
                 for(var message:messages){var copy=new LinkedHashMap<String,Object>(message);if("assistant".equals(copy.get("role")))copy.putIfAbsent("reasoning_content","");replay.add(copy);}
                 messages=replay;
             }
+            if (!deepseekProtocol && nativeTools != null) messages = foldSystemPrefix(messages);
             requestBody.put("model",model);requestBody.put("messages",messages);
             if(deepseekProtocol)requestBody.put("thinking",Map.of("type",thinking?"enabled":"disabled"));
             // SiliconFlow slice: thinking stays off on every dispatch (both controllers symmetric).
@@ -346,6 +347,14 @@ public final class DeepSeekClient {
             var response=future.get(remaining,TimeUnit.MILLISECONDS);body.set(response.body());control.checkpoint();
             if(!Instant.now().isBefore(control.deadline()))throw failure("MODEL_UNAVAILABLE","Model response deadline exceeded",com.tianmu.agent.model.TransportFault.Kind.WAIT_TIMEOUT,0,-1,started);
             TraceAttributes.apply(Span.current(),Map.of("model.http_status",response.statusCode()));
+            if (response.statusCode() == 400) {
+                try {
+                    captureRejection(response.body().readNBytes(4097));
+                } catch (IOException ignored) {
+                    // The provider error body is optional diagnostic data.
+                }
+                control.checkpoint();
+            }
             requireSuccess(response.statusCode(),response.headers(),started,"MODEL_UNAVAILABLE","MODEL_UNAVAILABLE");
             // A 200 on a stream means the provider accepted the request and may already have produced
             // (and billed) tokens, so no later break may be re-sent under this logical call.
@@ -396,6 +405,7 @@ public final class DeepSeekClient {
                 catch (java.util.concurrent.ExecutionException e) { control.checkpoint(); throw transport(e.getCause(), requestStarted); }
                 control.checkpoint();
                 TraceAttributes.apply(Span.current(), Map.of("model.http_status", response.statusCode(), "model.response_ms", millis(requestStarted)));
+                if (response.statusCode() == 400) captureRejection(response.body());
                 requireSuccess(response.statusCode(), response.headers(), requestStarted, "MODEL_UNAVAILABLE", "MODEL_REQUEST_REJECTED");
                 return parse(response.body(), requestStarted);
             }
@@ -521,6 +531,46 @@ public final class DeepSeekClient {
             }
         }
         control.checkpoint();
+    }
+    private static List<? extends Map<String, ?>> foldSystemPrefix(List<? extends Map<String, ?>> messages) {
+        int systemCount = 0;
+        boolean needsFold = false;
+        for (int i = 0; i < messages.size(); i++) {
+            var message = messages.get(i);
+            if ("system".equals(message.get("role")) && message.get("content") instanceof String) {
+                systemCount++;
+                if (i > 0 || systemCount > 1) needsFold = true;
+            }
+        }
+        if (!needsFold) return messages;
+        var instructions = new StringJoiner("\n\n");
+        var normalized = new ArrayList<Map<String, ?>>(messages.size());
+        for (var message : messages) {
+            if ("system".equals(message.get("role")) && message.get("content") instanceof String content)
+                instructions.add(content);
+            else normalized.add(message);
+        }
+        normalized.add(0, Map.of("role", "system", "content", instructions.toString()));
+        return normalized;
+    }
+    private void captureRejection(byte[] body) {
+        if (body == null || body.length == 0 || body.length > 4096) return;
+        try {
+            JsonNode response = mapper.readTree(body);
+            if (response == null) return;
+            JsonNode error = response.path("error");
+            if (!error.isObject()) error = response;
+            Map<String, String> diagnostic = new LinkedHashMap<>();
+            for (String field : List.of("code", "type", "param", "message")) {
+                JsonNode value = error.path(field);
+                if (value.isTextual() || value.isNumber()) {
+                    String safe = value.asText().replace(config.apiKey(), "[REDACTED]");
+                    diagnostic.put(field, safe.substring(0, Math.min(safe.length(), 512)));
+                }
+            }
+            if (!diagnostic.isEmpty())
+                TraceDetails.capture("provider_output", diagnostic, "MODEL_PROVIDER_REJECTION");
+        } catch (IOException | RuntimeException ignored) { /* Keep the original HTTP rejection. */ }
     }
     private AgentException unavailable() { return new AgentException("MODEL_UNAVAILABLE","Model response unavailable"); }
 }

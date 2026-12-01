@@ -95,7 +95,9 @@ public class ToolDispatcher {
     }
     /** All individual admissions succeeded; only this combination cannot safely suspend together. */
     public static final class BatchAdmissionRejected extends AgentException {
-        public BatchAdmissionRejected(){super("INVALID_TOOL_BATCH","Run tools from different suspension groups in separate model turns; do not repeat this mixed batch.");}
+        private static final String DEFAULT_HINT = "Run tools from different suspension groups in separate model turns; do not repeat this mixed batch.";
+        public BatchAdmissionRejected(){this(DEFAULT_HINT);}
+        public BatchAdmissionRejected(String hint){super("INVALID_TOOL_BATCH",hint);}
     }
     /**
      * One named member of the batch failed its declared schema. The member and the exact
@@ -128,7 +130,13 @@ public class ToolDispatcher {
         if(calls.stream().anyMatch(c->registry.get(c.name()).suspensionGroup()!=null)) {
             if(calls.stream().map(ToolCall::name).distinct().count()!=calls.size())
                 throw new AgentException("INVALID_DECISION","Source preparation batches contain one call per selected source only");
-            if(!sharedSuspension(calls,run))throw new BatchAdmissionRejected();
+            if(!sharedSuspension(calls,run)) {
+                boolean videoAndFeedback = calls.stream().anyMatch(call -> call.name().equals("analyze_video_content"))
+                        && calls.stream().anyMatch(call -> "feedback-sources".equals(registry.get(call.name()).suspensionGroup()));
+                throw new BatchAdmissionRejected(videoAndFeedback
+                        ? "No tool in this batch ran. First call analyze_video_content alone and obtain its evidence. Then call analyze_comments and analyze_danmaku for the selected sources."
+                        : BatchAdmissionRejected.DEFAULT_HINT);
+            }
         }
     }
     public ToolResult execute(ToolCall call, RunState run) {
@@ -452,9 +460,9 @@ public class ToolDispatcher {
             if(!job.runId().equals(run.id))throw new AgentException("INVALID_EVIDENCE","Sources belong to another run");
             job=preparation.startReport(jobId,run.owner,run.callControl());
             if(job.phase()==com.tianmu.agent.core.FeedbackAnalysis.Phase.READY){
-                var asset=feedback.asset(job.id(),run.owner,request);var ev=bindFeedback(run,asset);var report=saveReport(ev.id(),feedback.report(asset));
-                return new ToolResult(tool.name(),Map.of("status","READY","artifact_id",report.artifactId(),"url",report.url()),ev.id(),
-                        new Answer((asset.model().equals("demo-scripted-feedback")?"【模拟数据】":"")+"反馈报告已生成并保存。\n[查看 HTML 报告]("+report.url()+")（需登录鉴权）",List.of(ev.id())));
+                var asset=feedback.asset(job.id(),run.owner,request);var ev=bindFeedback(run,asset);var document=feedback.reportDocument(asset);
+                var report=saveReport(ev.id(),com.tianmu.agent.feedback.FeedbackReportRenderer.render(document));
+                return document.immediateResult(tool.name(),report,ev.id());
             }
             if(!com.tianmu.agent.feedback.MemoryFeedbackJobStore.active(job.phase()))throw new AgentException("ANALYSIS_NOT_READY","Report cannot proceed");
             return new ToolResult(tool.name(),Map.of("status","PENDING","operation_id",job.id().toString()),null,null,com.tianmu.agent.core.PendingOperation.bounded(job.id(),"feedback-report",job.deadline(),run.deadline()));
