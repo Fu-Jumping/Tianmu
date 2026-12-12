@@ -78,9 +78,13 @@ public final class AnalysisSourceSelection {
                 match.group(1) + (match.group(2).equals("留言") ? "评论" : "评论和弹幕"));
         boolean only = SOURCE_ONLY.matcher(scope).find();
         boolean excludesVideo = VIDEO_EXCLUSION.matcher(scope).find();
-        boolean bothTextSources = scope.contains("评论") && scope.contains("弹幕");
+        boolean comments = scope.contains("评论");
+        boolean danmaku = scope.contains("弹幕");
+        boolean bothTextSources = comments && danmaku;
         boolean excludesText = TEXT_SOURCE_EXCLUSION.matcher(scope).find();
-        boolean explicit = only || excludesVideo || bothTextSources || ALL_SOURCES.matcher(scope).find() || excludesText;
+        boolean missingNamedSource = comments && !planned.contains(COMMENT) || danmaku && !planned.contains(DANMAKU);
+        boolean explicit = only || excludesVideo || bothTextSources || ALL_SOURCES.matcher(scope).find()
+                || excludesText || missingNamedSource;
         var selected = explicit ? select(scope, new AnalysisContract(planned, report)).sources() : planned;
         if (excludesVideo && !only && !excludesText) {
             var withPlannedText = EnumSet.copyOf(selected);
@@ -90,7 +94,8 @@ public final class AnalysisSourceSelection {
         boolean defaultVideo = report && (selected.contains(COMMENT) || selected.contains(DANMAKU))
                 && SUBSTANTIVE_DEFECT.matcher(scope).find() && JOKES.matcher(scope).find()
                 && DISTINGUISH.matcher(scope).find();
-        if ((planned.contains(VIDEO) || defaultVideo) && !only && !excludesVideo && !selected.contains(VIDEO)) {
+        if ((planned.contains(VIDEO) && !missingNamedSource || defaultVideo)
+                && !only && !excludesVideo && !selected.contains(VIDEO)) {
             var withVideo = EnumSet.copyOf(selected);
             withVideo.add(VIDEO);
             return withVideo;

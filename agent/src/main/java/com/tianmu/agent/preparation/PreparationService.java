@@ -388,7 +388,7 @@ public class PreparationService implements AutoCloseable {
             var emotion = readyEmotion(run, emotionBranch, emotionEnd, degraded, skipped);
             return harness.stage(run, "agent.prepare.merge", null, null, Map.of("node.type", "ROUTING"), () -> {
                 var prepared = new AiFirstTaskPlanner(meaning).resolve(input, plan, context, explicitId, id ->
-                        contextResolver.plannerDuration(id, run.owner,
+                        contextResolver.plannerPage(id, run.owner,
                                 run.callControl(deadline(run, runPolicy.understandingTimeout()), run.cancellation())));
                 var spec = prepared.specification();
                 var recognition = prepared.recognition();

@@ -61,6 +61,22 @@ public final class TaskTimeText {
     private static final Pattern UNTIL_NOW = Pattern.compile("(?:(?:从|自)\\s*)?(\\d{4}-\\d{2}-\\d{2})\\s*(?:(?:到|至)\\s*(?:现在|目前|如今|至今)|至今|以来)");
     private static final Pattern UNPARSED_SPOKEN_TIME = Pattern.compile("(?:刚发视频)?头[0-9〇零一二两三四五六七八九十]{1,2}天|(?:从\\s*)?上个月?底|(?:从\\s*)?\\d{1,2}月初|(?:从\\s*)?上(?:周|礼拜)[一二三四五六日天]?");
     private static final String AMOUNT = "[0-9]+|[一二两三四五六七八九十]{1,3}";
+    private static final Pattern PUBLICATION_DAYS = Pattern.compile(
+            "(?:刚刚?)?(?:发(?:布|出(?:来)?)?|上线|上传|投稿)(?:视频)?(?:之后|以后|后|起)?[的\\s]*"
+                    + "(?:头|最初|前|首)\\s*(" + AMOUNT + ")\\s*天");
+
+    static OptionalInt publicationDays(String text) {
+        var match = PUBLICATION_DAYS.matcher(text);
+        if (!match.find()) return OptionalInt.empty();
+        int days = number(match.group(1));
+        if (days < 1 || days > 30 || match.find())
+            throw new IllegalArgumentException("Expected one publication window of 1 to 30 days");
+        return OptionalInt.of(days);
+    }
+
+    static String withoutPublicationDays(String text) {
+        return PUBLICATION_DAYS.matcher(text).replaceAll(" ");
+    }
     private static final Pattern METRIC_RECENT_DAYS = Pattern.compile("(?:过去|最近|近)\\s*(?:([0-9]+|七)\\s*天|([0-9]+|一|两)\\s*周|半\\s*个\\s*月)");
     private static final Pattern RECENT_DAYS = Pattern.compile("(?:过去|最近|近)\\s*(?:这\\s*)?"
             + "(?:(" + AMOUNT + ")\\s*天|(" + AMOUNT + ")\\s*周|(半|一)\\s*个?\\s*月)"

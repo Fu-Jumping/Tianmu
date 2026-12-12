@@ -7,6 +7,7 @@ import com.tianmu.agent.core.AnalysisContract.Source;
 import com.tianmu.agent.core.PreparationTypes.*;
 import com.tianmu.agent.core.TaskTypes.Specification;
 import com.tianmu.agent.query.VideoSearchPort;
+import com.tianmu.agent.query.VideoPagePort;
 import java.time.*;
 import java.time.temporal.TemporalAdjusters;
 import java.util.*;
@@ -48,7 +49,13 @@ final class AiFirstTaskPlanner {
     }
 
     record Outcome(IntentRecognition recognition, Specification specification, String clarification, String reason) {}
-    private record Target(long id, String provenance, Long durationMs) {}
+    private record Target(long id, String provenance, Long durationMs, Instant publishedAt) {
+        static Target fromPage(long id, String provenance, VideoPagePort.Page page) {
+            if (page == null || !Long.toString(id).equals(page.videoId()))
+                return new Target(id, provenance, null, null);
+            return new Target(id, provenance, page.durationMs(), page.publishedAt());
+        }
+    }
 
     static List<Long> explicitVideoIds(String query) {
         return DanmakuTarget.matcher(query).results().map(match -> {
@@ -63,7 +70,7 @@ final class AiFirstTaskPlanner {
     }
 
     Outcome resolve(Input input, PreparationPlan plan, PlannerContext context, Long explicit,
-                    LongFunction<Long> durationLookup) {
+                    LongFunction<VideoPagePort.Page> pageLookup) {
         var recognition = IntentCandidateCatalog.validate(input,
                 new IntentRecognition(Intent.UNKNOWN, plan.primary(), plan.related(), input.intentCandidates()));
         var candidates = context.candidates().items();
@@ -143,7 +150,7 @@ final class AiFirstTaskPlanner {
 
         PlanPlaybackRange playback;
         try {
-            playback = sources.contains(Source.VIDEO) ? playback(input, plan, target, report, durationLookup) : null;
+            playback = sources.contains(Source.VIDEO) ? playback(input, plan, target, report, pageLookup) : null;
         } catch (IllegalArgumentException invalid) {
             return clarify(recognition, "请给出片长内的播放起止位置，单次最多看 120 秒。", "INVALID_PLAYBACK_RANGE");
         }
@@ -169,7 +176,7 @@ final class AiFirstTaskPlanner {
         }
         DanmakuTypes.Query dates;
         try {
-            dates = feedbackRange(input, plan.timeRange(), id, playback != null);
+            dates = feedbackRange(input, plan.timeRange(), target, playback != null, pageLookup);
         } catch (AgentException invalid) {
             if (!"DATE_OUT_OF_RANGE".equals(invalid.code())) throw invalid;
             return clarify(recognition, TaskTimeText.REPORT_TIME_GUIDANCE, "INVALID_TIME_RANGE");
@@ -196,18 +203,19 @@ final class AiFirstTaskPlanner {
         var prior = input.memory().focus();
         Long pageId = page == null ? null : Long.valueOf(page.videoId());
         if (explicit != null)
-            return new Target(explicit, "user_input", explicit.equals(pageId) ? context.pageDurationMs() : null);
+            return Target.fromPage(explicit, "user_input", context.pageMetadata());
         if (matched.size() == 1) {
             long id = matched.get(0);
-            return new Target(id, "owned_candidate", available.get(id).durationMs());
+            var candidate = available.get(id);
+            return new Target(id, "owned_candidate", candidate.durationMs(), candidate.publishedAt());
         }
         if (continuePrior && prior != null && prior.referenceVideoId() != null) {
             long id = Long.parseLong(prior.referenceVideoId());
             if (!input.scope().readableVideoIds().contains(id))
                 throw new AgentException("FORBIDDEN", "Previously discussed video is outside the authenticated scope");
-            return new Target(id, "prior_focus", Objects.equals(pageId, id) ? context.pageDurationMs() : null);
+            return Target.fromPage(id, "prior_focus", context.pageMetadata());
         }
-        return pageId != null && context.matchingPage() ? new Target(pageId, "page_context", context.pageDurationMs()) : null;
+        return pageId != null && context.matchingPage() ? Target.fromPage(pageId, "page_context", context.pageMetadata()) : null;
     }
 
     private Outcome draft(Input input, IntentRecognition recognition, Target target) {
@@ -237,7 +245,9 @@ final class AiFirstTaskPlanner {
         return inherited;
     }
 
-    private static DanmakuTypes.Query feedbackRange(Input input, PlanTimeRange candidate, long id, boolean hasPlayback) {
+    private static DanmakuTypes.Query feedbackRange(Input input, PlanTimeRange candidate, Target target,
+                                                    boolean hasPlayback, LongFunction<VideoPagePort.Page> pageLookup) {
+        long id = target.id();
         String text = QUOTED_TEXT.matcher(input.query()).replaceAll(" ");
         text = PUBLICATION_DATE.matcher(text).replaceAll(" ");
         if (hasPlayback) text = MARKED_PLAYBACK_CLOCK.matcher(text).replaceAll(" ");
@@ -245,7 +255,27 @@ final class AiFirstTaskPlanner {
         if (ONE_SIDED.matcher(text).find() && !END.matcher(text).find())
             throw new IllegalArgumentException("Missing end of feedback interval");
         var now = input.requestedAt().atZone(DanmakuTypes.ZONE).toLocalDateTime().withNano(0);
-        var requested = requestedFeedbackRange(text, input.businessDate(), now, id, hasPlayback);
+        var days = TaskTimeText.publicationDays(text);
+        var requested = requestedFeedbackRange(TaskTimeText.withoutPublicationDays(text),
+                input.businessDate(), now, id, hasPlayback);
+        if (days.isPresent()) {
+            Instant published = target.publishedAt();
+            if (published == null && target.durationMs() == null) {
+                try {
+                    published = Target.fromPage(id, target.provenance(), pageLookup.apply(id)).publishedAt();
+                } catch (AgentException unavailable) {
+                    if (!Set.of("BUSINESS_TIMEOUT", "BUSINESS_UNAVAILABLE").contains(unavailable.code())) throw unavailable;
+                }
+            }
+            if (published == null || TaskTimeText.hasAllTime(text))
+                throw new IllegalArgumentException("Missing publication time or conflicting time scope");
+            var start = published.atZone(DanmakuTypes.ZONE).toLocalDateTime().withNano(0);
+            var anchored = new DanmakuTypes.Query(id, start, start.plusDays(days.getAsInt()));
+            anchored.checkTime(input.requestedAt());
+            if (requested != null && !requested.equals(anchored))
+                throw new IllegalArgumentException("Conflicting publication and calendar ranges");
+            requested = anchored;
+        }
         if (requested == null && !TaskTimeText.hasAllTime(text) && TaskTimeText.hasVaguePublicationWindow(text))
             throw new IllegalArgumentException("Missing bounds for publication-relative feedback interval");
         boolean explicit = candidate != null && candidate.mode() == TimeMode.EXPLICIT;
@@ -340,7 +370,7 @@ final class AiFirstTaskPlanner {
     }
 
     private static PlanPlaybackRange playback(Input input, PreparationPlan plan, Target target, boolean report,
-                                               LongFunction<Long> durationLookup) {
+                                               LongFunction<VideoPagePort.Page> pageLookup) {
         var raw = VideoContentTask.playbackBounds(input.query(), target.id(), report);
         var bounds = plan.playbackRange();
         if (raw.isPresent()) {
@@ -354,7 +384,11 @@ final class AiFirstTaskPlanner {
             bounds = new PlanPlaybackRange(Math.max(0L, page.playbackMs() - 30_000L), page.playbackMs());
         }
         if (bounds == null) return null;
-        Long duration = target.durationMs() == null ? durationLookup.apply(target.id()) : target.durationMs();
+        Long duration = target.durationMs();
+        if (duration == null) {
+            var metadata = pageLookup.apply(target.id());
+            if (metadata != null) duration = metadata.durationMs();
+        }
         if (bounds.startMs() < 0 || bounds.endMs() <= bounds.startMs() || bounds.endMs() - bounds.startMs() > 120_000
                 || duration != null && duration > 0 && bounds.endMs() > duration)
             throw new IllegalArgumentException("Invalid playback bounds");

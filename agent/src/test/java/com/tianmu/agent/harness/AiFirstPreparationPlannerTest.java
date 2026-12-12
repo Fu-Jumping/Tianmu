@@ -308,11 +308,89 @@ class AiFirstPreparationPlannerTest {
         assertNull(vague.spec());
         assertEquals(Route.HARNESS, prepare("视频21刚上线那几天的评论，具体按昨天统计", null,
                 MemoryTypes.View.empty(), guessed).result.route());
-        assertEquals(Route.HARNESS, prepare("视频21刚发出来的头1天，做个评论报告", null,
-                MemoryTypes.View.empty(), guessed).result.route());
         var noInterval = prepare("视频21，是昨天发布的那条，做个评论报告", null,
                 MemoryTypes.View.empty(), report(List.of()));
         assertEquals(DanmakuTypes.ALL_TIME_START.toString(), noInterval.spec().conditions().get("start"));
+    }
+
+    @Test void firstPublicationDayStartsAtTheConfirmedVideoTimestamp() {
+        String question = "视频21刚发出来的头1天，做个评论报告";
+        var exact = new PlanTimeRange(TimeMode.EXPLICIT, "2026-11-07T14:32:05", "2026-11-08T14:32:05");
+        for (var guessed : Arrays.asList(ONE_DAY, ALL, null)) {
+            var invalid = prepare(question, null, MemoryTypes.View.empty(),
+                    plan("audience-report", List.of(), Set.of(Source.COMMENT), DeliveryMode.REPORT,
+                            "", guessed, null, false, false));
+            assertEquals(Route.CLARIFY, invalid.result.route());
+            assertEquals("INVALID_TIME_RANGE", invalid.result.request().resolution().clarificationReason());
+            assertNull(invalid.spec());
+        }
+        var correct = plan("audience-report", List.of(), Set.of(Source.COMMENT), DeliveryMode.REPORT,
+                "", exact, null, false, false);
+        for (var page : Arrays.asList(null, new RequestContext("21"), new RequestContext("22"))) {
+            var accepted = prepare(question, page, MemoryTypes.View.empty(), correct);
+            assertEquals(Route.HARNESS, accepted.result.route());
+            assertEquals("2026-11-07T14:32:05", accepted.spec().conditions().get("start"));
+            assertEquals("2026-11-08T14:32:05", accepted.spec().conditions().get("end"));
+        }
+        var unknown = prepare("视频22发布后头一天的评论", null, MemoryTypes.View.empty(), correct);
+        assertEquals("INVALID_TIME_RANGE", unknown.result.request().resolution().clarificationReason());
+        assertNull(unknown.spec());
+    }
+
+    @Test void aMatchedCandidateSuppliesItsOwnPublicationTime() {
+        var correct = plan("audience-report", List.of(21L), Set.of(Source.COMMENT), DeliveryMode.REPORT,
+                "", new PlanTimeRange(TimeMode.EXPLICIT, "2026-11-06T09:15:00", "2026-11-08T09:15:00"), null, false, false);
+        var result = run("夜市那期，发布后前两天的评论做份报告", null, MemoryTypes.View.empty(), correct,
+                new AtomicReference<>(), new AtomicReference<>(), aiPolicy(), (request, owner, control) ->
+                        new VideoSearchPort.Page(List.of(new VideoSearchPort.Candidate("21", "夜市", 120_000L,
+                                Instant.parse("2026-11-06T01:15:00Z"))), 1, false));
+        assertEquals(Route.HARNESS, result.result.route());
+        assertEquals("2026-11-06T09:15", result.spec().conditions().get("start"));
+        assertEquals("2026-11-08T09:15", result.spec().conditions().get("end"));
+    }
+
+    @Test void explicitFeedbackSourcesCannotBeReplacedByAnotherSourceOrBypassTimeChecks() {
+        String query = "视频21统计昨天的评论，生成报告";
+        for (var selected : List.of(Source.VIDEO, Source.DANMAKU)) {
+            var result = prepare(query, null, MemoryTypes.View.empty(), plan("audience-report", List.of(),
+                    Set.of(selected), DeliveryMode.REPORT, "", ONE_DAY, null, false, false));
+            assertEquals("audience.report", result.spec().type());
+            assertEquals(Set.of(Source.COMMENT), result.spec().reading().sources());
+            assertEquals("2026-11-09T00:00", result.spec().conditions().get("start"));
+        }
+        var badTime = prepare(query, null, MemoryTypes.View.empty(), plan("video-content", List.of(),
+                Set.of(Source.VIDEO), DeliveryMode.REPORT, "", ALL, null, false, false));
+        assertNull(badTime.spec());
+        assertEquals("INVALID_TIME_RANGE", badTime.result.request().resolution().clarificationReason());
+        var empty = prepare(query, null, MemoryTypes.View.empty(), plan("audience-report", List.of(),
+                Set.of(), DeliveryMode.REPORT, "", ONE_DAY, null, false, false));
+        assertNull(empty.spec());
+        assertEquals("MISSING_SOURCES", empty.result.request().resolution().clarificationReason());
+        var danmaku = prepare("视频21统计昨天的弹幕，生成报告", null, MemoryTypes.View.empty(),
+                plan("audience-report", List.of(), Set.of(Source.COMMENT), DeliveryMode.REPORT,
+                        "", ONE_DAY, null, false, false));
+        assertEquals(Set.of(Source.DANMAKU), danmaku.spec().reading().sources());
+    }
+
+    @Test void optionalRecentVideoTimeoutLeavesBudgetForOrdinaryChat() {
+        var expired = new AtomicReference<Instant>();
+        VideoSearchPort slow = (request, owner, control) -> {
+            assertEquals("", request.query());
+            while (Instant.now().isBefore(control.deadline())) {
+                control.checkpoint();
+                java.util.concurrent.locks.LockSupport.parkNanos(1_000_000);
+            }
+            expired.set(control.deadline());
+            throw new AgentException("BUSINESS_TIMEOUT", "Recent titles timed out");
+        };
+        var chat = run("怎么解释机会成本", null, MemoryTypes.View.empty(),
+                plan("knowledge", List.of(), Set.of(), DeliveryMode.QUICK_CHAT, "", null, null, false, false),
+                new AtomicReference<>(), new AtomicReference<>(), aiPolicy(), slow);
+        assertNotNull(expired.get());
+        assertTrue(chat.candidates.isEmpty());
+        assertEquals(Route.HARNESS, chat.result.route());
+        assertEquals(Intent.KNOWLEDGE, chat.result.request().intent());
+        assertEquals(1, chat.run.snapshot().preparationCalls());
     }
 
     @Test void freezesBothExplicitTextSourcesAndRespectsExcludedSources() {
@@ -482,7 +560,8 @@ class AiFirstPreparationPlannerTest {
             ReflectionTestUtils.setField(service, "intentCandidates", new IntentCandidateCatalog(
                     new com.tianmu.agent.skill.SkillCatalog(), new com.tianmu.agent.tool.ToolCatalog()));
             var pages = (VideoPagePort) (id, owner) -> VIDEOS.stream().filter(item -> item.videoId().equals(Long.toString(id)))
-                    .map(item -> new VideoPagePort.Page(item.videoId(), item.title(), item.durationMs()))
+                    .map(item -> new VideoPagePort.Page(item.videoId(), item.title(), item.durationMs(), "", "",
+                            id == 21L ? Instant.parse("2026-11-07T06:32:05Z") : null))
                     .findFirst().orElse(new VideoPagePort.Page(Long.toString(id), "公开视频", 500_000L));
             ReflectionTestUtils.setField(service, "contextResolver", new PreparationContextResolver(pages, search));
             service.businessClock(Clock.fixed(NOW, DanmakuTypes.ZONE));

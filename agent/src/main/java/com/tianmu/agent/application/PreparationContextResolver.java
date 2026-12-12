@@ -8,6 +8,8 @@ import com.tianmu.agent.preparation.TaskTimeText;
 import com.tianmu.agent.query.*;
 import com.tianmu.agent.runtime.control.CallControl;
 import java.time.LocalDate;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.*;
 import java.util.function.Supplier;
 import org.springframework.stereotype.Component;
@@ -37,25 +39,24 @@ public final class PreparationContextResolver {
     public PreparationContextResolver(org.springframework.beans.factory.ObjectProvider<VideoPagePort> pages,org.springframework.beans.factory.ObjectProvider<VideoSearchPort> searches) {
         this(pages.getIfAvailable(),searches.getIfAvailable());
     }
-    public record PlannerContext(MemoryTypes.View memory, Long pageDurationMs, boolean matchingPage,
+    public record PlannerContext(MemoryTypes.View memory, VideoPagePort.Page pageMetadata, boolean matchingPage,
                                  VideoSearchPort.Page candidates, boolean filteredCandidates) {}
 
     public PlannerContext plannerContext(Request input, Long explicitId, Supplier<CallControl> controls, Stages stages) {
         var page = input.page();
-        Long duration = null;
+        VideoPagePort.Page metadata = null;
         if (page != null) {
             long id = Long.parseLong(page.videoId());
             if (!input.owner().readableVideoIds().contains(id))
                 throw new AgentException("FORBIDDEN", "Current page outside scope");
             if (pages != null) {
-                var metadata = requirePage(id, input.owner(), controls.get());
-                duration = metadata.durationMs();
+                metadata = requirePage(id, input.owner(), controls.get());
                 String title = metadata.title() == null ? "" : metadata.title();
                 int end = Math.min(160, title.length());
                 if (end > 0 && Character.isHighSurrogate(title.charAt(end - 1))) end--;
                 Long position = page.playbackMs();
                 page = new RequestContext(page.videoId(), title.substring(0, end),
-                        position != null && position < duration ? position : null, page.sourceVersion());
+                        position != null && position < metadata.durationMs() ? position : null, page.sourceVersion());
             } else page = new RequestContext(page.videoId(), "", page.playbackMs(), page.sourceVersion());
         }
         var memory = ConversationFocus.isolateVideoSwitch(input.memory(), page,
@@ -76,24 +77,29 @@ public final class PreparationContextResolver {
                 && pageMatches(page, discovery.get().query()));
         var empty = new VideoSearchPort.Page(List.of(), 0, false);
         if (explicitId != null || matchingPage || searches == null || input.owner().videoIds().isEmpty())
-            return new PlannerContext(memory, duration, matchingPage, empty, false);
+            return new PlannerContext(memory, metadata, matchingPage, empty, false);
         if (discovery.isPresent()) {
             var filter = discovery.get();
             String priorTitle = resolvePriorVideoTitle(input, null, discovery, controls);
             var result = stages.call("agent.prepare.video_discovery", () ->
                     VideoDiscovery.searchWithSeriesContext(filter, priorTitle, search -> ownedSearch(input, search, controls.get())));
             if (!result.items().isEmpty() || result.hasMore())
-                return new PlannerContext(memory, duration, false, result, true);
+                return new PlannerContext(memory, metadata, false, result, true);
         }
         try {
+            var control = controls.get();
+            // Optional suggestions may consume at most half the remaining preparation window.
+            var now = Instant.now();
+            var remaining = Duration.between(now, control.deadline());
             var recent = stages.call("agent.prepare.recent_videos", () -> ownedSearch(input,
-                    new VideoSearchPort.Search("", null, null, 0, 20), controls.get()));
-            return new PlannerContext(memory, duration, false, recent, false);
+                    new VideoSearchPort.Search("", null, null, 0, 20),
+                    control.withDeadline(now.plus(remaining.dividedBy(2)))));
+            return new PlannerContext(memory, metadata, false, recent, false);
         } catch (AgentException unavailable) {
             if (!Set.of("BUSINESS_UNAVAILABLE", "BUSINESS_TIMEOUT").contains(unavailable.code())) throw unavailable;
             controls.get().checkpoint();
             // Suggestions are optional. The planner can still handle chat or ask for a video ID.
-            return new PlannerContext(memory, duration, false, empty, false);
+            return new PlannerContext(memory, metadata, false, empty, false);
         }
     }
 
@@ -106,8 +112,8 @@ public final class PreparationContextResolver {
         return new VideoSearchPort.Page(owned, result.nextOffset(), result.hasMore());
     }
 
-    public Long plannerDuration(long id, AccessScope owner, CallControl control) {
-        return pages == null ? null : requirePage(id, owner, control).durationMs();
+    public VideoPagePort.Page plannerPage(long id, AccessScope owner, CallControl control) {
+        return pages == null ? null : requirePage(id, owner, control);
     }
 
     private VideoPagePort.Page requirePage(long id, AccessScope owner, CallControl control) {

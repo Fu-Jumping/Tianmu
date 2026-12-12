@@ -61,19 +61,35 @@ public final class BusinessMetrics {
                 Math.max(0,Math.round(rs.getDouble("duration")*1000)),
                 rs.getTimestamp("create_time",Calendar.getInstance(TimeZone.getTimeZone(storage))).toInstant());
     }
-    public record Page(String videoId,String title,long durationMs,String coverDataUrl,String creatorNickname) {}
+    public record Page(String videoId,String title,long durationMs,String coverDataUrl,String creatorNickname,
+                       Instant publishedAt) {}
     private java.util.function.Function<String,String> coverImages=url->"";
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     public void reportCovers(com.orangecode.tianmu.application.ReportCoverImages images){coverImages=images::read;}
 
     public Page page(BusinessAuthentication.Principal principal,long videoId) {return page(principal,videoId,false);}
     public Page page(BusinessAuthentication.Principal principal,long videoId,boolean includeCover) {
-        var rows = db.queryForList("SELECT v.title,v.duration,v.cover_url,u.nickname FROM video v LEFT JOIN `user` u ON u.user_id=v.user_id WHERE v.video_id=? AND (v.status=2 OR v.user_id=?) AND v.is_delete=0",videoId,Long.parseLong(principal.userId()));
+        var rows = db.query("""
+                SELECT v.title,v.duration,v.cover_url,u.nickname,v.create_time FROM video v
+                LEFT JOIN `user` u ON u.user_id=v.user_id
+                WHERE v.video_id=? AND (v.status=2 OR v.user_id=?) AND v.is_delete=0
+                """, (rs, index) -> {
+            String type = rs.getMetaData().getColumnTypeName(rs.findColumn("create_time"));
+            ZoneId storage = switch (type.toLowerCase(Locale.ROOT)) {
+                case "timestamp" -> ZoneOffset.UTC;
+                case "datetime" -> ZoneId.of(config.datetimeStorageZone());
+                default -> throw new BridgeException("UNSUPPORTED_TIME_COLUMN",503);
+            };
+            var published = rs.getTimestamp("create_time", Calendar.getInstance(TimeZone.getTimeZone(storage)));
+            double seconds = rs.getDouble("duration");
+            long duration = Double.isFinite(seconds) ? Math.max(0, Math.round(seconds * 1000)) : 0;
+            return new Page(Long.toString(videoId), Objects.toString(rs.getString("title"), ""), duration,
+                    includeCover ? coverImages.apply(Objects.toString(rs.getString("cover_url"), "")) : "",
+                    BusinessDanmakuAnalysis.redact(Objects.toString(rs.getString("nickname"), "")),
+                    published == null ? null : published.toInstant());
+        }, videoId, Long.parseLong(principal.userId()));
         if (rows.size()!=1) throw new BridgeException("FORBIDDEN",403);
-        var row = rows.get(0);
-        long duration = row.get("duration") instanceof Number number && Double.isFinite(number.doubleValue()) ? Math.max(0,Math.round(number.doubleValue()*1000)) : 0;
-        return new Page(Long.toString(videoId),Objects.toString(row.get("title"),""),duration,includeCover?coverImages.apply(Objects.toString(row.get("cover_url"),"")):"",
-                BusinessDanmakuAnalysis.redact(Objects.toString(row.get("nickname"),"")));
+        return rows.get(0);
     }
     public record Metric(long videoId, LocalDate date, String metric, long value, String metricVersion,
             String source, Instant dataAsOf, String timezone, boolean complete, boolean demo) {}

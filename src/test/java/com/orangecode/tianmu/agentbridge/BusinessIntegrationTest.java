@@ -21,6 +21,15 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @EnabledIfEnvironmentVariable(named="BUSINESS_IT", matches="true")
 class BusinessIntegrationTest {
+    @Test void pageAndOwnedSearchReturnTheSamePublicationInstant() {
+        var published = start().plusSeconds(52_325);
+        db.update("UPDATE video SET title='publication fixture',create_time=? WHERE video_id=1001",
+                Timestamp.from(published));
+        var candidate = metrics.search(principal(), "publication fixture", null, null, 0, 1).items().get(0);
+        assertEquals(published, candidate.publishedAt());
+        assertEquals(candidate.publishedAt(), metrics.page(principal(), 1001L).publishedAt());
+    }
+
     @Test void aliasesAreSearchedInsideCreatorScopeAndKeepPagination(){
         db.update("UPDATE video SET title='Orbita 每日使用',create_time=? WHERE video_id=1001",Timestamp.from(start()));
         db.update("UPDATE video SET title='Orbita 另一个账号',create_time=? WHERE video_id=1002",Timestamp.from(start()));
