@@ -336,11 +336,16 @@ class Stage8bCombinedFixesTest {
                         "主题" + i + "_内容" + r, "", false, null, "u" + idNum, unitAt, (long) idNum));
             }
         }
+        // Give each simulated ten-topic response exactly 65 groups after balancing.
+        // The six least frequent topics must still have one searchable original each.
         for (int i = 11; i <= 20; i++) {
-            int idNum = i * 100 + 1;
-            String tag = i >= 15 ? "_咸蛋黄尾部原话" : "_长尾补充";
-            twoBatchUnits.add(new Unit("C:" + idNum, Source.COMMENT, Integer.toString(idNum),
-                    "主题" + i + tag, "", false, null, "u" + idNum, unitAt, 999L));
+            int count = i >= 15 ? 1 : (i == 14 ? 14 : 15);
+            for (int r = 1; r <= count; r++) {
+                int idNum = i * 100 + r;
+                String tag = i >= 15 ? "_咸蛋黄尾部原话" : "_长尾补充" + r;
+                twoBatchUnits.add(new Unit("C:" + idNum, Source.COMMENT, Integer.toString(idNum),
+                        "主题" + i + tag, "", false, null, "u" + idNum, unitAt, 999L));
+            }
         }
         FeedbackSnapshotPort twoBatchSource = new FeedbackSnapshotPort() {
             public void authorize(AccessScope caller, long videoId) {}
@@ -357,6 +362,7 @@ class Stage8bCombinedFixesTest {
             svc.advance(job.id());
         }
         assertEquals(Phase.READY, store.get(job.id()).phase(), () -> String.valueOf(store.get(job.id()).errorCode()));
+        assertEquals(2, batchSeq.get());
         assertTrue(seenKnownSizes.stream().allMatch(sz -> sz <= 12));
 
         var asset = svc.asset(job.id(), owner, quickReq);

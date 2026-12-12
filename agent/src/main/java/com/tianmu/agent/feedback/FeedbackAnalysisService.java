@@ -11,7 +11,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /** Application workflow. The main agent never transports page history or chooses retry/lease policy. */
 public final class FeedbackAnalysisService {
-    private static final String QUICK_CHAT_REVISION="quick-compact-v3";
+    private static final String QUICK_CHAT_REVISION="quick-compact-v4";
     private static final int QUICK_CHAT_MAX_KNOWN_TOPICS = 12;
     private static final int QUICK_CHAT_MAX_COMBINED_TOPICS = 15;
     static final String QUICK_CHAT_OTHER_TITLE = "其他零散反馈";

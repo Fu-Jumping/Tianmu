@@ -44,7 +44,7 @@ public final class TraceAttributes {
             "memory.reused", "memory.restore_reason", "memory.added_count", "memory.updated_count", "memory.duplicate_count", "memory.conflict_count", "memory.source_messages", "memory.policy_version", "memory.core_count", "memory.related_count", "memory.trigger_reason", "memory.processed_count", "memory.dream_changes",
             "tool.replay", "tool.error_code", "tool.batch_id", "tool.batch_count", "tool.batch_index", "tool.execution_mode",
             "memory.job_id", "compaction.covered_from", "compaction.covered_through", "compaction.source_messages", "compaction.input_bytes", "compaction.output_bytes", "compaction.saved_bytes", "compaction.trigger_reason", "compaction.prompt_version", "compaction.selected_segments", "compaction.context_bytes",
-            "model.response_repaired", "model.validation_error",
+            "model.response_repaired", "model.validation_error", "analysis.regroup_expected", "analysis.regroup_matched",
             "model.tool_protocol", "model.tool_choice", "video.fact_strategy", "tool.handler_executed", "tool.validation_issue_count", "tool.argument_correction",
             "detail.input_ref", "detail.input_state", "detail.input_bytes", "detail.input_redacted",
             "detail.output_ref", "detail.output_state", "detail.output_bytes", "detail.output_redacted",

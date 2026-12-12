@@ -33,12 +33,20 @@ public final class DeepSeekFeedbackModels implements FeedbackModels {
         putVideoContext(payload, input.video());
         if(input.kind()==FeedbackAnalysis.WorkKind.CLASSIFY && !input.knownTopics().isEmpty())payload.put("known_topics",input.knownTopics().stream().map(t->Map.of(
                 "key",t.key(),"title",t.title(),"messages",t.messages())).toList());
-        payload.put("groups",input.groups().stream().map(g->{
-            var m=new LinkedHashMap<String,Object>();m.put("id",g.id());m.put("source",g.source());m.put("text",g.text());m.put("reply_context",g.replyContext());
-            m.put("author",g.author());m.put("playback_ms",g.playbackMs());m.put("count",g.messages());return m;
-        }).toList());
+        // A corrective response sees consecutive local labels. Never persist these as evidence IDs.
+        var aliases = new LinkedHashMap<String,String>();
+        boolean grouped = regroup(input);
+        var groups = new ArrayList<Map<String,Object>>();
+        for (var g : input.groups()) {
+            String id = grouped ? "G" + (groups.size() + 1) : g.id();
+            if (grouped) aliases.put(id, g.id());
+            var m=new LinkedHashMap<String,Object>();m.put("id",id);m.put("source",g.source());m.put("text",g.text());m.put("reply_context",g.replyContext());
+            m.put("author",g.author());m.put("playback_ms",g.playbackMs());m.put("count",g.messages());
+            groups.add(m);
+        }
+        payload.put("groups", groups);
         var body=complete(input,payload,control);
-        if (regroup(input)) body = flattenGroups(body, input.groups());
+        if (grouped) body = flattenGroups(body, aliases);
         return parse(body,FeedbackSynthesis.MAX_TOPICS);
     }
     private static boolean regroup(Input input) {
@@ -47,33 +55,41 @@ public final class DeepSeekFeedbackModels implements FeedbackModels {
     }
 
     // A corrective answer binds each ID directly to its definition. Never infer a missing assignment.
-    private JsonNode flattenGroups(JsonNode body, List<Group> groups) {
+    private JsonNode flattenGroups(JsonNode body, Map<String,String> aliases) {
         var topics = body.path("topics");
-        if (!body.isObject() || body.size() != 1 || !topics.isArray() || topics.isEmpty()
-                || topics.size() > FeedbackSynthesis.MAX_TOPICS) throw invalidGrouping();
-        var remaining = new HashSet<String>();
-        groups.forEach(group -> remaining.add(group.id()));
+        var remaining = new HashSet<>(aliases.keySet());
+        if (!body.isObject() || body.size() != 1 || !topics.isArray() || topics.isEmpty())
+            throw invalidGrouping("REGROUP_SCHEMA", aliases.size(), remaining.size());
+        if (topics.size() > FeedbackSynthesis.MAX_TOPICS)
+            throw invalidGrouping("REGROUP_LIMIT", aliases.size(), remaining.size());
         var normalized = json.createObjectNode();
         var definitions = normalized.putArray("topics");
         var assignments = normalized.putObject("assignments");
         for (var topic : topics) {
             var members = topic.path("members");
-            if (!topic.isObject() || topic.size() != 5 || !topic.path("key").isTextual()
-                    || !members.isArray() || members.isEmpty()) throw invalidGrouping();
+            if (!topic.isObject() || topic.size() != 5 || !topic.path("key").isTextual() || !members.isArray())
+                throw invalidGrouping("REGROUP_SCHEMA", aliases.size(), remaining.size());
+            if (members.isEmpty()) throw invalidGrouping("REGROUP_EMPTY", aliases.size(), remaining.size());
             for (var id : members) {
-                if (!id.isTextual() || !remaining.remove(id.textValue())) throw invalidGrouping();
-                assignments.put(id.textValue(), topic.get("key").textValue());
+                if (!id.isTextual() || !aliases.containsKey(id.textValue()))
+                    throw invalidGrouping("REGROUP_UNKNOWN", aliases.size(), remaining.size());
+                if (!remaining.remove(id.textValue()))
+                    throw invalidGrouping("REGROUP_DUPLICATE", aliases.size(), remaining.size());
+                assignments.put(aliases.get(id.textValue()), topic.get("key").textValue());
             }
             var definition = (com.fasterxml.jackson.databind.node.ObjectNode) topic.deepCopy();
             definition.remove("members");
             definitions.add(definition);
         }
-        if (!remaining.isEmpty()) throw invalidGrouping();
+        if (!remaining.isEmpty()) throw invalidGrouping("REGROUP_MISSING", aliases.size(), remaining.size());
         return normalized;
     }
 
-    private static AgentException invalidGrouping() {
-        return new AgentException("INVALID_ANALYSIS", "Invalid corrected topic membership");
+    private static AgentException invalidGrouping(String reason, int expected, int remaining) {
+        com.tianmu.agent.harness.trace.TraceAttributes.apply(io.opentelemetry.api.trace.Span.current(),
+                Map.of("model.validation_error", reason, "analysis.regroup_expected", expected,
+                        "analysis.regroup_matched", expected - remaining));
+        return new AgentException("INVALID_ANALYSIS", "Provider analysis validation failed: " + reason);
     }
 
     private static void putVideoContext(Map<String, Object> payload, VideoContent.Facts video) {

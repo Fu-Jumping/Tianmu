@@ -28,6 +28,33 @@ class DeepSeekFeedbackAssignmentsTest {
         return json.valueToTree(Map.of("topics",List.of(Map.of("key","T1","title","topic",
                 "observation","observed","recommendation","","members",List.of(ids)))));
     }
+    @Test void correctionUsesLocalIdsAndRestoresOnlyVerifiedMembers() throws Exception {
+        var groups = List.of("G81","G82").stream().map(id ->
+                new Group(id,Source.COMMENT,"text","",false,null,1,List.of("C:"+id))).toList();
+        var retry = new Input(WorkKind.CLASSIFY,groups,List.of(),null,new Correction(List.of(),List.of(),
+                List.of(),List.of("T1"),FeedbackPlanner.ASSIGNMENT_UNKNOWN_TOPIC));
+        assertEquals(List.of("G81","G82"),respond(grouped("G1","G2"),retry).get(0).members());
+        var capture = org.mockito.ArgumentCaptor.forClass(Map.class);
+        verify(client).messages(anyString(),capture.capture());
+        var sent = json.valueToTree(capture.getValue()).path("groups");
+        assertEquals("G1",sent.get(0).path("id").asText());
+        assertEquals("G2",sent.get(1).path("id").asText());
+        var span = mock(io.opentelemetry.api.trace.Span.class);
+        doCallRealMethod().when(span).storeInContext(any());
+        try (var scope = io.opentelemetry.context.Context.current().with(span).makeCurrent()) {
+            assertThrows(AgentException.class, () -> respond(grouped("G1"),retry));
+        }
+        verify(span).setAttribute("model.validation_error", "REGROUP_MISSING");
+        verify(span).setAttribute("analysis.regroup_expected", 2L);
+        verify(span).setAttribute("analysis.regroup_matched", 1L);
+        var cases = Map.of("REGROUP_DUPLICATE",grouped("G1","G1"), "REGROUP_UNKNOWN",grouped("private-value"),
+                "REGROUP_MISSING",grouped("G2"), "REGROUP_EMPTY",grouped(), "REGROUP_SCHEMA",json.createObjectNode());
+        for (var entry : cases.entrySet()) {
+            var error = assertThrows(AgentException.class,()->respond(entry.getValue(),retry));
+            assertEquals("INVALID_ANALYSIS",error.code());
+            assertEquals("Provider analysis validation failed: " + entry.getKey(),error.getMessage());
+        }
+    }
     @Test void groupedCorrectionRejectsAmbiguousOrIncompleteCoverage() throws Exception {
         var base=input();
         var retry=new Input(base.kind(),base.groups(),List.of(),null,new Correction(List.of(),List.of(),

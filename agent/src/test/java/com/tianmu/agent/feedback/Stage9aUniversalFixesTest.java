@@ -143,6 +143,34 @@ class Stage9aUniversalFixesTest {
     }
 
     @Test
+    void quickBatchesBalanceTheTailOnlyWhenEveryStoredInputFits() {
+        var objects = new FeedbackObjects(new FileObjectStore(tempDir), new ObjectMapper().findAndRegisterModules());
+        var policy = FeedbackPolicy.defaults();
+        var planner = new FeedbackPlanner(objects, policy);
+        var query = new DanmakuTypes.Query(10010L, BUSINESS_DATE.minusDays(7).atStartOfDay(), BUSINESS_DATE.atStartOfDay());
+        var request = new Request(query, Set.of(FeedbackAnalysis.Source.COMMENT), Grounding.FEEDBACK_ONLY,
+                null, null, FeedbackCompression.QUICK_CHAT_VERSION);
+        for (int copies : List.of(1, 900)) {
+            var units = new ArrayList<Unit>();
+            for (int i = 0; i < copies + 80; i++) {
+                String id = Long.toString(1_000_000_000_000_000_000L + i);
+                units.add(new Unit("C:" + id, FeedbackAnalysis.Source.COMMENT, id, "独立观点" + Math.max(0, i - copies + 1),
+                        "", false, null, "viewer", FIXED_AT.minusSeconds(86400), 1L));
+            }
+            var collector = planner.collector(UUID.randomUUID(), request);
+            collector.accept(units);
+            var planned = collector.finish(new FeedbackSnapshotPort.Receipt(FIXED_AT, new Counts(units.size(),0,0,0,1)));
+            var parts = planned.inputs().stream().map(blob -> objects.get(blob, FeedbackModels.Input.class)).toList();
+            assertEquals(2, parts.size());
+            if (copies == 1) assertEquals(List.of(41,40), parts.stream().map(p -> p.groups().size()).toList());
+            else assertTrue(parts.get(0).groups().size() < 41, "large first group prevents equal partition");
+            for (var part : parts) assertTrue(objects.bytes(part) <= policy.batchBytes());
+            assertEquals(units.stream().map(Unit::id).toList(), parts.stream().flatMap(p -> p.groups().stream())
+                    .flatMap(g -> g.originalIds().stream()).toList());
+        }
+    }
+
+    @Test
     void largeQuickChatGroupsAreSampledDeterministicallyButAllOriginalsRemain() {
         var json = new ObjectMapper().findAndRegisterModules();
         var objects = new FeedbackObjects(new FileObjectStore(tempDir), json);

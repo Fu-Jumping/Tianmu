@@ -104,6 +104,7 @@ public final class FeedbackPlanner {
         private void flushQuickGroups(){
             var groups=new ArrayList<QuickGroup>(quickGroups.values());
             if(groups.size()>QUICK_CHAT_MAX_GROUPS)groups=new ArrayList<>(selectQuickGroups(groups));
+            var batches = new ArrayList<Input>();
             var packed = new ArrayList<Group>();
             for (var source : groups) {
                 int from = 0;
@@ -112,7 +113,8 @@ public final class FeedbackPlanner {
                     int to = Math.min(from + QUICK_CHAT_GROUP_ID_LIMIT, source.originalIds.size());
                     var group = source.group(id, from, to);
                     if (packed.size() == policy.batchGroups() || !fitsQuickBatch(packed, group)) {
-                        storeQuickBatch(packed);
+                        if (!packed.isEmpty()) batches.add(quickBatch(packed));
+                        packed.clear();
                         if (!fitsQuickBatch(packed, group)) {
                             to = largestQuickSlice(source, id, from, to);
                             group = source.group(id, from, to);
@@ -123,7 +125,8 @@ public final class FeedbackPlanner {
                     from = to;
                 }
             }
-            storeQuickBatch(packed);
+            if (!packed.isEmpty()) batches.add(quickBatch(packed));
+            for (var batch : balanceQuickBatches(batches)) inputs.add(objects.put(job, batch));
         }
 
         private boolean fitsQuickBatch(List<Group> packed, Group group) {
@@ -144,10 +147,23 @@ public final class FeedbackPlanner {
             return fits;
         }
 
-        private void storeQuickBatch(List<Group> packed) {
-            if (packed.isEmpty()) return;
-            inputs.add(objects.put(job, quickBatch(packed)));
-            packed.clear();
+        // Keep the byte-safe partition if moving a boundary would exceed the storage budget.
+        private List<Input> balanceQuickBatches(List<Input> batches) {
+            int count = batches.size();
+            if (count < 2) return batches;
+            var groups = batches.stream().flatMap(batch -> batch.groups().stream()).toList();
+            int size = groups.size() / count, extra = groups.size() % count;
+            var balanced = new ArrayList<Input>(count);
+            int start = 0;
+            for (int i = 0; i < count; i++) {
+                int end = start + size + (i < extra ? 1 : 0);
+                var candidate = quickBatch(groups.subList(start, end));
+                if (candidate.groups().size() > policy.batchGroups() || objects.bytes(candidate) > policy.batchBytes())
+                    return batches;
+                balanced.add(candidate);
+                start = end;
+            }
+            return balanced;
         }
 
         private Input quickBatch(List<Group> groups) {
