@@ -15,10 +15,11 @@ import org.springframework.stereotype.Component;
 public final class DeepSeekFeedbackModels implements FeedbackModels {
     private static final String CONFIRM_PROMPT="feedback.confirm-reranked", WRITE_PROMPT="feedback.write-report";
     private final DeepSeekClient client;private final DeepSeekProperties config;private final ObjectMapper json;
+    private static final String REGROUP = "feedback.regroup";
     private final String instruction,hash,pipelineInstruction,pipelineHash;
     private final PromptCatalog prompts;
     public DeepSeekFeedbackModels(DeepSeekClient client,DeepSeekProperties config,ObjectMapper json,PromptCatalog prompts){
-        this.client=client;this.config=config;this.json=json;this.prompts=prompts;instruction=prompts.text("feedback.analysis");hash=FeedbackObjects.sha((instruction+"\n"+config.analysisProtocolRevision()).getBytes(StandardCharsets.UTF_8));
+        this.client=client;this.config=config;this.json=json;this.prompts=prompts;instruction=prompts.text("feedback.analysis");hash=FeedbackObjects.sha((instruction+"\n"+prompts.text(REGROUP)+"\n"+config.analysisProtocolRevision()).getBytes(StandardCharsets.UTF_8));
         pipelineInstruction=prompts.text("feedback.pipeline");pipelineHash=FeedbackObjects.sha((pipelineInstruction+"\n"+FeedbackSynthesis.VERSION+"\n"+config.analysisProtocolRevision()).getBytes(StandardCharsets.UTF_8));
     }
     public String modelName(){return config.analysisModel();}
@@ -37,8 +38,44 @@ public final class DeepSeekFeedbackModels implements FeedbackModels {
             m.put("author",g.author());m.put("playback_ms",g.playbackMs());m.put("count",g.messages());return m;
         }).toList());
         var body=complete(input,payload,control);
+        if (regroup(input)) body = flattenGroups(body, input.groups());
         return parse(body,FeedbackSynthesis.MAX_TOPICS);
     }
+    private static boolean regroup(Input input) {
+        return input.correction() != null && (FeedbackPlanner.ASSIGNMENT_UNKNOWN_TOPIC.equals(input.correction().issue())
+                || "TOPIC_LIMIT_EXCEEDED".equals(input.correction().issue()));
+    }
+
+    // A corrective answer binds each ID directly to its definition. Never infer a missing assignment.
+    private JsonNode flattenGroups(JsonNode body, List<Group> groups) {
+        var topics = body.path("topics");
+        if (!body.isObject() || body.size() != 1 || !topics.isArray() || topics.isEmpty()
+                || topics.size() > FeedbackSynthesis.MAX_TOPICS) throw invalidGrouping();
+        var remaining = new HashSet<String>();
+        groups.forEach(group -> remaining.add(group.id()));
+        var normalized = json.createObjectNode();
+        var definitions = normalized.putArray("topics");
+        var assignments = normalized.putObject("assignments");
+        for (var topic : topics) {
+            var members = topic.path("members");
+            if (!topic.isObject() || topic.size() != 5 || !topic.path("key").isTextual()
+                    || !members.isArray() || members.isEmpty()) throw invalidGrouping();
+            for (var id : members) {
+                if (!id.isTextual() || !remaining.remove(id.textValue())) throw invalidGrouping();
+                assignments.put(id.textValue(), topic.get("key").textValue());
+            }
+            var definition = (com.fasterxml.jackson.databind.node.ObjectNode) topic.deepCopy();
+            definition.remove("members");
+            definitions.add(definition);
+        }
+        if (!remaining.isEmpty()) throw invalidGrouping();
+        return normalized;
+    }
+
+    private static AgentException invalidGrouping() {
+        return new AgentException("INVALID_ANALYSIS", "Invalid corrected topic membership");
+    }
+
     private static void putVideoContext(Map<String, Object> payload, VideoContent.Facts video) {
         if (video == null) return;
         var context = new LinkedHashMap<String, Object>();
@@ -446,11 +483,13 @@ public final class DeepSeekFeedbackModels implements FeedbackModels {
             correction.put("issue",c.issue());
             var omitted=FeedbackPlanner.undeclaredTopicKeys(c.unknown());
             if(!omitted.isEmpty())correction.put("undeclared_topic_keys",omitted);
-            correction.put("instruction","请重做本批完整结果。assignments 使用的每个主题键都必须在本轮 topics 中定义一次，即使该键来自 known_topics。每个本批输入 ID 必须且只能分配一次。");
+            correction.put("instruction","请重做本批完整结果。每个主题在本轮 topics 中定义一次，并把输入 ID 直接写在该主题的 members 中，即使该键来自 known_topics。每个本批输入 ID 必须且只能分配一次。");
         }
         payload.put("correction",Collections.unmodifiableMap(correction));
+        String promptId = regroup(input) ? REGROUP : "feedback.analysis";
+        String retryInstruction = prompts.text(promptId);
         for(int detail=0;;detail++){
-            try { return prompts.trace("feedback.analysis","CORRECTION",instruction,List.of(),()->client.complete(config.analysisModel(),client.messages(instruction,payload),config.analysisMaxTokens(),control,true)); }
+            try { return prompts.trace(promptId,"CORRECTION",retryInstruction,List.of(),()->client.complete(config.analysisModel(),client.messages(retryInstruction,payload),config.analysisMaxTokens(),control,true)); }
             catch(AgentException tooLarge){
                 if(unknownTopic || !"MODEL_CONTEXT_TOO_LARGE".equals(tooLarge.code()) || detail==2)throw tooLarge;
                 // Both messages and the full provider envelope are guarded before any network call or model charge.

@@ -21,8 +21,27 @@ class DeepSeekFeedbackAssignmentsTest {
     Input input(){return new Input(WorkKind.CLASSIFY,List.of(new Group("G1",Source.COMMENT,"first","",false,null,1,List.of("C:1")),
             new Group("G2",Source.COMMENT,"second","",false,null,1,List.of("C:2"))),List.of(),null);}
     List<Proposal> analyze(String assignments,Input input)throws Exception {
-        when(client.messages(anyString(),anyMap())).thenReturn(List.of(Map.of("role","user","content","fixture")));
         var response=json.readTree("{\"topics\":[{\"key\":\"T1\",\"title\":\"topic\",\"observation\":\"observed\",\"recommendation\":\"\"}],\"assignments\":"+assignments+"}");
+        return respond(response,input);
+    }
+    private com.fasterxml.jackson.databind.JsonNode grouped(String... ids) {
+        return json.valueToTree(Map.of("topics",List.of(Map.of("key","T1","title","topic",
+                "observation","observed","recommendation","","members",List.of(ids)))));
+    }
+    @Test void groupedCorrectionRejectsAmbiguousOrIncompleteCoverage() throws Exception {
+        var base=input();
+        var retry=new Input(base.kind(),base.groups(),List.of(),null,new Correction(List.of(),List.of(),
+                List.of(),List.of("T1"),FeedbackPlanner.ASSIGNMENT_UNKNOWN_TOPIC));
+        var mixed=grouped("G1","G2");
+        ((com.fasterxml.jackson.databind.node.ObjectNode)mixed).putObject("assignments");
+        for(var bad:List.of(grouped("G1","G1","G2"),grouped("G1"),grouped("G1","G3"),grouped(),mixed))
+            assertThrows(AgentException.class,()->respond(bad,retry));
+        assertThrows(AgentException.class,()->respond(grouped("G1","G2"),base));
+        assertEquals(List.of("G1","G2"),respond(grouped("G1","G2"),retry).get(0).members());
+    }
+    private List<Proposal> respond(com.fasterxml.jackson.databind.JsonNode response,Input input)throws Exception {
+        when(client.messages(anyString(),anyMap())).thenReturn(List.of(Map.of("role","user","content","fixture")));
+
         when(client.complete(anyString(),anyList(),eq(16384),any(CallControl.class),eq(true))).thenReturn(response);
         var config=new DeepSeekProperties(URI.create("http://localhost"),"fixture","fixture","fixture",Duration.ofSeconds(1),384,3072);
         return new DeepSeekFeedbackModels(client,config,json,new PromptCatalog()).analyze(input,new CallControl(Instant.now().plusSeconds(30),new CancellationToken()));
@@ -66,7 +85,7 @@ class DeepSeekFeedbackAssignmentsTest {
         var correction = new Correction(List.of(), List.of(), List.of(), List.of(),
                 FeedbackPlanner.ASSIGNMENT_UNKNOWN_TOPIC);
         var corrected = new Input(base.kind(), base.groups(), List.of(known), null, correction);
-        var proposals = analyze("{\"G1\":\"T1\",\"G2\":\"T1\"}", corrected);
+        var proposals = respond(grouped("G1","G2"),corrected);
         assertEquals(List.of("G1", "G2"), proposals.get(0).members());
         var capture = org.mockito.ArgumentCaptor.forClass(Map.class);
         verify(client, times(2)).messages(anyString(), capture.capture());
@@ -109,7 +128,7 @@ class DeepSeekFeedbackAssignmentsTest {
         var correction=new Correction(List.of(),List.of(),List.of(),
                 List.of("T9","T9","T0","T100","T101","arbitrary text"),FeedbackPlanner.ASSIGNMENT_UNKNOWN_TOPIC);
         var retry=new Input(base.kind(),base.groups(),List.of(),null,correction);
-        var result=analyze("{\"G1\":\"T1\",\"G2\":\"T1\"}",retry);
+        var result=respond(grouped("G1","G2"),retry);
         assertEquals(List.of("G1","G2"),result.get(0).members());
         var capture=org.mockito.ArgumentCaptor.forClass(Map.class);
         verify(client).messages(anyString(),capture.capture());

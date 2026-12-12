@@ -441,13 +441,12 @@ class Stage8bCombinedFixesTest {
                         }
                         content = json.writeValueAsString(Map.of("topics", topics, "assignments", assignments));
                     } else {
-                        var assignments = new LinkedHashMap<String, String>();
-                        for (int i = 1; i <= 11; i++) assignments.put("G" + i, i <= 10 ? "T" + i : "T10");
-                        var topics = new ArrayList<Map<String, String>>();
+                        var topics = new ArrayList<Map<String, Object>>();
                         for (int i = 1; i <= 10; i++) {
-                            topics.add(Map.of("key", "T" + i, "title", "合并话题" + i, "observation", "观察" + i, "recommendation", ""));
+                            topics.add(Map.of("key", "T" + i, "title", "合并话题" + i, "observation", "观察" + i,
+                                    "recommendation", "", "members", i == 10 ? List.of("G10","G11") : List.of("G" + i)));
                         }
-                        content = json.writeValueAsString(Map.of("topics", topics, "assignments", assignments));
+                        content = json.writeValueAsString(Map.of("topics", topics));
                     }
                 }
                 byte[] resp = json.writeValueAsBytes(Map.of("choices", List.of(Map.of("finish_reason", "stop", "message", Map.of("content", content))),

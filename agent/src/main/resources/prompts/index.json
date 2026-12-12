@@ -1,5 +1,10 @@
 [
   {
+    "id": "feedback.regroup",
+    "version": "1.0.0",
+    "path": "feedback/regroup.md"
+  },
+  {
     "id": "feedback.analysis",
     "version": "1.1.0",
     "path": "feedback/analysis.md"
