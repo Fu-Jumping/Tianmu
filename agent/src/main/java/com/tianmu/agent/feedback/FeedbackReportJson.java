@@ -339,8 +339,8 @@ public record FeedbackReportJson(String schemaVersion,String title,String summar
         long before=Math.max(videoDetails.startMs(),anchor-3_000L);
         if(anchor-before>=1_000L)candidates.add(before);
         candidates.add(anchor);
-        long after=Math.min(videoDetails.endMs()-1L,anchor+2_000L);
-        if(after-anchor>=1_000L)candidates.add(after);
+        // A seek to endMs - 1 can land after the last decodable frame.
+        if(videoDetails.endMs()-anchor>2_000L)candidates.add(anchor+2_000L);
         return List.copyOf(candidates);
     }
     List<VideoContent.Frame> finalPictures(){

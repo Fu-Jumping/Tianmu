@@ -179,7 +179,9 @@ class VideoAnalysisServiceTest {
 
         var facts=service.analyze(7,0L,12_000L,"第一次报告",owner("1"),control());
         assertEquals(facts,service.analyze(7,0L,12_000L,"换个日期条件",owner("1"),control()));
-        var pictures=service.reportPictures(facts,List.of(1729L,1729L,2501L,12000L),owner("1"),control());
+        when(port.exactFrame(eq(7L),eq(VERSION),eq(1100L),any(),any()))
+                .thenThrow(new IllegalStateException("missing frame",new java.io.IOException()));
+        var pictures=service.reportPictures(facts,List.of(1100L,1729L,1729L,2501L,12000L),owner("1"),control());
         assertEquals(facts.sampledAtMs(),pictures.thumbnails().stream().map(VideoContent.Frame::atMs).toList());
         assertTrue(pictures.thumbnails().stream().allMatch(f->f.jpegBase64().length()<encoded.length()));
         assertEquals(Set.of(1729L),pictures.exactFrames().keySet());

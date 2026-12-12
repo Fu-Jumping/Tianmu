@@ -49,10 +49,17 @@ public final class FeedbackReportWriting {
             var sources=input.groups().stream().filter(group->child.members().contains(group.id())).toList();
             boolean noise = child.interactionNoise();
             String videoComparison=input.video()==null || noise?"":p.videoComparison();
+            String observation=p.observation();
+            if(!sources.isEmpty() && child.observation()!=null && !child.observation().isBlank()
+                    && within(child.observation(),OBSERVATION_LIMIT)
+                    && (FeedbackNarrativePolicy.overstatesEvidence(observation,sources)
+                    || FeedbackNarrativePolicy.referencesAnotherTopic(p,proposals,sources,input.video()))){
+                observation=child.observation();
+            }
             FeedbackNarrativePolicy.validateSourceProse(sources,input.video(),proposals,
-                    p.observation(),p.recommendation(),p.tone(),p.replyDraft(),videoComparison);
+                    observation,p.recommendation(),p.tone(),p.replyDraft(),videoComparison);
             String reply=!noise && groundedReply(sources,p.replyDraftEvidence())?p.replyDraft():"";
-            topics.add(new Topic(workId+":T"+(topics.size()+1),child.title(),noise ? child.observation() : p.observation(),
+            topics.add(new Topic(workId+":T"+(topics.size()+1),child.title(),noise ? child.observation() : observation,
                     noise ? "" : p.recommendation(),List.of(child.id()),child.messages(),child.authorMessages(),
                     child.selection(),noise ? "" : p.tone(),reply,videoComparison,child.kind()));
         }

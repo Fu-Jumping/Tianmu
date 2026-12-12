@@ -435,8 +435,12 @@ public final class FeedbackAnalysisService {
         if(!proposals.isEmpty() && result.topics().isEmpty())
             throw FeedbackRerankConfirmation.correction(FeedbackRerankConfirmation.CONFIRMATION_VALIDATION_EMPTY);
         boolean completed=store.complete(work,objects.put(job.id(),result,completion));
-        if(completed && cached==null && key!=null && !result.topics().isEmpty() && result.topics().size()==proposals.size())
+        if(completed && cached==null && key!=null && !result.topics().isEmpty() && result.topics().size()==proposals.size()){
+            // A substituted observation was not approved for reuse in its original form.
+            for(int i=0;i<proposals.size();i++)
+                if(!result.topics().get(i).observation().equals(proposals.get(i).observation()))return;
             resultCache.put(key,job,input,proposals);
+        }
     }
     private void writeConfirmedReport(FeedbackJobStore.Job job,FeedbackJobStore.Work work,Input input,CancellationToken token,Runnable accountAttempt){
         if(work.attempts()>attemptCeiling(job))

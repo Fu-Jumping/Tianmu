@@ -104,13 +104,24 @@ public final class FeedbackRerankConfirmation {
                     || accepted.stream().anyMatch(previous->previous.containsAll(ids) || ids.containsAll(previous))
                     || ids.stream().allMatch(id->FeedbackTextQuality.lowInformation(groups.get(id).text()))
                     || !titles.add(proposal.title().strip()))continue;
-            FeedbackNarrativePolicy.validateSourceProse(ids.stream().map(groups::get).toList(),List.of(proposal),
-                    proposal.title(),proposal.observation(),proposal.recommendation());
+            var sources=ids.stream().map(groups::get).toList();
+            String observation=proposal.observation();
+            if(FeedbackNarrativePolicy.overstatesEvidence(observation,sources)){
+                // Keep the confirmed membership, never the unsupported generalization.
+                observation=selection.representativeIds().stream().map(groups::get)
+                        .filter(group->!group.author() && !FeedbackTextQuality.lowInformation(group.text()))
+                        .map(FeedbackModels.Group::text)
+                        .filter(text->text.lines().count()==1 && !text.contains("「") && !text.contains("」"))
+                        .map(text->"留言举例：「"+text+"」").filter(text->within(text,120))
+                        .findFirst().orElse(observation);
+            }
+            FeedbackNarrativePolicy.validateSourceProse(sources,List.of(proposal),
+                    proposal.title(),observation,proposal.recommendation());
             var verifiedSelection=new Selection(selection.representativeIds(),noise ? List.of() : matchedFrame(input.video(),selection.frameMs()),
                     selection.coherence(),selection.distinct(),selection.reason());
             long count=ids.stream().flatMap(id->groups.get(id).originalIds().stream()).distinct().count();
             topics.add(new Topic(workId+":T"+(topics.size()+1),noise ? "观众互动刷屏" : proposal.title().strip(),
-                    noise ? "部分留言集中在抽奖、求中奖或引流互动。" : proposal.observation(),
+                    noise ? "部分留言集中在抽奖、求中奖或引流互动。" : observation,
                     noise ? "" : proposal.recommendation(),List.copyOf(ids),count,0,verifiedSelection,"","","",proposal.kind()));
             accepted.add(ids);
         }

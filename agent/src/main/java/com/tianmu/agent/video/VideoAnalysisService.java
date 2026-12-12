@@ -148,6 +148,11 @@ public final class VideoAnalysisService {
                     if (frame == null || frame.atMs() != at) continue;
                     var picture = VideoReportImages.thumbnail(frame);
                     if (picture != null) exact.put(at,picture);
+                } catch (IllegalStateException failure) {
+                    control.checkpoint();
+                    // An optional local frame may be unavailable even for an in-range timestamp.
+                    if (!(failure.getCause() instanceof java.io.IOException) || Thread.currentThread().isInterrupted())
+                        throw failure;
                 } catch (AgentException e) {
                     checkPictureFailure(e,control);
                     if (Set.of("FORBIDDEN","UNAUTHORIZED","AUTH_CONTEXT_EXPIRED","VIDEO_VERSION_CHANGED").contains(e.code())) return NO_PICTURES;

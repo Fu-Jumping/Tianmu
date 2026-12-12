@@ -22,10 +22,13 @@ public final class AnalysisSourceSelection {
     private static final Pattern VISUAL_DETAIL = Pattern.compile(
             "(?:画面|镜头|片头|片尾|开头|结尾).{0,24}(?:长什么样|长啥样|是什么样|啥样子|什么颜色|什么形状)"
             + "|(?:说说|讲讲|描述|告诉我).{0,12}(?:片头|片尾|开头|结尾|画面)");
+    private static final Pattern TIMED_IDENTIFICATION = Pattern.compile(
+            "(?:[0-9]{1,3}分[0-9]{1,2}秒|[0-9]{1,3}[:：][0-9]{2}).{0,22}(?:是什么|是啥|什么颜色|长啥样|长什么样)");
+    private static final Pattern TEXT_QUESTION = Pattern.compile("弹幕|评论|留言|网友|观众");
     private static final Pattern VIDEO_EXCLUSION = Pattern.compile(
-            "(?:不要|不用|不能|不必|不需要|不准|别|无需|禁止|不|省得|省去|免得)" + COST
+            "(?:不要|不用|不能|不必|不需要|不准|不许|别|无需|禁止|不|省得|省去|免得)" + COST
             + "(?:看|读取|读|分析|参考|结合|管)?"
-            + "(?:这段|整个|该|这支|视频的)?(?:视频画面|画面|原片|原视频|镜头)"
+            + "(?:任何|这段|整个|该|这支|视频的)?(?:视频画面|画面|原片|原视频|镜头)"
             + "(?:了|吧|啊)?");
     private static final Pattern QUOTED_AUDIENCE = Pattern.compile(
             "(?:原话说|原话|说|吐槽|提到|刷|像|比如|例如)\\s*[“\"『「][^”\"』」]{1,120}[”\"』」]");
@@ -45,13 +48,13 @@ public final class AnalysisSourceSelection {
             "报告|复盘|网页|简报|专题|系统.{0,6}盘|系统.{0,6}理|归归类|捋个明白|盘一[盘遍下]|梳理(?:一下|清楚|明白)|归拢|整理一?份|整一页");
     private static final Pattern QUICK_CHAT_SIGNAL = Pattern.compile(
             "简单回|回我两句|一两句话|几句话|大概情况就行|翻[两三几]条|大概有?多少人|大概占了多少|有多少人提到|有没有(?:人|大家)?(?:吐槽|觉得|提到)|是不是混了|用一两句话说说");
-    private static final String SOURCE_NEGATION = "(?:别|不要|不用|不需要|不必|无需|不)(?:再)?(?:看|读|分析)";
+    private static final String SOURCE_NEGATION = "(?:别|不要|不用|不需要|不必|不许|禁止|不准|无需|不)(?:再)?(?:看|读取|读|分析)";
     private static final Pattern FRONTED_SOURCE_EXCLUSION = Pattern.compile(
             "(视频画面|视频|画面|原片|原视频|评论区?|弹幕)\\s*(?:先|暂时|就)?\\s*(" + SOURCE_NEGATION
                     + ")[了吧啊]?(?=\\s*(?:$|[，,。；;！？!?\\n]))");
     private static final Pattern BARE_VIDEO_EXCLUSION = Pattern.compile(
             "(" + SOURCE_NEGATION + ")\\s*视频(?![0-9]*(?:的)?(?:评论|弹幕|留言|反馈))[呢了吧啊]?(?=$|[\\s，,。；;！？!?])");
-    private static final String ONLY = "(?:(?:只|仅|单)(?:看|分析|读取|读|统计|想?看|要)|光(?:看|从|靠|分析|读|查|统计|要)|只(?:从|靠))";
+    private static final String ONLY = "(?:(?:只|仅|单)(?:看|用|分析|读取|读|统计|想?看|要)|光(?:看|从|靠|分析|读|查|统计|要)|只(?:从|靠))";
     private static final Pattern SOURCE_ONLY = Pattern.compile(ONLY
             + "[^，,。；;：:！？!?\\n]{0,12}?(?:评论|弹幕|留言|评弹|原片|画面|视频)");
     private static final Pattern TEXT_SOURCE_EXCLUSION = Pattern.compile(
@@ -61,6 +64,10 @@ public final class AnalysisSourceSelection {
     private static final Pattern TEXT_SCOPE_ALIAS = Pattern.compile("(" + ONLY + ")\\s*(留言|评弹)");
     private static final Pattern SUBSTANTIVE_DEFECT = Pattern.compile(
             "(?:产品|商品|实物).{0,10}(?:真实|真正|实际|确实).{0,6}(?:缺陷|缺点|硬伤|故障|问题)");
+    private static final Pattern POSITIVE_FEATURE = Pattern.compile(
+            "(?:夸|称赞|赞赏|认可|好评|表扬).{0,12}(?:画质|成像|对焦|运镜|构图|色彩)"
+            + "|(?:画质|成像|对焦|运镜|构图|色彩).{0,12}(?:好评|赞赏|认可|称赞)");
+    private static final Pattern POSITIVE_REPORT = Pattern.compile("好口碑|正面口碑|正向口碑|正能量|好评专题|正面专题");
     private static final Pattern JOKES = Pattern.compile("玩梗|调侃|段子|开玩笑|抖机灵");
     private static final Pattern DISTINGUISH = Pattern.compile("区分|分开|分清|分出来|别算|别把|不要把|排除|过滤");
     private static final Pattern QUOTED_SCOPE = Pattern.compile("[“『「《][^”』」》]*[”』」》]|\"[^\"\\r\\n]*\"");
@@ -91,9 +98,12 @@ public final class AnalysisSourceSelection {
             planned.stream().filter(source -> source != VIDEO).forEach(withPlannedText::add);
             selected = withPlannedText;
         }
-        boolean defaultVideo = report && (selected.contains(COMMENT) || selected.contains(DANMAKU))
-                && SUBSTANTIVE_DEFECT.matcher(scope).find() && JOKES.matcher(scope).find()
+        boolean distinguishDefects = SUBSTANTIVE_DEFECT.matcher(scope).find() && JOKES.matcher(scope).find()
                 && DISTINGUISH.matcher(scope).find();
+        boolean visualPraise = POSITIVE_REPORT.matcher(scope).find() && POSITIVE_FEATURE.matcher(scope).find()
+                && !NEGATIVE.matcher(scope).find();
+        boolean defaultVideo = report && (selected.contains(COMMENT) || selected.contains(DANMAKU))
+                && (distinguishDefects || visualPraise);
         if ((planned.contains(VIDEO) && !missingNamedSource || defaultVideo)
                 && !only && !excludesVideo && !selected.contains(VIDEO)) {
             var withVideo = EnumSet.copyOf(selected);
@@ -166,7 +176,8 @@ public final class AnalysisSourceSelection {
             if (clause.contains("弹幕")) mentioned.add(DANMAKU);
             boolean includeOmission=INCLUDE_OMISSION.matcher(clause).find();
             boolean addsVideo = ADD_VIDEO.matcher(clause).find() || includeOmission && VIDEO_WORDS.matcher(clause).find();
-            boolean negative=NEGATIVE.matcher(INCLUDE_OMISSION.matcher(clause).replaceAll("")).find();
+            boolean negative=NEGATIVE.matcher(INCLUDE_OMISSION.matcher(clause).replaceAll("")).find()
+                    || VIDEO_EXCLUSION.matcher(clause).find();
             if(!negative && VISUAL_DETAIL.matcher(clause).find() && excluded.contains(VIDEO))visualConflict(clause);
             if (addsVideo || VIDEO_WORDS.matcher(clause).find() || VIDEO_EXCLUSION.matcher(clause).find()) mentioned.add(VIDEO);
             if(mentioned.contains(VIDEO) && !mentioned.contains(COMMENT) && !mentioned.contains(DANMAKU)
@@ -216,8 +227,8 @@ public final class AnalysisSourceSelection {
         return new AnalysisContract(selected, reportRequired,fallback.videoStartMs(),fallback.videoEndMs(),fallback.forceReanalysis(),focus);
     }
     private static final Pattern NEGATED_SOURCE_START = Pattern.compile(
-            "(?:不要|不用|不能|不必|不需要|不准|别|无需|禁止|省得|省去|免得)" + COST
-            + "(?:看|读取|读|分析|参考|结合|管)?(?:这段|整个|该|这支|视频的)?(?:视频画面|画面|原片|原视频|镜头|评论|弹幕|留言)");
+            "(?:不要|不用|不能|不必|不需要|不准|不许|别|无需|禁止|省得|省去|免得)" + COST
+            + "(?:看|读取|读|分析|参考|结合|管)?(?:任何|这段|整个|该|这支|视频的)?(?:视频画面|画面|原片|原视频|镜头|评论|弹幕|留言)");
     /** Split "只看评论弹幕别看视频" into independent source clauses without breaking double negation. */
     private static String splitNegatedSourceClauses(String text) {
         var matcher = NEGATED_SOURCE_START.matcher(text);
@@ -248,7 +259,10 @@ public final class AnalysisSourceSelection {
             var exclusion = VIDEO_EXCLUSION.matcher(clause);
             skipVideo |= exclusion.find();
             String remaining = exclusion.replaceAll("");
-            if (!NEGATIVE.matcher(remaining).find() && VISUAL_DETAIL.matcher(remaining).find()) visualRequest = remaining;
+            boolean timedObject = TIMED_IDENTIFICATION.matcher(remaining).find()
+                    && !TEXT_QUESTION.matcher(remaining).find();
+            if (!NEGATIVE.matcher(remaining).find() && (VISUAL_DETAIL.matcher(remaining).find() || timedObject))
+                visualRequest = remaining;
         }
         return skipVideo ? visualRequest : null;
     }

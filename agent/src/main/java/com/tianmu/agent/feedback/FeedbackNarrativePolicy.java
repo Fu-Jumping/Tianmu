@@ -46,17 +46,30 @@ public final class FeedbackNarrativePolicy {
         for(String text:texts)validateText(text,corpus,source,proposals);
     }
 
+    static boolean overstatesEvidence(String observation,List<Group> sources){
+        return hasUnnegatedExaggeration(withoutVerifiedQuotes(observation,sourceCorpus(sources)));
+    }
+
     private static void validateText(String text,String corpus,String source,List<Proposal> proposals){
         String generated=withoutVerifiedQuotes(text,corpus);
         if(COUNTS.matcher(generated).find())reject(proposals,"NARRATIVE_DATASET_COUNTS");
         if(hasUnnegatedExaggeration(withoutVerifiedQuotes(text,source)))reject(proposals,"NARRATIVE_EXAGGERATION");
-        var refs=REFERENCES.matcher(generated);
-        while(refs.find()){
-            // G1 can be a real device model. Only source-supported identifiers are exempt.
-            String token=refs.group();
-            if(!Pattern.compile("(?<![A-Za-z0-9_])"+Pattern.quote(token)+"(?![A-Za-z0-9_])").matcher(corpus).find())
-                reject(proposals,"NARRATIVE_INTERNAL_REFERENCE");
-        }
+        if(unsupportedReferences(generated,corpus).findAny().isPresent())
+            reject(proposals,"NARRATIVE_INTERNAL_REFERENCE");
+    }
+
+    static boolean referencesAnotherTopic(Proposal current,List<Proposal> topics,List<Group> groups,
+                                          com.tianmu.agent.core.VideoContent.Facts video){
+        String corpus=appendVideo(new StringBuilder(sourceCorpus(groups)),video).toString();
+        return unsupportedReferences(withoutVerifiedQuotes(current.observation(),corpus),corpus)
+                .anyMatch(token->topics.stream().anyMatch(other->other!=current && token.equals(other.key())));
+    }
+
+    private static java.util.stream.Stream<String> unsupportedReferences(String generated,String corpus){
+        // G1 can be a real device model. Only source-supported identifiers are exempt.
+        return REFERENCES.matcher(generated).results().map(java.util.regex.MatchResult::group)
+                .filter(token->!Pattern.compile("(?<![A-Za-z0-9_])"+Pattern.quote(token)+"(?![A-Za-z0-9_])")
+                        .matcher(corpus).find());
     }
 
     private static String sourceCorpus(List<Group> groups){

@@ -198,4 +198,47 @@ class FeedbackReportWritingTest {
     private Proposal proposal(String observation,String advice,String tone,String reply,ReplyEvidence evidence){
         return new Proposal("T1",topic.title(),observation,advice,List.of(topic.id()),null,tone,reply,evidence);
     }
+
+    @Test void confirmationCanReplaceAnOverstatementWithAnExactRepresentativeOnly() {
+        var comment = new Group("C:1",Source.COMMENT,"字幕很清楚。","",false,null,1,List.of("C:1"),"D1");
+        var classify = new Input(WorkKind.CLASSIFY,List.of(comment),List.of(),null);
+        var claim = new Proposal("T1","字幕体验","观众普遍认可字幕样式。","",List.of("C:1"),selection);
+        var confirmed = FeedbackRerankConfirmation.validate("test",classify,List.of(claim)).topics().get(0);
+        assertEquals("留言举例：「字幕很清楚。」",confirmed.observation());
+        assertEquals(List.of("C:1"),confirmed.members());
+        assertEquals(1,confirmed.messages());
+        var badTitle = new Proposal("T1","全网都在称赞","观众普遍认可字幕。","",List.of("C:1"),selection);
+        assertThrows(FeedbackCorrectionException.class,()->FeedbackRerankConfirmation.validate("test",classify,List.of(badTitle)));
+        var tooMany = assertThrows(FeedbackCorrectionException.class,()->FeedbackRerankConfirmation.validate(
+                "test",classify,List.of(claim,claim,claim)));
+        assertEquals(FeedbackRerankConfirmation.CONFIRMATION_TOPIC_LIMIT,tooMany.correction().issue());
+    }
+
+    @Test void inventedSweepingQuoteFallsBackToTheConfirmedObservationOfThatTopic() {
+        var source = new Group("C:1",Source.COMMENT,"声音很动听。","",false,null,1,List.of("C:1"));
+        var material = new Input(WorkKind.MERGE,List.of(source),List.of(topic),null);
+        String bad = "有人说“全网都在夸这首歌”。";
+        var written = FeedbackReportWriting.validate("test",material,List.of(proposal(bad,"","","",null)));
+        assertEquals(topic.observation(),written.topics().get(0).observation());
+        assertThrows(FeedbackCorrectionException.class,()->FeedbackReportWriting.validate("test",material,
+                List.of(proposal(bad,"全网都在要求重录。","","",null))));
+        assertThrows(FeedbackCorrectionException.class,()->FeedbackReportWriting.validate("test",input,
+                List.of(proposal(bad,"","","",null))));
+    }
+
+    @Test void referencesToOtherTopicsNeverLeakAndGenuineModelNamesSurvive() {
+        var companion = new Topic("confirmed:T2","舞台","留言提到灯光。","",List.of("C:3"),1,0);
+        var material = new Input(WorkKind.MERGE,List.of(
+                new Group("C:1",Source.COMMENT,"歌声很动人","",false,null,1,List.of("C:1")),
+                new Group("C:2",Source.COMMENT,"我喜欢这首歌","",false,null,1,List.of("C:2")),
+                new Group("C:3",Source.COMMENT,"这盏灯是T3型号","",false,null,1,List.of("C:3"))),
+                List.of(topic,companion),null);
+        var first = proposal("有人喜欢这首歌。","","","",null);
+        var leaked = new Proposal("T2","舞台","灯光问题和T1的讨论有关。","",List.of(companion.id()));
+        var result = FeedbackReportWriting.validate("test",material,List.of(first,leaked));
+        assertEquals(companion.observation(),result.topics().get(1).observation());
+        var real = new Proposal("T2","舞台","留言提到T3型号。","",List.of(companion.id()));
+        assertEquals(real.observation(),FeedbackReportWriting.validate("test",material,List.of(first,real))
+                .topics().get(1).observation());
+    }
 }

@@ -624,4 +624,39 @@ class AiFirstPreparationPlannerTest {
     private record Outcome(Result result, Input input, List<VideoSearchPort.Candidate> candidates, RunState run) {
         Specification spec() { return result.request().specification(); }
     }
+
+    @Test void visualIdentificationConflictsWithAnExplicitBanEvenWhenPlannerDropsTheVideo() {
+        var proposal = plan("audience-report", List.of(), Set.of(Source.COMMENT, Source.DANMAKU),
+                DeliveryMode.REPORT, "", ALL, null, false, false);
+        for (String question : List.of("视频21，给我讲清楚1分12秒手里拿的是啥东西，不许读取任何视频画面，出报告",
+                "视频21，禁止看原片，但请辨认00:32桌上是什么，出报告")) {
+            var result = prepare(question, null, MemoryTypes.View.empty(), proposal);
+            assertEquals(Route.CLARIFY, result.result.route(), question);
+            assertEquals("AMBIGUOUS_ANALYSIS_SOURCES", result.result.request().resolution().clarificationReason());
+            assertNull(result.spec());
+        }
+        for (String question : List.of("视频21，统计1分12秒弹幕在说什么，不许读取任何视频画面，出报告",
+                "视频21，评论里说“1分12秒拿的是啥”，不要看画面，出报告",
+                "视频21，别看画面，只分析评论和弹幕，写报告")) {
+            var result = prepare(question, null, MemoryTypes.View.empty(), proposal);
+            assertEquals(Route.HARNESS, result.result.route(), question);
+            assertFalse(result.spec().reading().sources().contains(Source.VIDEO));
+        }
+    }
+
+    @Test void positiveVisualQualityReportChecksVideoUnlessReadingIsRestricted() {
+        var text = Set.of(Source.COMMENT, Source.DANMAKU);
+        var proposal = plan("audience-report", List.of(), text, DeliveryMode.REPORT, "口碑", ALL, null, false, false);
+        String question = "视频21，挑出大家夸对焦和画质的反馈做正面口碑专题报告";
+        assertEquals(EnumSet.allOf(Source.class), prepare(question, null, MemoryTypes.View.empty(),
+                proposal).spec().reading().sources());
+        for (String suffix : List.of("，只用文字", "，不许读取任何画面", "，仅看评论与弹幕", "，禁止看原片", "，只用评论和弹幕", "，不许看视频")) {
+            assertEquals(text, prepare(question + suffix, null, MemoryTypes.View.empty(), proposal)
+                    .spec().reading().sources(), suffix);
+        }
+        for (String ordinary : List.of("视频21，把大家夸客服的声音做正面口碑专题报告",
+                "视频21，对焦与画质吐槽专题报告", "视频21，做《夸画质的好口碑》反馈报告")) {
+            assertEquals(text, prepare(ordinary, null, MemoryTypes.View.empty(), proposal).spec().reading().sources());
+        }
+    }
 }

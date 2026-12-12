@@ -733,4 +733,15 @@ class FeedbackEditorialLayoutTest {
             Files.writeString(outDir.resolve("polish5-brief-preview.html"), briefHtml, StandardCharsets.UTF_8);
         }
     }
+
+    @Test void trailingCandidateMustNotBeClampedToAnUndecodableLastMillisecond() {
+        var sent = Instant.EPOCH;
+        var rep = new FeedbackCompression.Representative("D:1", Source.DANMAKU, "细节", "", 18_500L,
+                1L, 1, false, null, null, List.of(), sent);
+        var topic = new FeedbackReportJson.TopicView("T1", "近景", "讨论细节。", "", 0, 1, List.of(rep));
+        var video = new FeedbackReportJson.VideoDetails(0, 20_000L, List.of(), List.of(), false, 5000);
+        var report = new FeedbackReportJson("feedback-report-json-v1", "报告", "摘要", List.of(topic), List.of(),
+                Map.of("eligible_danmaku", 1), null, Map.of("video_id", "21"), sent, null, List.of(), Map.of(), null, video);
+        assertEquals(List.of(15_500L, 18_500L), report.corePictureCandidateTimes());
+    }
 }
