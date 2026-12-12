@@ -140,6 +140,27 @@ public final class TaskTimeText {
         if(days<1 || days>30)throw new IllegalArgumentException(REPORT_TIME_GUIDANCE);
         return OptionalInt.of(days);
     }
+    private static final Pattern QUOTED_TEXT = Pattern.compile("“[^”]*”|「[^」]*」|『[^』]*』|《[^》]*》|\"[^\"\\r\\n]*\"");
+    static String withoutQuotedText(String text) {
+        return QUOTED_TEXT.matcher(text).replaceAll(" ");
+    }
+
+    /** Optional planner hint only. The final proposal must still pass the full calendar validation. */
+    public static OptionalInt rollingFeedbackDays(String query) {
+        String text = withoutQuotedText(query);
+        var match = RECENT_DAYS.matcher(text);
+        if (!match.find() || match.group().startsWith("前") || PUBLICATION_DAYS.matcher(text).find()
+                || hasAllTime(text) || text.matches("(?s).*(?:过去|最近|近).{1,8}(?:发布|投稿|上传|发的|上线).*"))
+            return OptionalInt.empty();
+        String rest = match.replaceFirst(" ");
+        if (hasTime(rest) || UNPARSED.matcher(rest).find()) return OptionalInt.empty();
+        try {
+            return recentDays(text);
+        } catch (IllegalArgumentException invalid) {
+            return OptionalInt.empty();
+        }
+    }
+
     private static int number(String value) {
         if(Character.isDigit(value.charAt(0)))return Integer.parseInt(value);
         String digits="零一二三四五六七八九";

@@ -78,6 +78,24 @@ public final class ResourceSelection {
     public static String recentQuestion(List<Candidate> candidates,boolean hasMore){
         return candidateQuestion(RECENT_HEADER,candidates,hasMore);
     }
+    /** Suggestions can change display order only. A title fragment never selects an analysis target. */
+    public static String unconfirmedTitleQuestion(List<Candidate> recent, Candidate suggestion, boolean hasMore) {
+        var choices = new LinkedHashSet<Candidate>();
+        if (suggestion != null && recent.contains(suggestion)) {
+            choices.add(suggestion);
+            // Keep similarly named titles visible even if the planner suggested just one recent upload.
+            var pairs = new HashSet<String>();
+            var title = suggestion.title();
+            for (int i = 1; i < title.length(); i++) {
+                if (Character.UnicodeScript.of(title.charAt(i-1)) == Character.UnicodeScript.HAN
+                        && Character.UnicodeScript.of(title.charAt(i)) == Character.UnicodeScript.HAN)
+                    pairs.add(title.substring(i-1, i+1));
+            }
+            recent.stream().filter(item -> pairs.stream().anyMatch(item.title()::contains)).forEach(choices::add);
+        }
+        choices.addAll(recent);
+        return recentQuestion(List.copyOf(choices), hasMore || choices.size() > 5);
+    }
     private static String candidateQuestion(String header,List<Candidate> candidates,boolean hasMore){
         var question=new StringBuilder(header);
         int position=0;

@@ -94,7 +94,7 @@ final class DeepSeekPreparationModel implements PreparationModelPort {
         String inputVersion = Context.usesCompactPreparation(projection) ? "preparation-input-v4" : "preparation-input-v3";
         try {
             var material = new java.util.ArrayList<>(java.util.List.of("chat-native-v1",inputVersion,config.baseUrl().toString(),config.preparationModel(),config.preparationMaxTokens(),emotionPrompt,understandingPrompt,intentPrompt,legacyIntentPrompt,videoMatchPrompt));
-            if (aiFirst) material.addAll(java.util.List.of("planner-input-v1", plannerPrompt));
+            if (aiFirst) material.addAll(java.util.List.of("planner-input-v2", plannerPrompt));
             return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
                     .digest(mapper.writeValueAsBytes(material)));
         } catch(Exception error){throw new IllegalStateException("Cannot fingerprint preparation model",error);}
@@ -106,7 +106,13 @@ final class DeepSeekPreparationModel implements PreparationModelPort {
         payload.put("query", input.query());
         payload.put("businessDate", input.businessDate().toString());
         var zone = com.tianmu.agent.core.DanmakuTypes.ZONE;
-        payload.put("businessTime", input.requestedAt().atZone(zone).toLocalDateTime().toString());
+        var now = input.requestedAt().atZone(zone).toLocalDateTime().withNano(0);
+        com.tianmu.agent.preparation.TaskTimeText.rollingFeedbackDays(input.query()).ifPresent(days -> {
+            var format = java.time.format.DateTimeFormatter.ISO_LOCAL_DATE_TIME;
+            payload.put("rollingFeedbackRange", Map.of("mode","explicit",
+                    "start",format.format(now.minusDays(days)), "end", format.format(now)));
+        });
+        payload.put("businessTime", now.toString());
         payload.put("intentCandidates", input.intentCandidates().stream().map(CandidateView::new).toList());
         var memory = preparationMemory(input, true);
         // Unlike legacy task projections, the planner always sees the saved focus and actual page.

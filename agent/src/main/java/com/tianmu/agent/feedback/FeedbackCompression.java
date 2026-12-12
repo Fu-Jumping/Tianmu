@@ -22,8 +22,9 @@ public final class FeedbackCompression {
     public static final String FIVE_VERSION=FeedbackAnalysis.FIVE_BUCKET_VERSION;
     public static final String RERANK_VERSION="feedback-five-rerank-v1";
     public static final String QUICK_CHAT_VERSION="feedback-quick-v1";
+    public static final String RANKED_COMMENTS_VERSION="feedback-ranked-comments-v1";
     public static boolean representativeVersion(String version){return VERSION.equals(version) || FIVE_VERSION.equals(version) || RERANK_VERSION.equals(version);}
-    public static boolean quickChatVersion(String version){return QUICK_CHAT_VERSION.equals(version);}
+    public static boolean quickChatVersion(String version){return QUICK_CHAT_VERSION.equals(version) || RANKED_COMMENTS_VERSION.equals(version);}
     public record Excluded(String id,String reason) {}
     public record SourceStats(Map<String,Long> daily,Map<Long,Long> playback,long playbackMissing) {
         public SourceStats {daily=Map.copyOf(daily);playback=Map.copyOf(playback);}

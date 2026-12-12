@@ -109,6 +109,8 @@ class Stage7bQuickChatNudgeTest {
             var ev1 = registerFeedbackEvidence(run1, scope, 10010L, false);
             delivery.answer(run1, new Answer("有几位观众提到不放咸蛋黄味道差很多，建议按原方做。", List.of(ev1.id())), delivery.reserve(run1), StopReason.ANSWER);
             var ans1 = run1.snapshot().answer();
+            assertTrue(ans1.text().contains("如果需要完整报告"));
+            assertEquals(ans1.text().indexOf("帮我生成报告"), ans1.text().lastIndexOf("帮我生成报告"));
             assertTrue(ans1.text().endsWith(DeliveryService.QUICK_CHAT_REPORT_NUDGE));
 
             // 2. O089 explicit decline ("不用出大网页") -> NEVER appends nudge

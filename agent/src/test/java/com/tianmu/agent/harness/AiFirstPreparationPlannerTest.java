@@ -89,6 +89,50 @@ class AiFirstPreparationPlannerTest {
         assertEquals(22L, ResourceSelection.chosenCandidate(outcome.result.clarification(), "第二个").orElseThrow().videoId());
     }
 
+    @Test void rollingMonthUsesThirtyDaysAndStillRejectsCalendarMonth() {
+        var query = "视频21过去一个月的评论和弹幕，做个报告";
+        for (String start : List.of("2026-10-11T00:00:00", "2026-10-10T00:00:00")) {
+            var range = new PlanTimeRange(TimeMode.EXPLICIT, start, "2026-11-10T00:00:00");
+            var outcome = prepare(query, null, MemoryTypes.View.empty(), plan("audience-report", List.of(),
+                    Set.of(Source.COMMENT, Source.DANMAKU), DeliveryMode.REPORT, "", range, null, false, false));
+            if (start.startsWith("2026-10-11")) assertEquals("2026-10-11T00:00", outcome.spec().conditions().get("start"));
+            else {
+                assertNull(outcome.spec());
+                assertEquals("INVALID_TIME_RANGE",outcome.result.request().resolution().clarificationReason());
+            }
+        }
+    }
+
+    @Test void onlyExplicitTopCommentRequestsUseRankedOriginals() {
+        for (String text : List.of("视频21评论区赞最多的那一条说了什么，类似的热评有几条？",
+                "视频21点赞最高的评论是什么？")) {
+            var result = prepare(text, null, MemoryTypes.View.empty(), plan("comment-analysis", List.of(),
+                    Set.of(Source.COMMENT), DeliveryMode.QUICK_CHAT, "", ALL, null, false, false));
+            assertEquals("feedback-ranked-comments-v1", FeedbackTaskPolicy.quickRequest(result.spec()).rulesVersion());
+        }
+        for (String text : List.of("视频21评论里大家都在讨论什么", "视频21不要只看最高赞评论，分析整体趋势",
+                "视频21评论里有人说过“点赞最高的评论”吗")) {
+            var result = prepare(text, null, MemoryTypes.View.empty(), plan("comment-analysis", List.of(),
+                    Set.of(Source.COMMENT), DeliveryMode.QUICK_CHAT, "高赞评论", ALL, null, false, false));
+            assertEquals("feedback-quick-v1", FeedbackTaskPolicy.quickRequest(result.spec()).rulesVersion());
+        }
+        var report = prepare("视频21点赞最高的评论，写报告", null, MemoryTypes.View.empty(), report(List.of()));
+        assertEquals("feedback-analysis-v1",FeedbackTaskPolicy.request(report.spec()).rulesVersion());
+    }
+
+    @Test void aRelatedOlderTitleStaysSelectableWithoutBeingAutoConfirmed() {
+        var recent = new ArrayList<VideoSearchPort.Candidate>();
+        for (int i=1; i<=6; i++) recent.add(new VideoSearchPort.Candidate(""+i, "城市散步"+i, 5000L, NOW));
+        var suggested = new VideoSearchPort.Candidate("7","湖边木屋",5000L,NOW);
+        recent.add(suggested);
+        recent.add(new VideoSearchPort.Candidate("8","山中木屋",5000L,NOW.minusSeconds(4000)));
+        var question = ResourceSelection.unconfirmedTitleQuestion(recent,suggested,false);
+        assertEquals(7L,ResourceSelection.chosenCandidate(question,"第一个").orElseThrow().videoId());
+        assertEquals(8L,ResourceSelection.chosenCandidate(question,"第二个").orElseThrow().videoId());
+        assertTrue(ResourceSelection.chosenCandidate(question,"木屋").isEmpty());
+        assertTrue(ResourceSelection.chosenCandidate(question,"山中木屋").isPresent());
+    }
+
     @Test void aRecentVideoIsNotProofOfAnUnmatchedShortTitle() {
         String query = "带cedar的那期，给我写份观众报告";
         VideoSearchPort search = (request, owner, control) -> {
@@ -101,6 +145,9 @@ class AiFirstPreparationPlannerTest {
         assertEquals(VIDEOS, unverified.candidates());
         assertEquals(Route.CLARIFY, unverified.result.route());
         assertEquals("INVALID_VIDEO_MATCH", unverified.result.request().resolution().clarificationReason());
+        var question = unverified.result.clarification();
+        assertEquals(22L, ResourceSelection.chosenCandidate(question, "第一个").orElseThrow().videoId());
+        assertEquals(21L, ResourceSelection.chosenCandidate(question, "第二个").orElseThrow().videoId());
         assertNull(unverified.spec());
 
         var verified = run(query, null, MemoryTypes.View.empty(), report(List.of(21L)),

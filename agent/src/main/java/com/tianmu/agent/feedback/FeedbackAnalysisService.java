@@ -60,6 +60,9 @@ public final class FeedbackAnalysisService {
     }
     private FeedbackJobStore.Job submit(UUID run,AccessScope owner,Request request,VideoContent.Facts video,Instant executionDeadline,boolean screening) {
         if(!owner.videoIds().contains(request.query().videoId()))throw new AgentException("FORBIDDEN","Video outside current authorization");
+        if (FeedbackCompression.RANKED_COMMENTS_VERSION.equals(request.rulesVersion())
+                && (!request.sources().equals(Set.of(Source.COMMENT)) || request.grounding()!=Grounding.FEEDBACK_ONLY))
+            throw new AgentException("TASK_CONSTRAINT_VIOLATION","Ranking requires comments only");
         request.query().checkTime(clock.instant());source.authorize(owner,request.query().videoId());
         if (!screening && !FeedbackCompression.representativeVersion(request.rulesVersion()) || video != null) requireVideo(request,video);
         var now=Instant.now();var proposed=new FeedbackJobStore.Job(UUID.randomUUID(),run,owner,request,Phase.QUEUED,now,min(now.plus(policy.timeout()),executionDeadline),policy.maxTokens(),policy.maxModelCalls(),0,0,
@@ -107,7 +110,7 @@ public final class FeedbackAnalysisService {
         if(reranked(r))return FeedbackObjects.sha((models.rerankConfirmationHash()+rerankCompressionRevision).getBytes(java.nio.charset.StandardCharsets.UTF_8));
         if(FeedbackCompression.representativeVersion(r.rulesVersion()))return FeedbackObjects.sha((models.pipelinePolicyHash()+(FeedbackCompression.FIVE_VERSION.equals(r.rulesVersion())?fiveCompressionRevision:compressionRevision)).getBytes(java.nio.charset.StandardCharsets.UTF_8));
         if(pipeline(r))return models.pipelinePolicyHash();
-        if(quickChat(r))return FeedbackObjects.sha((models.policyHash()+"|"+FeedbackCompression.QUICK_CHAT_VERSION+"|"+QUICK_CHAT_REVISION).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        if(quickChat(r))return FeedbackObjects.sha((models.policyHash()+"|"+r.rulesVersion()+"|"+QUICK_CHAT_REVISION).getBytes(java.nio.charset.StandardCharsets.UTF_8));
         return models.policyHash();
     }
     public List<FeedbackJobStore.Job> active(){return store.active(32);}
@@ -475,7 +478,10 @@ public final class FeedbackAnalysisService {
     private void finishLevel(FeedbackJobStore.Job job,CallControl control) {
         if(job==null || !MemoryFeedbackJobStore.active(job.phase()))return;
         if(pipeline(job.request())){finishPipeline(job,control);return;}
-        if(job.snapshot().counts().total()==0){saveAsset(job,List.of(),control);return;}
+        if (job.snapshot().counts().total()==0 || FeedbackCompression.RANKED_COMMENTS_VERSION.equals(job.request().rulesVersion())) {
+            saveAsset(job,List.of(),control);
+            return;
+        }
         var rows=store.completedLevel(job.id(),0);
         if(rows.isEmpty())return;
         if(store.hasLevel(job.id(),1)){
@@ -1054,6 +1060,13 @@ public final class FeedbackAnalysisService {
                 summary.put("counts",asset.snapshot().counts());summary.put("request",asset.request());
                 summary.put("data_as_of",asset.snapshot().dataAsOf());summary.put("model",asset.model());
                 summary.put("grounding",asset.request().grounding());
+                if (FeedbackCompression.RANKED_COMMENTS_VERSION.equals(asset.request().rulesVersion())) {
+                    summary.put("sampled",false);
+                    summary.put("analyzed_records",0);
+                    summary.put("sampling_strategy","RANKED_ORIGINALS");
+                    summary.put("limitations","No topic classification. Read read_result section=originals from offset 0 without topic_id for comments by descending likes. Use search_feedback for literal matches. Do not infer a full semantic count.");
+                    return summary;
+                }
                 summary.put("sampled",sampled);summary.put("analyzed_records",analyzed);
                 summary.put("sampling_strategy",sampled?"AUTHOR_AND_TOP_LIKES_THEN_DANMAKU_THEN_STRATIFIED_COMMENTS":"FULL");
                 summary.put("limitations",sampled

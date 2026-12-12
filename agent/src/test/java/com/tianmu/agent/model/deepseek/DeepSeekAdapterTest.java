@@ -247,6 +247,28 @@ class DeepSeekAdapterTest {
         var old=input();var catalog=new com.tianmu.agent.preparation.IntentCandidateCatalog(new com.tianmu.agent.skill.SkillCatalog(),new com.tianmu.agent.tool.ToolCatalog());
         return new Input(old.query(),old.businessDate(),old.scope(),old.memory(),old.requestedAt(),catalog.candidates(old.scope()));
     }
+    @Test void plannerReceivesHostRollingRangeAtSecondPrecision() throws Exception {
+        var model = new DeepSeekPreparationModel(client,properties,mapper,new PromptCatalog());
+        var base = candidateInput();
+        answer = request -> """
+                {"primary":"audience-report","related":[],"matchedVideoIds":[],"sources":["comment"],
+                 "deliveryMode":"report","reportFocus":"","timeRange":{"mode":"all_time","start":null,"end":null},
+                 "playbackRange":null,"forceReanalysis":false,"forceVideoRefresh":false,"screenTextOnly":false,
+                 "continuePriorFocus":false,"needsClarification":false,"clarificationQuestion":null,"issue":"NONE","missingFields":[]}
+                """;
+        for (String query : List.of("过去一个月的评论", "上个月的评论", "评论中有人说过“过去一个月”吗", "过去31天的评论")) {
+            model.plan(new Input(query,LocalDate.of(2026,11,10),base.scope(),base.memory(),
+                    Instant.parse("2026-11-10T03:25:15.123Z"),base.intentCandidates()), List.of(),control());
+            var messages = requests.get(requests.size()-1).path("messages");
+            var payload = mapper.readTree(messages.get(messages.size()-1).path("content").asText());
+            if (query.startsWith("过去一个月")) {
+                var hint = payload.required("rollingFeedbackRange");
+                assertEquals("2026-10-11T11:25:15",hint.required("start").asText());
+                assertEquals("2026-11-10T11:25:15",hint.required("end").asText());
+            } else assertFalse(payload.has("rollingFeedbackRange"));
+        }
+    }
+
     @Test void capabilityIntentReceivesTheSnapshotAndReturnsBoundedPrimaryAndRelatedGoals() throws Exception {
         answer=request->"{\"primary\":\"audience-report\",\"related\":[\"video-content\",\"comment-analysis\"]}";
         var model=new DeepSeekPreparationModel(client,properties,mapper,new PromptCatalog());

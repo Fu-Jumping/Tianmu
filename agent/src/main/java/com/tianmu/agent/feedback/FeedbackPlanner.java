@@ -72,6 +72,8 @@ public final class FeedbackPlanner {
                 if(chunkBytes+size>524288 && !chunk.isEmpty())flushChunk();chunk.add(row);chunkBytes+=size;
                 if(row.source()==Source.COMMENT){comments++;if(row.author())authorComments++;}else{danmaku++;if(row.author())authorDanmaku++;}
                 if(!row.author() && row.userId()!=null)people.add(row.userId());
+                // Ranking needs the complete, authorized snapshot but no model-facing groups.
+                if (FeedbackCompression.RANKED_COMMENTS_VERSION.equals(request.rulesVersion())) continue;
                 String modelText=quickChat?quickText(row.text()):row.text();
                 String modelContext=quickChat?quickContext(row.replyContext()):row.replyContext();
                 Long modelAt=quickChat && row.source()==Source.DANMAKU && row.playbackMs()!=null?Long.valueOf((row.playbackMs()/15_000L)*15_000L):row.playbackMs();

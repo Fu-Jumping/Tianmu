@@ -98,6 +98,19 @@ public final class AnalysisExecutionPolicy {
         if (videoFallback) missing.remove(VIDEO);
         if (!missing.isEmpty()) throw new AgentException("INVALID_EVIDENCE", "Answer lacks a selected analysis source");
     }
+    private static boolean readFirstRankedOriginal(String id, ToolExchange exchange) {
+        var call = exchange.call();
+        var result = exchange.result();
+        var args = call.arguments();
+        return "read_result".equals(call.name()) && "read_result".equals(result.tool())
+                && id.equals(result.evidenceId()) && id.equals(args.get("result_id"))
+                && "originals".equals(args.get("section")) && !args.containsKey("topic_id")
+                && args.getOrDefault("offset", 0) instanceof Number offset && offset.longValue()==0
+                && !result.data().containsKey("error_code")
+                && result.data().get("originals") instanceof List<?> originals && !originals.isEmpty()
+                && originals.get(0) instanceof Map<?,?> first && first.get("text_preview") instanceof String;
+    }
+
     /** Replay host-recorded exchanges so continuation recovery preserves read coverage without a second progress store. */
     public static void requireTopicsRead(Specification spec, List<Evidence> evidence, List<ToolExchange> exchanges) {
         if (spec.analysis() == null || spec.analysis().reportRequired()
@@ -107,6 +120,11 @@ public final class AnalysisExecutionPolicy {
             // A completed, verified empty snapshot has no semantic topics to read. Non-empty
             // snapshots still require the same contiguous, host-recorded reading coverage.
             if (item.feedback().counts().total() == 0) continue;
+            if (com.tianmu.agent.feedback.FeedbackCompression.RANKED_COMMENTS_VERSION.equals(item.feedback().request().rulesVersion())) {
+                if (exchanges.stream().noneMatch(exchange -> readFirstRankedOriginal(item.id(),exchange)))
+                    throw new AgentException("INVALID_EVIDENCE", "Read ranked comments with read_result section=originals at offset 0 without topic_id before answering");
+                continue;
+            }
             int next = 0;
             boolean complete = false;
             boolean readTargetedOriginals = false;

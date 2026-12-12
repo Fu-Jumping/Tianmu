@@ -28,7 +28,10 @@ final class AiFirstTaskPlanner {
             "(?<![\\d年])([1-9][0-9]?)月([1-9][0-9]?)(?:日|号)?\\s*(?:到|至|～|~|—|-)\\s*"
             + "([1-9][0-9]?)月([1-9][0-9]?)(?:日|号)?(?![0-9])");
     private static final Pattern SPECIFIED_YEAR = Pattern.compile("(?:去年|前年|上年|明年|后年|\\d{4}\\s*(?:年|[-./]))");
-    private static final Pattern QUOTED_TEXT = Pattern.compile("“[^”]*”|「[^」]*」|『[^』]*』|《[^》]*》|\"[^\"\\r\\n]*\"");
+    private static final Pattern TOP_COMMENT = Pattern.compile(
+            "(?:点?赞(?:数|量)?(?:最多|最高)|最高赞|最多赞|最赞)(?:的)?(?:那|这|第)?(?:一|1)?(?:条|评论|热评|留言|原话)");
+    private static final Pattern BROAD_FEEDBACK = Pattern.compile(
+            "不要|不用|别看|不看|排除|忽略|除了|除开|整体|全量|总体|所有|全部|趋势|分布|归纳|汇总|分类|总结|主要观点|主要讨论|主要话题");
     private static final Pattern DAY_WORD = Pattern.compile("昨天|昨日|前天|明天|后天|(?:上周|上礼拜)[一二三四五六日天]");
     private static final Pattern OTHER_CALENDAR_DATES = Pattern.compile("今天|今日|上周|上礼拜|上月|上个月|本月|这个月");
     private static final Pattern NUMERIC_DATE = Pattern.compile("(?<!\\d)(\\d{4})[-/.](\\d{1,2})[-/.](\\d{1,2})(?!\\d)");
@@ -97,8 +100,12 @@ final class AiFirstTaskPlanner {
                 return clarify(recognition, ResourceSelection.candidateQuestion(matched.stream().map(available::get).toList(), false),
                         "AMBIGUOUS_TARGET");
             if (explicit == null && !context.matchingPage() && !context.filteredCandidates()
-                    && VideoDiscovery.shortLatinTitle(input.query()).isPresent())
-                return clarify(recognition, "没能从片单确认你说的那期，请提供完整片名或视频号。", "INVALID_VIDEO_MATCH");
+                    && VideoDiscovery.shortLatinTitle(input.query()).isPresent()) {
+                String question = candidates.isEmpty() ? "没能从片单确认你说的那期，请提供完整片名或视频号。"
+                        : ResourceSelection.unconfirmedTitleQuestion(candidates,
+                                matched.isEmpty() ? null : available.get(matched.get(0)), context.candidates().hasMore());
+                return clarify(recognition, question, "INVALID_VIDEO_MATCH");
+            }
         }
 
         var target = target(input, context, explicit, matched, available, plan.continuePriorFocus());
@@ -192,6 +199,13 @@ final class AiFirstTaskPlanner {
         }
         String type = report || reading.sources().size() > 1 ? "audience.report"
                 : reading.includes(Source.COMMENT) ? "comments.analysis" : "danmaku.overview";
+        // Only the creator's words can request a ranking. A model-generated focus is insufficient.
+        if (type.equals("comments.analysis")) {
+            String question = TaskTimeText.withoutQuotedText(input.query());
+            if (question.contains("评论") && TOP_COMMENT.matcher(question).find()
+                    && !BROAD_FEEDBACK.matcher(question).find())
+                provenance.put("comment_ranking", "user_input");
+        }
         provenance.put("start", dates.allTime() ? "skill_default" : "ai_planner");
         provenance.put("end", dates.allTime() ? "request_time" : "ai_planner");
         return ready(recognition, new Specification(type, DanmakuReportTask.specification(dates).conditions(), provenance, reading));
@@ -248,7 +262,7 @@ final class AiFirstTaskPlanner {
     private static DanmakuTypes.Query feedbackRange(Input input, PlanTimeRange candidate, Target target,
                                                     boolean hasPlayback, LongFunction<VideoPagePort.Page> pageLookup) {
         long id = target.id();
-        String text = QUOTED_TEXT.matcher(input.query()).replaceAll(" ");
+        String text = TaskTimeText.withoutQuotedText(input.query());
         text = PUBLICATION_DATE.matcher(text).replaceAll(" ");
         if (hasPlayback) text = MARKED_PLAYBACK_CLOCK.matcher(text).replaceAll(" ");
         text = TaskTimeText.stripNegatedTimeClauses(AnalysisSourceSelection.stripMixedSecondaryClauses(text));

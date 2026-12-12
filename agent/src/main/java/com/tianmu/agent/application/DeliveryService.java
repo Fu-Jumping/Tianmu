@@ -137,7 +137,7 @@ public class DeliveryService implements com.tianmu.agent.runtime.spi.ResponseDel
         });
     }
     static final String QUICK_CHAT_REPORT_NUDGE =
-            "\n\n如果需要我把这条视频这段时间大家的全部原话、核心观点和画面对照整理成一份完整（或专题）观众反馈报告，直接回复「帮我生成报告」就行。";
+            "\n\n如果需要完整报告，回复「帮我生成报告」就行。";
 
     private static String quickChatReportNudge(RunState run, Answer answer, boolean emptyFeedback,
                                                boolean emptyMaterials, boolean userOnly, StopReason reason) {

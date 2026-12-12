@@ -20,6 +20,25 @@ class FeedbackReadCoverageTest {
     void accepted(List<ToolExchange> exchanges){assertDoesNotThrow(()->AnalysisExecutionPolicy.requireTopicsRead(spec,List.of(evidence),exchanges));}
     void rejected(List<ToolExchange> exchanges){assertEquals("INVALID_EVIDENCE",assertThrows(AgentException.class,
             ()->AnalysisExecutionPolicy.requireTopicsRead(spec,List.of(evidence),exchanges)).code());}
+    @Test void rankedCommentsNeedTheActualFirstOriginalForThisEvidence() {
+        var b=evidence.feedback();
+        var r=b.request();
+        var ranked=new FeedbackAnalysis.Request(r.query(),r.sources(),r.grounding(),null,null,"feedback-ranked-comments-v1");
+        var bound=new Evidence(evidence.id(),evidence.runId(),evidence.owner(),null,null,null,null,null,
+                new FeedbackAnalysis.Binding(b.jobId(),ranked,b.counts(),b.dataAsOf(),b.snapshotHash(),b.model(),b.policyHash()));
+        var valid=new ToolResult("read_result",Map.of("originals",List.of(Map.of("text_preview","一条留言","likes",7))),evidence.id());
+        var call=new ToolCall("read_result",Map.of("result_id",evidence.id(),"section","originals"));
+        var first=new ToolExchange(call,valid);
+        var later=new ToolExchange(new ToolCall("read_result",Map.of("result_id",evidence.id(),"section","originals","offset",1)),valid);
+        var empty=new ToolExchange(call,new ToolResult("read_result",Map.of("originals",List.of()),evidence.id()));
+        var wrong=new ToolExchange(call,new ToolResult("read_result",valid.data(),"ev_other"));
+        var topics=page(evidence.id(),"topics",0,0,true);
+        for (var invalid:List.of(later,empty,wrong,topics)) {
+            assertThrows(AgentException.class,()->AnalysisExecutionPolicy.requireTopicsRead(spec,List.of(bound),List.of(invalid)));
+        }
+        assertDoesNotThrow(()->AnalysisExecutionPolicy.requireTopicsRead(spec,List.of(bound),List.of(topics,first)));
+    }
+
     @Test void requiresContiguousPagesForTheCitedEvidence(){
         var first=page(evidence.id(),"topics",0,1,false);var last=page(evidence.id(),"topics",1,1,true);
         rejected(List.of());rejected(List.of(first));rejected(List.of(last));

@@ -50,6 +50,56 @@ class Stage8aQuickChatAndBatchFixTest {
         return new FeedbackObjects(new FileObjectStore(tempDir), json);
     }
 
+    @Test void rankedCommentsKeepTheFullSnapshotWithoutSendingClassificationBatches() {
+        var store = new MemoryFeedbackJobStore();
+        var units = new ArrayList<Unit>();
+        for (int i=1; i<=10_858; i++) {
+            units.add(new Unit("C:"+i,Source.COMMENT,String.valueOf(i),"留言"+i,"",false,null,"reader",
+                    fixedAt.minusSeconds(1), i==10_858 ? 2000L : 1L));
+        }
+        var source = new FeedbackSnapshotPort() {
+            public void authorize(AccessScope caller,long id) { assertTrue(caller.videoIds().contains(id)); }
+            public Receipt export(Request request,AccessScope caller,CallControl control,java.util.function.Consumer<List<Unit>> sink) {
+                if (request.query().videoId()==10007L) return new Receipt(fixedAt,new Counts(0,0,0,0,0));
+                sink.accept(units.subList(0,5000));
+                sink.accept(units.subList(5000,units.size()));
+                return new Receipt(fixedAt,new Counts(units.size(),0,0,0,1));
+            }
+        };
+        var models = new FeedbackModels() {
+            public String modelName(){return "ranking-fixture";}
+            public String policyHash(){return "ranking-policy";}
+            public List<Proposal> analyze(Input input,CallControl control){return fail("Unexpected classification");}
+        };
+        var service = new FeedbackAnalysisService(store,newObjects(),source,models,FeedbackPolicy.defaults());
+        service.clock(Clock.fixed(fixedAt,DanmakuTypes.ZONE));
+        for (long id : List.of(10010L,10007L)) {
+            var query = new DanmakuTypes.Query(id,businessDate.atStartOfDay(),fixedAt.atZone(DanmakuTypes.ZONE).toLocalDateTime());
+            var request = new Request(query,Set.of(Source.COMMENT),Grounding.FEEDBACK_ONLY,null,null,"feedback-ranked-comments-v1");
+            var job = service.submit(UUID.randomUUID(),owner,request,null);
+            service.advance(job.id());
+            service.advance(job.id());
+            assertEquals(Phase.READY,store.get(job.id()).phase());
+            assertTrue(store.completedLevel(job.id(),0).isEmpty());
+            assertEquals(0,store.get(job.id()).modelCalls());
+            var asset = service.asset(job.id(),owner,request);
+            assertThrows(AgentException.class,()->service.asset(job.id(),new AccessScope("tenant","creator-8a",Set.of()),request));
+            assertTrue(service.topics(asset).isEmpty());
+            if (id==10007L) { assertEquals(0,asset.snapshot().counts().total()); continue; }
+            assertEquals(10_858,asset.snapshot().counts().total());
+            assertEquals("RANKED_ORIGINALS",service.read(asset,"summary",0,1).get("sampling_strategy"));
+            var page = service.read(asset,"originals",0,2);
+            assertEquals(10_858,page.get("total"));
+            var first = (Map<?,?>)((List<?>)page.get("originals")).get(0);
+            assertEquals(2000L,first.get("likes"));
+            assertEquals(1,((Number)service.search(asset,"留言10858",0,1).get("matched_records")).intValue());
+            var mixed = new Request(query,Set.of(Source.COMMENT,Source.DANMAKU),Grounding.FEEDBACK_ONLY,null,null,request.rulesVersion());
+            assertThrows(AgentException.class,()->service.submit(UUID.randomUUID(),owner,mixed,null));
+            assertEquals("留言10858",first.get("text_preview"));
+            assertEquals(1,((List<?>)service.read(asset,"originals",10857,2).get("originals")).size());
+        }
+    }
+
     @Test
     void oversizedQuickChatGroupKeepsEveryOriginalThroughStorageAndTopicMerge() {
         var store = new MemoryFeedbackJobStore();
