@@ -82,12 +82,19 @@ public final class DeepSeekFeedbackModels implements FeedbackModels {
                 for(String field:List.of("key","title","observation","recommendation"))if(!row.path(field).isTextual())throw new IllegalArgumentException("ROW_FIELD_TYPE");
                 String key=row.get("key").asText();if(rows.putIfAbsent(key,row)!=null)throw new IllegalArgumentException("DUPLICATE_TOPIC_KEY");members.put(key,new ArrayList<>());
             }
+            var undeclared=new LinkedHashSet<String>();
             var assignments=body.get("assignments").fields();
             while(assignments.hasNext()){
                 var entry=assignments.next();var value=entry.getValue();
                 if(!value.isTextual())throw new IllegalArgumentException("ASSIGNMENT_NOT_TEXT");
-                if(!members.containsKey(value.asText()))throw new IllegalArgumentException(FeedbackPlanner.ASSIGNMENT_UNKNOWN_TOPIC);
-                members.get(value.asText()).add(entry.getKey());
+                if(!members.containsKey(value.asText()))undeclared.add(value.asText());
+                else members.get(value.asText()).add(entry.getKey());
+            }
+            if(!undeclared.isEmpty()){
+                if(hostCounters)throw new IllegalArgumentException(FeedbackPlanner.ASSIGNMENT_UNKNOWN_TOPIC);
+                com.tianmu.agent.harness.trace.TraceAttributes.apply(io.opentelemetry.api.trace.Span.current(),
+                        Map.of("model.validation_error",FeedbackPlanner.ASSIGNMENT_UNKNOWN_TOPIC));
+                throw FeedbackPlanner.assignmentUnknownTopic(undeclared);
             }
             var out=new ArrayList<Proposal>();
             // The model may echo known catalog entries with no current assignments. Such declarations
@@ -107,8 +114,6 @@ public final class DeepSeekFeedbackModels implements FeedbackModels {
                     "DUPLICATE_TOPIC_KEY","ASSIGNMENT_NOT_TEXT",FeedbackPlanner.ASSIGNMENT_UNKNOWN_TOPIC)
                     .contains(Objects.toString(invalid.getMessage(),""))?invalid.getMessage():"INVALID_TOPIC_OR_ASSIGNMENT";
             com.tianmu.agent.harness.trace.TraceAttributes.apply(io.opentelemetry.api.trace.Span.current(),Map.of("model.validation_error",reason));
-            if(!hostCounters && FeedbackPlanner.ASSIGNMENT_UNKNOWN_TOPIC.equals(reason))
-                throw FeedbackPlanner.assignmentUnknownTopic();
             throw new AgentException("INVALID_ANALYSIS","Provider analysis validation failed: "+reason+" (max_topics="+maxTopics+")");
         }
     }
@@ -434,6 +439,8 @@ public final class DeepSeekFeedbackModels implements FeedbackModels {
         if(unknownTopic){
             correction.clear();
             correction.put("issue",c.issue());
+            var omitted=FeedbackPlanner.undeclaredTopicKeys(c.unknown());
+            if(!omitted.isEmpty())correction.put("undeclared_topic_keys",omitted);
             correction.put("instruction","请重做本批完整结果。assignments 使用的每个主题键都必须在本轮 topics 中定义一次，即使该键来自 known_topics。每个本批输入 ID 必须且只能分配一次。");
         }
         payload.put("correction",Collections.unmodifiableMap(correction));

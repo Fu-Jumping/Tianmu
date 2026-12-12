@@ -20,8 +20,18 @@ public final class FeedbackPlanner {
     private static final int QUICK_CHAT_GROUP_ID_LIMIT = 1_000;
     public static final String ASSIGNMENT_UNKNOWN_TOPIC = "ASSIGNMENT_UNKNOWN_TOPIC";
     public static AgentException assignmentUnknownTopic() {
+        return assignmentUnknownTopic(List.of());
+    }
+
+    // For this issue only, unknown carries opaque topic keys, never provider prose or assignments.
+    public static List<String> undeclaredTopicKeys(Collection<String> keys) {
+        return keys.stream().filter(key -> key.matches("T(?:[1-9][0-9]?|100)"))
+                .distinct().limit(10).toList();
+    }
+
+    public static AgentException assignmentUnknownTopic(Collection<String> keys) {
         return new FeedbackCorrectionException(
-                new Correction(List.of(), List.of(), List.of(), List.of(), ASSIGNMENT_UNKNOWN_TOPIC));
+                new Correction(List.of(), List.of(), List.of(), undeclaredTopicKeys(keys), ASSIGNMENT_UNKNOWN_TOPIC));
     }
 
     public static AgentException topicLimitExceeded(List<Proposal> previousTopics, int maxTopics) {

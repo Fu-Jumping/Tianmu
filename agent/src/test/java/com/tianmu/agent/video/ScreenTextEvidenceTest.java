@@ -32,4 +32,18 @@ class ScreenTextEvidenceTest {
         assertFalse(result.toString().contains("未采样"));
         assertFalse(result.toString().contains("推断"));
     }
+
+    @Test void distinguishesHighlightedLabelsFromValuesAndDoesNotGuessUnclearText() throws Exception {
+        assertTrue(ScreenTextEvidence.PROMPT.contains("高亮选中行"));
+        assertTrue(ScreenTextEvidence.PROMPT.contains("逐字核对"));
+        var json=new ObjectMapper();
+        var media=new VideoContent.Media(new VideoContent.Source(2,"a".repeat(64),5000),0,5000,
+                List.of(new VideoContent.Frame(300,"jpeg"),new VideoContent.Frame(700,"jpeg")),"");
+        var result=ScreenTextEvidence.normalize(json,media,json.readTree("""
+                {"moments":[{"atMs":300,"heading":"显示模式","status":"1080P"},
+                            {"atMs":700,"heading":null},{"atMs":800,"heading":"其他设置"}]}
+                """));
+        assertEquals(1,result.path("moments").size());
+        assertEquals("标题 · 显示模式",result.path("moments").get(0).path("observation").asText());
+    }
 }

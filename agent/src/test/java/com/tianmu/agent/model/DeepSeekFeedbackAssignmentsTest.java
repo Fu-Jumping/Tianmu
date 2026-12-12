@@ -103,4 +103,19 @@ class DeepSeekFeedbackAssignmentsTest {
             assertThrows(AgentException.class,()->model.analyzePipeline(input(),new CallControl(Instant.now().plusSeconds(30),new CancellationToken())));
         }
     }
+
+    @Test void retryNamesOnlyBoundedUndeclaredKeysAndStillRequiresFullMembership() throws Exception {
+        var base=input();
+        var correction=new Correction(List.of(),List.of(),List.of(),
+                List.of("T9","T9","T0","T100","T101","arbitrary text"),FeedbackPlanner.ASSIGNMENT_UNKNOWN_TOPIC);
+        var retry=new Input(base.kind(),base.groups(),List.of(),null,correction);
+        var result=analyze("{\"G1\":\"T1\",\"G2\":\"T1\"}",retry);
+        assertEquals(List.of("G1","G2"),result.get(0).members());
+        var capture=org.mockito.ArgumentCaptor.forClass(Map.class);
+        verify(client).messages(anyString(),capture.capture());
+        var sent=json.valueToTree(capture.getValue()).path("correction");
+        assertEquals(json.readTree("[\"T9\",\"T100\"]"),sent.path("undeclared_topic_keys"));
+        assertFalse(sent.toString().contains("arbitrary text"));
+        assertThrows(AgentException.class,()->analyze("{\"G1\":\"T9\",\"G2\":\"T1\"}",retry));
+    }
 }

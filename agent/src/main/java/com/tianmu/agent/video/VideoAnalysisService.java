@@ -94,7 +94,7 @@ public final class VideoAnalysisService {
         TraceAttributes.apply(Span.current(),Map.of("video.understanding_strategy",understanding.strategy()));
         var sampling = sampling(control);
         String genericKey = cacheKey(scope, source, from, to, sampling);
-        String key = screenText ? hash(genericKey + ":screen-text-v1") : genericKey;
+        String key = screenText ? hash(genericKey + ":" + ScreenTextEvidence.VERSION) : genericKey;
         VideoContent.Facts prior = forceRefresh ? null : cached(key, source, from, to);
         TraceAttributes.apply(Span.current(), Map.of("video.cache_hit", prior != null, "video.force_refresh", forceRefresh));
         if (prior != null) { VideoAnalysisFlights.checkpoint(control);if (!screenText) recent.remember(namespace(scope,source,sampling),key,prior);TraceAttributes.apply(Span.current(),Map.of("video.cache_age_ms",Math.max(0,Duration.between(prior.analyzedAt(),Instant.now()).toMillis())));recordCoverage(prior);return prior; }
