@@ -48,12 +48,33 @@ class DeepSeekFeedbackAssignmentsTest {
         verify(span).setAttribute("analysis.regroup_expected", 2L);
         verify(span).setAttribute("analysis.regroup_matched", 1L);
         var cases = Map.of("REGROUP_DUPLICATE",grouped("G1","G1"), "REGROUP_UNKNOWN",grouped("private-value"),
-                "REGROUP_MISSING",grouped("G2"), "REGROUP_EMPTY",grouped(), "REGROUP_SCHEMA",json.createObjectNode());
+                "REGROUP_MISSING",grouped("G2"), "REGROUP_EMPTY",grouped(), "REGROUP_ROOT_FIELDS",json.createObjectNode());
         for (var entry : cases.entrySet()) {
             var error = assertThrows(AgentException.class,()->respond(entry.getValue(),retry));
             assertEquals("INVALID_ANALYSIS",error.code());
             assertEquals("Provider analysis validation failed: " + entry.getKey(),error.getMessage());
         }
+    }
+    @Test void correctionAcceptsOnlyTheFixedFormatMarkerAndStillChecksEveryId() throws Exception {
+        var base = input();
+        var retry = new Input(base.kind(),base.groups(),List.of(),null,new Correction(List.of(),List.of(),
+                List.of(),List.of("T1"),FeedbackPlanner.ASSIGNMENT_UNKNOWN_TOPIC));
+        var clean = grouped("G1","G2");
+        var marked = ((com.fasterxml.jackson.databind.node.ObjectNode)clean.deepCopy()).put("type","json_object");
+        assertEquals(respond(clean,retry),respond(marked,retry));
+        assertIssue("REGROUP_ROOT_FIELDS", marked.deepCopy().put("extra",true), retry);
+        assertIssue("REGROUP_ROOT_FIELDS", marked.deepCopy().put("type","other"), retry);
+        assertIssue("REGROUP_MISSING", ((com.fasterxml.jackson.databind.node.ObjectNode)grouped("G1")).put("type","json_object"), retry);
+        assertIssue("REGROUP_TOPICS",json.createObjectNode().put("topics","bad"),retry);
+        var topic = (com.fasterxml.jackson.databind.node.ObjectNode)marked.path("topics").get(0);
+        topic.put("members","G1");
+        assertIssue("REGROUP_MEMBERS",marked,retry);
+        topic.remove("key");
+        assertIssue("REGROUP_TOPIC_FIELDS",marked,retry);
+    }
+    private void assertIssue(String reason,com.fasterxml.jackson.databind.JsonNode body,Input retry) {
+        var error = assertThrows(AgentException.class,()->respond(body,retry));
+        assertEquals("Provider analysis validation failed: " + reason,error.getMessage());
     }
     @Test void groupedCorrectionRejectsAmbiguousOrIncompleteCoverage() throws Exception {
         var base=input();

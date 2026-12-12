@@ -54,12 +54,19 @@ public final class DeepSeekFeedbackModels implements FeedbackModels {
                 || "TOPIC_LIMIT_EXCEEDED".equals(input.correction().issue()));
     }
 
+    private static boolean hasFormatMarker(JsonNode body, int requiredFields) {
+        return body.size() == requiredFields + 1 && "json_object".equals(body.path("type").textValue());
+    }
+
     // A corrective answer binds each ID directly to its definition. Never infer a missing assignment.
     private JsonNode flattenGroups(JsonNode body, Map<String,String> aliases) {
         var topics = body.path("topics");
         var remaining = new HashSet<>(aliases.keySet());
-        if (!body.isObject() || body.size() != 1 || !topics.isArray() || topics.isEmpty())
-            throw invalidGrouping("REGROUP_SCHEMA", aliases.size(), remaining.size());
+        boolean marker = hasFormatMarker(body, 1);
+        if (!body.isObject() || (body.size() != 1 && !marker) || !body.has("topics"))
+            throw invalidGrouping("REGROUP_ROOT_FIELDS", aliases.size(), remaining.size());
+        if (!topics.isArray() || topics.isEmpty())
+            throw invalidGrouping("REGROUP_TOPICS", aliases.size(), remaining.size());
         if (topics.size() > FeedbackSynthesis.MAX_TOPICS)
             throw invalidGrouping("REGROUP_LIMIT", aliases.size(), remaining.size());
         var normalized = json.createObjectNode();
@@ -67,8 +74,11 @@ public final class DeepSeekFeedbackModels implements FeedbackModels {
         var assignments = normalized.putObject("assignments");
         for (var topic : topics) {
             var members = topic.path("members");
-            if (!topic.isObject() || topic.size() != 5 || !topic.path("key").isTextual() || !members.isArray())
-                throw invalidGrouping("REGROUP_SCHEMA", aliases.size(), remaining.size());
+            if (!topic.isObject() || topic.size() != 5 || !topic.path("key").isTextual()
+                    || !topic.path("title").isTextual() || !topic.path("observation").isTextual()
+                    || !topic.path("recommendation").isTextual())
+                throw invalidGrouping("REGROUP_TOPIC_FIELDS", aliases.size(), remaining.size());
+            if (!members.isArray()) throw invalidGrouping("REGROUP_MEMBERS", aliases.size(), remaining.size());
             if (members.isEmpty()) throw invalidGrouping("REGROUP_EMPTY", aliases.size(), remaining.size());
             for (var id : members) {
                 if (!id.isTextual() || !aliases.containsKey(id.textValue()))
@@ -82,6 +92,7 @@ public final class DeepSeekFeedbackModels implements FeedbackModels {
             definitions.add(definition);
         }
         if (!remaining.isEmpty()) throw invalidGrouping("REGROUP_MISSING", aliases.size(), remaining.size());
+        if (marker) normalized.put("type","json_object");
         return normalized;
     }
 
@@ -108,7 +119,7 @@ public final class DeepSeekFeedbackModels implements FeedbackModels {
     private List<Proposal> parse(com.fasterxml.jackson.databind.JsonNode body,int maxTopics,boolean hostCounters,boolean allowCatalogEcho){
         try {
             // Flash may echo the JSON-mode format marker. It is fixed protocol metadata, not evidence.
-            boolean formatMarker=body.size()==3 && body.path("type").isTextual() && "json_object".equals(body.path("type").asText());
+            boolean formatMarker=hasFormatMarker(body, 2);
             if(!body.isObject() || !(body.size()==2 || formatMarker) || !body.path("topics").isArray() || !body.path("assignments").isObject())throw new IllegalArgumentException("INVALID_SCHEMA");
             if(body.path("topics").size()>100)throw new IllegalArgumentException("INVALID_SCHEMA");
             if(!allowCatalogEcho && body.path("topics").size()>maxTopics)throw new IllegalArgumentException("TOPIC_LIMIT_EXCEEDED");
