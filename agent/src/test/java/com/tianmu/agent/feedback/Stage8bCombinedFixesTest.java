@@ -504,6 +504,10 @@ class Stage8bCombinedFixesTest {
             assertEquals(2, requests.size());
             var retryPayload = json.readTree(requests.get(1).path("messages").get(1).path("content").asText());
             assertEquals("TOPIC_LIMIT_EXCEEDED", retryPayload.path("correction").path("issue").asText());
+            assertFalse(retryPayload.path("correction").has("previous_assignments"));
+            assertEquals(11, retryPayload.path("groups").size());
+            assertEquals(10, retryPayload.path("max_topics").asInt());
+            assertEquals(5, retryPayload.path("correction").path("target_topics").asInt());
             assertTrue(retryPayload.path("correction").path("instruction").asText().contains("不超过 10 个"));
 
             // 3. With maxAttempts=1, stops immediately after 1 call without retry.

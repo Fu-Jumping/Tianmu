@@ -28,7 +28,7 @@ public final class DeepSeekFeedbackModels implements FeedbackModels {
         var payload=new LinkedHashMap<String,Object>();payload.put("kind",input.kind());
         payload.put("text_limits",Map.of("title",100,"observation",2400,"recommendation",1200));
         payload.put("target_lengths",Map.of("observation",800,"recommendation",400));
-        payload.put("max_topics",10);
+        payload.put("max_topics",FeedbackSynthesis.MAX_TOPICS);
         putVideoContext(payload, input.video());
         if(input.kind()==FeedbackAnalysis.WorkKind.CLASSIFY && !input.knownTopics().isEmpty())payload.put("known_topics",input.knownTopics().stream().map(t->Map.of(
                 "key",t.key(),"title",t.title(),"messages",t.messages())).toList());
@@ -37,7 +37,7 @@ public final class DeepSeekFeedbackModels implements FeedbackModels {
             m.put("author",g.author());m.put("playback_ms",g.playbackMs());m.put("count",g.messages());return m;
         }).toList());
         var body=complete(input,payload,control);
-        return parse(body,10);
+        return parse(body,FeedbackSynthesis.MAX_TOPICS);
     }
     private static void putVideoContext(Map<String, Object> payload, VideoContent.Facts video) {
         if (video == null) return;
@@ -433,7 +433,12 @@ public final class DeepSeekFeedbackModels implements FeedbackModels {
         correction.put("unknown_count",c.unknown().size());
         correction.put("issue",c.issue());
         if("TOPIC_LIMIT_EXCEEDED".equals(c.issue())){
-            correction.put("instruction","上一轮本批实际分配的主题超过 "+FeedbackSynthesis.MAX_TOPICS+" 个上限；请合并零散或相近主题，确保本批实际使用的有效主题总数不超过 "+FeedbackSynthesis.MAX_TOPICS+" 个，未在本批使用的 known_topics 不要输出，并确保本批全部输入 ID 不重不漏。");
+            // Do not anchor the retry to the partition that exceeded the limit.
+            correction.remove("previous_assignments");
+            correction.put("target_topics",Math.min(input.groups().size(), FeedbackSynthesis.MAX_TOPICS / 2));
+            correction.put("instruction","请从原始表达重新归类。先按 target_topics 规划主类，在观察中保留子类、少数意见与分歧。"
+                    + "不要为每个细节单设主题。确需区分时可以增加主类，但新旧主题合计不超过 "+FeedbackSynthesis.MAX_TOPICS+" 个。"
+                    + "只声明本批用到的主题，所有输入 ID 各分配一次，分配前核对每个主题编号已声明。");
         }
         boolean unknownTopic = FeedbackPlanner.ASSIGNMENT_UNKNOWN_TOPIC.equals(c.issue());
         if(unknownTopic){

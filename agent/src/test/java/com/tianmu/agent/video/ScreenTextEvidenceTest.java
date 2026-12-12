@@ -7,6 +7,38 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ScreenTextEvidenceTest {
+    @Test void enlargesFineStrokesAndKeepsTheWholeFrame() throws Exception {
+        var image = new java.awt.image.BufferedImage(800, 450, 1);
+        var g = image.createGraphics();
+        g.setColor(java.awt.Color.RED);
+        g.fillRect(0, 0, 40, 40);
+        g.setColor(java.awt.Color.WHITE);
+        for (int x = 220; x < 360; x += 4) g.fillRect(x, 160, 2, 18);
+        g.dispose();
+        String encoded = ScreenTextFrame.enlarge(jpeg(image));
+        var result = FrameComposer.decode(encoded);
+        assertEquals(800, result.getWidth());
+        assertTrue(result.getHeight() > 450 && result.getHeight() <= 800);
+        assertTrue(encoded.length() <= 140_000);
+        assertTrue(new java.awt.Color(result.getRGB(20, 20)).getRed() > 200);
+        int bright = 0;
+        for (int y = 450; y < result.getHeight(); y++)
+            for (int x = 0; x < 800; x++) if ((result.getRGB(x,y) & 255) > 170) bright++;
+        assertTrue(bright > 2000);
+    }
+
+    @Test void keepsOriginalForBlankPortraitOrUnreadableInput() throws Exception {
+        for (String data : List.of(jpeg(new java.awt.image.BufferedImage(640,360,1)),
+                jpeg(new java.awt.image.BufferedImage(360,640,1)), "invalid"))
+            assertEquals(data, ScreenTextFrame.enlarge(data));
+    }
+
+    private static String jpeg(java.awt.image.BufferedImage image) throws Exception {
+        var out = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(image, "jpeg", out);
+        return java.util.Base64.getEncoder().encodeToString(out.toByteArray());
+    }
+
     @Test void keepsAnchoredVisibleFieldsAndDropsUnapprovedParameters() throws Exception {
         var json = new ObjectMapper();
         var source = new VideoContent.Source(31L, "a".repeat(64), 8_000L);
