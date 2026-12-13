@@ -14,6 +14,8 @@ public final class FeedbackAnalysisService {
     private static final String QUICK_CHAT_REVISION="quick-compact-v4";
     private static final int QUICK_CHAT_MAX_KNOWN_TOPICS = 12;
     private static final int QUICK_CHAT_MAX_COMBINED_TOPICS = 15;
+    private static final int SEARCH_TOP_DIRECT_LIMIT = 8;
+    private static final int SEARCH_TOP_CONTEXT_LIMIT = 5;
     static final String QUICK_CHAT_OTHER_TITLE = "其他零散反馈";
     static final String UNCLASSIFIED_TOPIC_LABEL="(未归入主题)";
     private final com.tianmu.agent.feedback.FeedbackRuntimeProperties governance;
@@ -818,24 +820,59 @@ public final class FeedbackAnalysisService {
     }
 
 
+    private static String matchedReplyContextText(String replyContext, java.util.regex.Pattern literal) {
+        if (replyContext == null || replyContext.isBlank()) return null;
+        String raw = replyContext.stripLeading();
+        if (raw.startsWith("[")) {
+            try {
+                var root = PRESENTATION.readTree(raw);
+                if (root != null && root.isArray()) {
+                    for (var entry : root) {
+                        if (entry == null || !entry.isObject() || entry.path("parentUnavailable").asBoolean()) continue;
+                        var textNode = entry.get("text");
+                        if (textNode != null && textNode.isTextual()) {
+                            String text = textNode.asText();
+                            if (!text.isEmpty() && literal.matcher(text).find()) return text;
+                        }
+                    }
+                    return null;
+                }
+            } catch (java.io.IOException ignored) {
+                // Legacy plain-text context that starts with '[' falls back to plain-text matching below.
+            }
+        }
+        return literal.matcher(replyContext).find() ? replyContext : null;
+    }
+
+    private static void offerTopMatch(PriorityQueue<Unit> heap, Unit candidate, int limit, Comparator<Unit> bestFirst) {
+        if (heap.size() < limit) {
+            heap.offer(candidate);
+        } else if (bestFirst.compare(candidate, heap.element()) < 0) {
+            heap.remove();
+            heap.offer(candidate);
+        }
+    }
+
     public Map<String,Object> search(Asset asset,String query,int offset,int limit){
         representativeReadBarrier(asset);
         var literal=feedbackSearchPattern(query,offset,limit);
         int matches=0,direct=0;var selected=new ArrayList<Unit>();
-        var topDirect = new ArrayList<Unit>();
-        var topContext = new ArrayList<Unit>();
+        var byLikes = Comparator.comparing(Unit::likeCount, Comparator.nullsLast(Comparator.reverseOrder()))
+                .thenComparing(Unit::id);
+        PriorityQueue<Unit> topDirectHeap = offset == 0 ? new PriorityQueue<>(SEARCH_TOP_DIRECT_LIMIT, byLikes.reversed()) : null;
+        PriorityQueue<Unit> topContextHeap = offset == 0 ? new PriorityQueue<>(SEARCH_TOP_CONTEXT_LIMIT, byLikes.reversed()) : null;
         var directReplyCounts = new HashMap<String, Integer>();
         var threadReplyCounts = new HashMap<String, Integer>();
         for(var chunk:asset.snapshot().chunks())for(var unit:objects.get(chunk,Unit[].class)){
             accumulateReplyCounts(unit, directReplyCounts, threadReplyCounts);
             boolean body=literal.matcher(unit.text()).find();
-            boolean ctx=!body && literal.matcher(unit.replyContext()).find();
+            boolean ctx=!body && matchedReplyContextText(unit.replyContext(), literal) != null;
             if(body) direct++;
             if(body || ctx){
                 if(matches>=offset && selected.size()<limit)selected.add(unit);
                 if(offset==0) {
-                    if(body) topDirect.add(unit);
-                    else topContext.add(unit);
+                    if(body) offerTopMatch(topDirectHeap, unit, SEARCH_TOP_DIRECT_LIMIT, byLikes);
+                    else offerTopMatch(topContextHeap, unit, SEARCH_TOP_CONTEXT_LIMIT, byLikes);
                 }
                 matches++;
             }
@@ -843,13 +880,11 @@ public final class FeedbackAnalysisService {
         var replyCounts = new ReplyCounts(directReplyCounts, threadReplyCounts);
         var wanted=new HashSet<String>();
         selected.forEach(u -> wanted.add(u.id()));
+        List<Unit> topDirect = offset == 0 ? topDirectHeap.stream().sorted(byLikes).toList() : List.of();
+        List<Unit> topContext = offset == 0 ? topContextHeap.stream().sorted(byLikes).toList() : List.of();
         if (offset == 0) {
-            var byLikes = Comparator.comparing(Unit::likeCount, Comparator.nullsLast(Comparator.reverseOrder()))
-                    .thenComparing(Unit::id);
-            topDirect.sort(byLikes);
-            topContext.sort(byLikes);
-            topDirect.stream().limit(8).forEach(u -> wanted.add(u.id()));
-            topContext.stream().limit(5).forEach(u -> wanted.add(u.id()));
+            topDirect.forEach(u -> wanted.add(u.id()));
+            topContext.forEach(u -> wanted.add(u.id()));
         }
         var leafByOriginal=new HashMap<String,String>();
         for(var work:wanted.isEmpty()?List.<FeedbackJobStore.Work>of():store.completedLevel(asset.jobId(),0)){
@@ -866,9 +901,9 @@ public final class FeedbackAnalysisService {
         result.put("context_only_matches",matches-direct);
         result.put("reply_context_scope","PARENT_CHAIN_ONLY");result.put("child_reply_presence","NOT_QUERIED");result.put("reply_counts_scope","SNAPSHOT_ANCESTOR_CHAINS_ONLY");
         if (offset == 0) {
-            result.put("top_direct_matches", topDirect.stream().limit(8)
+            result.put("top_direct_matches", topDirect.stream()
                     .map(u -> searchRow(asset, u, literal, leafByOriginal, replyCounts)).toList());
-            result.put("top_context_only_matches", topContext.stream().limit(5)
+            result.put("top_context_only_matches", topContext.stream()
                     .map(u -> searchRow(asset, u, literal, leafByOriginal, replyCounts)).toList());
         }
         return com.tianmu.agent.core.LookupFacts.normalize(result);
@@ -881,13 +916,15 @@ public final class FeedbackAnalysisService {
         row.put("video_id", Long.toString(asset.request().query().videoId()));
         boolean body = literal.matcher(u.text()).find();
         row.put("match_source", body ? "TEXT" : "REPLY_CONTEXT_ONLY");
-        String text = body ? u.text() : u.replyContext();
-        var hit = literal.matcher(text);
-        if (hit.find()) {
-            int from = Math.max(0, hit.start() - 60), to = Math.min(text.length(), hit.end() + 60);
-            if (from > 0 && Character.isLowSurrogate(text.charAt(from))) from--;
-            if (to < text.length() && Character.isLowSurrogate(text.charAt(to))) to++;
-            row.put("match_excerpt", text.substring(from, to));
+        String text = body ? u.text() : matchedReplyContextText(u.replyContext(), literal);
+        if (text != null) {
+            var hit = literal.matcher(text);
+            if (hit.find()) {
+                int from = Math.max(0, hit.start() - 60), to = Math.min(text.length(), hit.end() + 60);
+                if (from > 0 && Character.isLowSurrogate(text.charAt(from))) from--;
+                if (to < text.length() && Character.isLowSurrogate(text.charAt(to))) to++;
+                row.put("match_excerpt", text.substring(from, to));
+            }
         }
         return row;
     }

@@ -98,17 +98,43 @@ public final class AnalysisExecutionPolicy {
         if (videoFallback) missing.remove(VIDEO);
         if (!missing.isEmpty()) throw new AgentException("INVALID_EVIDENCE", "Answer lacks a selected analysis source");
     }
-    private static boolean readFirstRankedOriginal(String id, ToolExchange exchange) {
-        var call = exchange.call();
-        var result = exchange.result();
-        var args = call.arguments();
-        return "read_result".equals(call.name()) && "read_result".equals(result.tool())
-                && id.equals(result.evidenceId()) && id.equals(args.get("result_id"))
-                && "originals".equals(args.get("section")) && !args.containsKey("topic_id")
-                && args.getOrDefault("offset", 0) instanceof Number offset && offset.longValue()==0
-                && !result.data().containsKey("error_code")
-                && result.data().get("originals") instanceof List<?> originals && !originals.isEmpty()
-                && originals.get(0) instanceof Map<?,?> first && first.get("text_preview") instanceof String;
+    static int requiredRankedCommentCount(Specification spec) {
+        if (spec == null || spec.provenance() == null) return 1;
+        String raw = spec.provenance().get("comment_ranking_count");
+        if (raw == null || raw.isBlank()) return 1;
+        try {
+            return Math.max(1, Integer.parseInt(raw));
+        } catch (NumberFormatException ignored) {
+            return 1;
+        }
+    }
+
+    private static long contiguousRankedOriginalsRead(String id, List<ToolExchange> exchanges) {
+        var spans = new ArrayList<long[]>();
+        for (var exchange : exchanges) {
+            var call = exchange.call();
+            var result = exchange.result();
+            var args = call.arguments();
+            if (!"read_result".equals(call.name()) || !"read_result".equals(result.tool())
+                    || !id.equals(result.evidenceId()) || !id.equals(args.get("result_id"))
+                    || !"originals".equals(args.get("section")) || args.containsKey("topic_id")
+                    || result.data().containsKey("error_code")) continue;
+            if (!(args.getOrDefault("offset", 0) instanceof Number offsetNum)) continue;
+            long start = offsetNum.longValue();
+            if (start < 0 || !(result.data().get("originals") instanceof List<?> originals) || originals.isEmpty()) continue;
+            boolean validRows = originals.stream()
+                    .allMatch(item -> item instanceof Map<?, ?> row && row.get("text_preview") instanceof String);
+            if (!validRows) continue;
+            if (result.data().get("next_offset") instanceof Number next && next.longValue() != start + originals.size()) continue;
+            spans.add(new long[]{start, start + originals.size()});
+        }
+        spans.sort(Comparator.comparingLong((long[] s) -> s[0]).thenComparingLong(s -> s[1]));
+        long covered = 0;
+        for (long[] span : spans) {
+            if (span[0] > covered) break;
+            covered = Math.max(covered, span[1]);
+        }
+        return covered;
     }
 
     /** Replay host-recorded exchanges so continuation recovery preserves read coverage without a second progress store. */
@@ -121,8 +147,10 @@ public final class AnalysisExecutionPolicy {
             // snapshots still require the same contiguous, host-recorded reading coverage.
             if (item.feedback().counts().total() == 0) continue;
             if (com.tianmu.agent.feedback.FeedbackCompression.RANKED_COMMENTS_VERSION.equals(item.feedback().request().rulesVersion())) {
-                if (exchanges.stream().noneMatch(exchange -> readFirstRankedOriginal(item.id(),exchange)))
-                    throw new AgentException("INVALID_EVIDENCE", "Read ranked comments with read_result section=originals at offset 0 without topic_id before answering");
+                long requiredCount = Math.min(requiredRankedCommentCount(spec), item.feedback().counts().total());
+                if (contiguousRankedOriginalsRead(item.id(), exchanges) < requiredCount)
+                    throw new AgentException("INVALID_EVIDENCE",
+                            "Read at least " + requiredCount + " ranked comments with read_result section=originals from offset 0 without topic_id before answering");
                 continue;
             }
             int next = 0;

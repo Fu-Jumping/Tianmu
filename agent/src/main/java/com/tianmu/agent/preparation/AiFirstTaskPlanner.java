@@ -30,6 +30,14 @@ final class AiFirstTaskPlanner {
     private static final Pattern SPECIFIED_YEAR = Pattern.compile("(?:去年|前年|上年|明年|后年|\\d{4}\\s*(?:年|[-./]))");
     private static final Pattern TOP_COMMENT = Pattern.compile(
             "(?:点?赞(?:数|量)?(?:最多|最高)|最高赞|最多赞|最赞)(?:的)?(?:那|这|第)?(?:一|1)?(?:条|评论|热评|留言|原话)");
+    private static final String RANKED_COUNT_TOKEN = "(?<![0-9〇零一二两三四五六七八九十])([1-9]|1[0-9]|20|[一二两三四五六七八九]|十[一二三四五六七八九]?|二十)(?![0-9〇零一二两三四五六七八九十])";
+    private static final String RANKED_CUE = "(?:热评|点?赞(?:数|量)?(?:最多|最高)|获赞(?:最多|最高)|最高赞|最多赞|最赞|高赞|最热|热门)";
+    private static final Pattern TOP_N_RANKED_COMMENT = Pattern.compile(
+            RANKED_CUE + "(?:的\\s*)?(?:前\\s*)?" + RANKED_COUNT_TOKEN + "\\s*(?:条|则|句)"
+            + "|(?:前\\s*)?" + RANKED_COUNT_TOKEN + "\\s*(?:条|则|句)\\s*(?:的\\s*)?" + RANKED_CUE);
+    private static final Pattern OUT_OF_RANGE_RANKED_COUNT = Pattern.compile(
+            RANKED_CUE + "(?:的\\s*)?(?:前\\s*)?(?:[0-9]+|[一二两三四五六七八九十百千万]+)\\s*(?:条|则|句)"
+            + "|(?:前\\s*)?(?:[0-9]+|[一二两三四五六七八九十百千万]+)\\s*(?:条|则|句)\\s*(?:的\\s*)?" + RANKED_CUE);
     private static final Pattern BROAD_FEEDBACK = Pattern.compile(
             "不要|不用|别看|不看|排除|忽略|除了|除开|整体|全量|总体|所有|全部|趋势|分布|归纳|汇总|分类|总结|主要观点|主要讨论|主要话题");
     private static final Pattern DAY_WORD = Pattern.compile("昨天|昨日|前天|明天|后天|(?:上周|上礼拜)[一二三四五六日天]");
@@ -218,10 +226,10 @@ final class AiFirstTaskPlanner {
                 : reading.includes(Source.COMMENT) ? "comments.analysis" : "danmaku.overview";
         // Only the creator's words can request a ranking. A model-generated focus is insufficient.
         if (type.equals("comments.analysis")) {
-            String question = TaskTimeText.withoutQuotedText(input.query());
-            if (question.contains("评论") && TOP_COMMENT.matcher(question).find()
-                    && !BROAD_FEEDBACK.matcher(question).find())
+            requestedRankedCommentCount(input.query()).ifPresent(count -> {
                 provenance.put("comment_ranking", "user_input");
+                if (count > 1) provenance.put("comment_ranking_count", Integer.toString(count));
+            });
         }
         provenance.put("start", dates.allTime() ? "skill_default" : "ai_planner");
         provenance.put("end", dates.allTime() ? "request_time" : "ai_planner");
@@ -362,6 +370,7 @@ final class AiFirstTaskPlanner {
                         .minusWeeks(1).plusDays(Math.min(dayIndex, 6)).toString();
             }
         });
+        query = TaskTimeText.replaceCurrentWeekDays(query, date);
         var calendar = OTHER_CALENDAR_DATES.matcher(query).results().toList();
         if (calendar.size() == 1 && !TaskTimeText.hasFeedbackDate(query) && (!CLOCK_TIME.matcher(query).find() || hasPlayback)
                 && !TaskTimeText.hasAllTime(query)) {
@@ -387,6 +396,7 @@ final class AiFirstTaskPlanner {
             return new DanmakuTypes.Query(id, start, now);
         }
         if (!calendar.isEmpty() || TaskTimeText.hasFeedbackDate(query)
+                || TaskTimeText.hasUnparsedWeekExpression(query)
                 || !hasPlayback && CLOCK_TIME.matcher(query).find()) {
             var parsed = DanmakuReportTask.parse("视频" + id + " " + query, date, now.atZone(DanmakuTypes.ZONE));
             if (!parsed.allTime()) return parsed;
@@ -441,6 +451,34 @@ final class AiFirstTaskPlanner {
                 || duration != null && duration > 0 && bounds.endMs() > duration)
             throw new IllegalArgumentException("Invalid playback bounds");
         return bounds;
+    }
+
+    static OptionalInt requestedRankedCommentCount(String rawQuery) {
+        if (rawQuery == null || rawQuery.isBlank()) return OptionalInt.empty();
+        String question = java.text.Normalizer.normalize(
+                TaskTimeText.withoutQuotedText(rawQuery), java.text.Normalizer.Form.NFKC);
+        if (!(question.contains("评论") || question.contains("热评")) || BROAD_FEEDBACK.matcher(question).find()) {
+            return OptionalInt.empty();
+        }
+        var explicit = TOP_N_RANKED_COMMENT.matcher(question);
+        int best = 0;
+        while (explicit.find()) {
+            String token = explicit.group(1) != null ? explicit.group(1) : explicit.group(2);
+            best = Math.max(best, parseRankedCount(token));
+        }
+        if (best > 0) return OptionalInt.of(best);
+        if (OUT_OF_RANGE_RANKED_COUNT.matcher(question).find()) return OptionalInt.empty();
+        return TOP_COMMENT.matcher(question).find() ? OptionalInt.of(1) : OptionalInt.empty();
+    }
+
+    private static int parseRankedCount(String token) {
+        if (Character.isDigit(token.charAt(0))) return Integer.parseInt(token);
+        if ("两".equals(token)) return 2;
+        if ("二十".equals(token)) return 20;
+        String digits = "零一二三四五六七八九";
+        int ten = token.indexOf('十');
+        if (ten < 0) return digits.indexOf(token.charAt(0));
+        return 10 + (ten == token.length() - 1 ? 0 : digits.indexOf(token.charAt(ten + 1)));
     }
 
     private static Outcome ready(IntentRecognition recognition, Specification task) {

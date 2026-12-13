@@ -109,12 +109,31 @@ class AiFirstPreparationPlannerTest {
             var result = prepare(text, null, MemoryTypes.View.empty(), plan("comment-analysis", List.of(),
                     Set.of(Source.COMMENT), DeliveryMode.QUICK_CHAT, "", ALL, null, false, false));
             assertEquals("feedback-ranked-comments-v1", FeedbackTaskPolicy.quickRequest(result.spec()).rulesVersion());
+            assertNull(result.spec().provenance().get("comment_ranking_count"));
         }
+        var top5 = prepare("视频21列出前5条热评", null, MemoryTypes.View.empty(), plan("comment-analysis", List.of(),
+                Set.of(Source.COMMENT), DeliveryMode.QUICK_CHAT, "", ALL, null, false, false));
+        assertEquals("feedback-ranked-comments-v1", FeedbackTaskPolicy.quickRequest(top5.spec()).rulesVersion());
+        assertEquals("5", top5.spec().provenance().get("comment_ranking_count"));
+
+        var top12 = prepare("视频21点赞最高的前12条评论", null, MemoryTypes.View.empty(), plan("comment-analysis", List.of(),
+                Set.of(Source.COMMENT), DeliveryMode.QUICK_CHAT, "", ALL, null, false, false));
+        assertEquals("feedback-ranked-comments-v1", FeedbackTaskPolicy.quickRequest(top12.spec()).rulesVersion());
+        assertEquals("12", top12.spec().provenance().get("comment_ranking_count"));
+
+        var top3Cn = prepare("视频21最赞的三条热评", null, MemoryTypes.View.empty(), plan("comment-analysis", List.of(),
+                Set.of(Source.COMMENT), DeliveryMode.QUICK_CHAT, "", ALL, null, false, false));
+        assertEquals("feedback-ranked-comments-v1", FeedbackTaskPolicy.quickRequest(top3Cn.spec()).rulesVersion());
+        assertEquals("3", top3Cn.spec().provenance().get("comment_ranking_count"));
+
         for (String text : List.of("视频21评论里大家都在讨论什么", "视频21不要只看最高赞评论，分析整体趋势",
-                "视频21评论里有人说过“点赞最高的评论”吗")) {
+                "视频21不要只看前5条热评，分析整体趋势", "视频21评论区前5条评论",
+                "视频21评论里有人说过“点赞最高的评论”吗", "视频21评论里有人说过“前5条热评”吗",
+                "视频21列出前50条热评")) {
             var result = prepare(text, null, MemoryTypes.View.empty(), plan("comment-analysis", List.of(),
                     Set.of(Source.COMMENT), DeliveryMode.QUICK_CHAT, "高赞评论", ALL, null, false, false));
-            assertEquals("feedback-quick-v1", FeedbackTaskPolicy.quickRequest(result.spec()).rulesVersion());
+            assertEquals("feedback-quick-v1", FeedbackTaskPolicy.quickRequest(result.spec()).rulesVersion(), text);
+            assertNull(result.spec().provenance().get("comment_ranking_count"), text);
         }
         var report = prepare("视频21点赞最高的评论，写报告", null, MemoryTypes.View.empty(), report(List.of()));
         assertEquals("feedback-analysis-v1",FeedbackTaskPolicy.request(report.spec()).rulesVersion());
@@ -1049,5 +1068,71 @@ class AiFirstPreparationPlannerTest {
         assertEquals(Route.CLARIFY, prepare("视频21评论报告", null, MemoryTypes.View.empty(), missingTimeAlso).result.route());
 
         assertEquals(Route.CLARIFY, prepare("那期豆腐评论报告", null, MemoryTypes.View.empty(), hesitantTargetPlan).result.route());
+    }
+
+    @Test
+    void fridayPlannerPreservesWeekdayDistinctionAndRejectsWholeWeekOrWeekend() {
+        var friday = LocalDate.of(2026, 11, 13);
+        var fridayInstant = ZonedDateTime.of(friday, LocalTime.of(15, 0), DanmakuTypes.ZONE).toInstant();
+        var wholeWeekRange = new PlanTimeRange(TimeMode.EXPLICIT, "2026-11-09T00:00:00", "2026-11-13T15:00:00");
+        var wedRange = new PlanTimeRange(TimeMode.EXPLICIT, "2026-11-11T00:00:00", "2026-11-12T00:00:00");
+        var monRange = new PlanTimeRange(TimeMode.EXPLICIT, "2026-11-09T00:00:00", "2026-11-10T00:00:00");
+        var friRange = new PlanTimeRange(TimeMode.EXPLICIT, "2026-11-13T00:00:00", "2026-11-13T15:00:00");
+
+        java.util.function.BiFunction<String, PlanTimeRange, Outcome> runOnFriday = (query, range) -> {
+            try (var fixture = new HarnessLifecycleTest.Fixture();
+                 var svc = new PreparationService((v, c) -> Optional.empty(), new PreparationFlowTest.Model() {
+                     @Override
+                     public PreparationPlan plan(Input received, List<VideoSearchPort.Candidate> options,
+                                                 CallControl control) {
+                         return AiFirstPreparationPlannerTest.plan("comment-analysis", List.<Long>of(),
+                                 Set.of(Source.COMMENT), DeliveryMode.QUICK_CHAT, "", range, null, false, false);
+                     }
+                 }, aiPolicy(), fixture.harness)) {
+                ReflectionTestUtils.setField(svc, "intentCandidates", new IntentCandidateCatalog(
+                        new com.tianmu.agent.skill.SkillCatalog(), new com.tianmu.agent.tool.ToolCatalog()));
+                ReflectionTestUtils.setField(svc, "contextResolver", new PreparationContextResolver(
+                        (id, owner) -> new VideoPagePort.Page(Long.toString(id), "夜市人物记录", 660_000L, "", "", null),
+                        (q, o, c) -> new VideoSearchPort.Page(VIDEOS, VIDEOS.size(), false)));
+                svc.businessClock(Clock.fixed(fridayInstant, DanmakuTypes.ZONE));
+                var run = new RunState(OWNER, query);
+                run.memory(MemoryTypes.View.empty());
+                var outRef = new AtomicReference<Result>();
+                fixture.harness.execute(run, () -> { run.start(); outRef.set(svc.prepare(run, query)); });
+                return new Outcome(outRef.get(), null, List.of(), run);
+            }
+        };
+
+        var wedOk = runOnFriday.apply("视频21本周三的评论", wedRange);
+        assertEquals(Route.HARNESS, wedOk.result.route());
+        assertEquals("2026-11-11T00:00", wedOk.spec().conditions().get("start"));
+        assertEquals("2026-11-12T00:00", wedOk.spec().conditions().get("end"));
+        assertEquals(Route.CLARIFY, runOnFriday.apply("视频21本周三的评论", wholeWeekRange).result.route());
+        assertEquals(Route.CLARIFY, runOnFriday.apply("视频21本周三的评论", ALL).result.route());
+
+        var monOk = runOnFriday.apply("视频21这周一的评论", monRange);
+        assertEquals(Route.HARNESS, monOk.result.route());
+        assertEquals("2026-11-09T00:00", monOk.spec().conditions().get("start"));
+        assertEquals("2026-11-10T00:00", monOk.spec().conditions().get("end"));
+        assertEquals(Route.CLARIFY, runOnFriday.apply("视频21这周一的评论", wholeWeekRange).result.route());
+
+        var weekOk = runOnFriday.apply("视频21本周的评论", wholeWeekRange);
+        assertEquals(Route.HARNESS, weekOk.result.route());
+        assertEquals("2026-11-09T00:00", weekOk.spec().conditions().get("start"));
+        assertEquals("2026-11-13T15:00", weekOk.spec().conditions().get("end"));
+
+        var friOk = runOnFriday.apply("视频21本周五的评论", friRange);
+        assertEquals(Route.HARNESS, friOk.result.route());
+        assertEquals("2026-11-13T00:00", friOk.spec().conditions().get("start"));
+        assertEquals("2026-11-13T15:00", friOk.spec().conditions().get("end"));
+        assertEquals(Route.CLARIFY, runOnFriday.apply("视频21本周五的评论", wholeWeekRange).result.route());
+
+        for (String clarifyQuery : List.of("视频21本周末的评论", "视频21本周日的评论", "视频21本周三四的评论")) {
+            for (PlanTimeRange attempted : List.of(wholeWeekRange, ALL, wedRange)) {
+                var out = runOnFriday.apply(clarifyQuery, attempted);
+                assertEquals(Route.CLARIFY, out.result.route(), clarifyQuery);
+                assertEquals("INVALID_TIME_RANGE", out.result.request().resolution().clarificationReason(), clarifyQuery);
+            }
+        }
     }
 }

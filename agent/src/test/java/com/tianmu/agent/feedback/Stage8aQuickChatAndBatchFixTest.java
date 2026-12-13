@@ -944,4 +944,123 @@ class Stage8aQuickChatAndBatchFixTest {
         assertEquals("REPRESENTATIVE_ONLY", assertThrows(AgentException.class,
                 () -> service.originalText(fullAsset, null, "C:1", 0, 2048)).code());
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void structuredReplyContextSearchIgnoresJsonMetadataExtractsParentProseAndUsesBoundedQueues(@TempDir Path tempDir) {
+        var store = new MemoryFeedbackJobStore();
+        var objects = new FeedbackObjects(new FileObjectStore(tempDir), new ObjectMapper().findAndRegisterModules());
+        var query = new DanmakuTypes.Query(10010L, businessDate.minusDays(1).atStartOfDay(), businessDate.atStartOfDay());
+        var req = new Request(query, Set.of(Source.COMMENT), Grounding.FEEDBACK_ONLY, null, null,
+                FeedbackCompression.RANKED_COMMENTS_VERSION);
+        Instant unitAt = businessDate.minusDays(1).atTime(12, 0).atZone(DanmakuTypes.ZONE).toInstant();
+
+        var units = new ArrayList<Unit>();
+        // C:1 matches reviewer's exact example: reply="同意", ancestor=[{"id":"12345","author":false,"text":"这个视频不错"}]
+        units.add(new Unit("C:1", Source.COMMENT, "1", "同意",
+                "[{\"id\":\"12345\",\"author\":false,\"text\":\"这个视频不错\"}]",
+                false, null, "u1", unitAt.minusSeconds(10), 15L));
+        // C:2 has two ancestors both containing "视频" -> must still count as ONE context-only match.
+        units.add(new Unit("C:2", Source.COMMENT, "2", "完全赞同",
+                "[{\"id\":\"201\",\"author\":false,\"text\":\"前排夸这个视频\"},{\"id\":\"12345\",\"author\":false,\"text\":\"这个视频不错\"}]",
+                false, null, "u2", unitAt.minusSeconds(9), 40L));
+        // C:3 matches in BOTH own body and ancestor text -> counts once as TEXT (direct), never double-counted.
+        units.add(new Unit("C:3", Source.COMMENT, "3", "确实这个视频不错！",
+                "[{\"id\":\"12345\",\"author\":false,\"text\":\"这个视频不错\"}]",
+                false, null, "u3", unitAt.minusSeconds(8), 25L));
+        // C:4 has parentUnavailable=true -> ancestor entry must be ignored.
+        units.add(new Unit("C:4", Source.COMMENT, "4", "路过看看",
+                "[{\"id\":\"12345\",\"author\":false,\"text\":\"这个视频不错\",\"parentUnavailable\":true}]",
+                false, null, "u4", unitAt.minusSeconds(7), 99L));
+        // C:5 is legacy plain text context (starting with '[') -> remains searchable.
+        units.add(new Unit("C:5", Source.COMMENT, "5", "支持楼上",
+                "[旧格式] 这个视频配乐太好了",
+                false, null, "u5", unitAt.minusSeconds(6), 30L));
+
+        // Add direct & context units with ties and null likes to test bounded top-8 / top-5 equivalence.
+        var allDirect = new ArrayList<Unit>();
+        allDirect.add(units.get(2)); // C:3 (likes=25)
+        for (int i = 10; i < 35; i++) {
+            long likes = (i == 10 || i == 11) ? 500L : (i == 12 ? 300L : (i % 2 == 0 ? 10L + i : -1L));
+            Unit u = new Unit("C:" + i, Source.COMMENT, Integer.toString(i), "视频评测片段#" + i, "",
+                    false, null, "ud" + i, unitAt.minusSeconds(2), likes < 0 ? null : likes);
+            units.add(u);
+            allDirect.add(u);
+        }
+        var allContext = new ArrayList<Unit>();
+        allContext.add(units.get(0)); // C:1 (15)
+        allContext.add(units.get(1)); // C:2 (40)
+        allContext.add(units.get(4)); // C:5 (30)
+        for (int i = 50; i < 66; i++) {
+            long likes = (i == 50 || i == 51) ? 450L : (i % 3 == 0 ? -1L : 5L + i);
+            Unit u = new Unit("C:" + i, Source.COMMENT, Integer.toString(i), "顶楼上 #" + i,
+                    "[{\"id\":\"999\",\"author\":true,\"text\":\"这条视频第" + i + "分钟亮眼\"}]",
+                    false, null, "uc" + i, unitAt.minusSeconds(1), likes < 0 ? null : likes);
+            units.add(u);
+            allContext.add(u);
+        }
+
+        var service = new FeedbackAnalysisService(store, objects, new FeedbackSnapshotPort() {
+            public void authorize(AccessScope caller, long videoId) {}
+            public Receipt export(Request request, AccessScope caller, CallControl control,
+                                  java.util.function.Consumer<List<Unit>> sink) {
+                sink.accept(units);
+                return new Receipt(fixedAt, new Counts(units.size(), 0, 0, 0, units.size()));
+            }
+        }, new DemoFeedbackModels(), FeedbackPolicy.defaults());
+        service.clock(Clock.fixed(fixedAt, DanmakuTypes.ZONE));
+
+        var job = service.submit(UUID.randomUUID(), owner, req, null);
+        service.advance(job.id());
+        service.advance(job.id());
+        var asset = service.asset(job.id(), owner, req);
+
+        // JSON field names, IDs, booleans, and parentUnavailable text must yield ZERO matches.
+        for (String metadataQuery : List.of("author", "12345", "false", "text", "parentUnavailable", "999", "true")) {
+            var metaRes = service.search(asset, metadataQuery, 0, 10);
+            assertEquals(0, metaRes.get("matched_records"), metadataQuery);
+            assertEquals(0, metaRes.get("context_only_matches"), metadataQuery);
+            assertTrue(((List<?>) metaRes.get("top_context_only_matches")).isEmpty(), metadataQuery);
+        }
+
+        // Exact check on C:1 ("这个视频不错" vs body="同意") via search_feedback(offset=0)
+        var niceRes = service.search(asset, "这个视频不错", 0, 10);
+        // C:1 (context), C:2 (context), C:3 (direct TEXT + context -> direct only!). C:4 is parentUnavailable -> excluded.
+        assertEquals(3, niceRes.get("matched_records"));
+        assertEquals(1, niceRes.get("direct_text_matches"));
+        assertEquals(2, niceRes.get("context_only_matches"));
+        var niceMatches = (List<Map<String, Object>>) niceRes.get("matches");
+        var c1Row = niceMatches.stream().filter(m -> "C:1".equals(m.get("id"))).findFirst().orElseThrow();
+        assertEquals("REPLY_CONTEXT_ONLY", c1Row.get("match_source"));
+        assertEquals("这个视频不错", c1Row.get("match_excerpt"));
+        assertFalse(String.valueOf(c1Row.get("match_excerpt")).contains("author"));
+        assertFalse(String.valueOf(c1Row.get("match_excerpt")).contains("12345"));
+        var c3Row = niceMatches.stream().filter(m -> "C:3".equals(m.get("id"))).findFirst().orElseThrow();
+        assertEquals("TEXT", c3Row.get("match_source"));
+        assertEquals("确实这个视频不错！", c3Row.get("match_excerpt"));
+
+        // Verify legacy plain-text starting with '[' still matches cleanly.
+        var legacyRes = service.search(asset, "配乐太好了", 0, 10);
+        assertEquals(1, legacyRes.get("matched_records"));
+        var legacyRow = ((List<Map<String, Object>>) legacyRes.get("matches")).get(0);
+        assertEquals("C:5", legacyRow.get("id"));
+        assertEquals("REPLY_CONTEXT_ONLY", legacyRow.get("match_source"));
+        assertTrue(String.valueOf(legacyRow.get("match_excerpt")).contains("配乐太好了"));
+
+        // Verify bounded priority queues match full sorting by (likes desc nulls-last, id asc) across 26 direct / 19 context.
+        var videoRes = service.search(asset, "视频", 0, 10);
+        var comparator = Comparator.comparing(Unit::likeCount, Comparator.nullsLast(Comparator.reverseOrder()))
+                .thenComparing(Unit::id);
+        var expectedTopDirectIds = allDirect.stream().sorted(comparator).limit(8).map(Unit::id).toList();
+        var expectedTopContextIds = allContext.stream().sorted(comparator).limit(5).map(Unit::id).toList();
+        var actualTopDirectIds = ((List<Map<String, Object>>) videoRes.get("top_direct_matches")).stream()
+                .map(m -> String.valueOf(m.get("id"))).toList();
+        var actualTopContextIds = ((List<Map<String, Object>>) videoRes.get("top_context_only_matches")).stream()
+                .map(m -> String.valueOf(m.get("id"))).toList();
+        assertEquals(expectedTopDirectIds, actualTopDirectIds);
+        assertEquals(expectedTopContextIds, actualTopContextIds);
+        assertEquals(allDirect.size(), videoRes.get("direct_text_matches"));
+        assertEquals(allContext.size(), videoRes.get("context_only_matches"));
+        assertEquals(allDirect.size() + allContext.size(), videoRes.get("matched_records"));
+    }
 }

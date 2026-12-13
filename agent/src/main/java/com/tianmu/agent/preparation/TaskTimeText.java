@@ -57,7 +57,16 @@ public final class TaskTimeText {
     public static boolean hasVaguePublicationWindow(String text) {
         return VAGUE_PUBLICATION_WINDOW.matcher(text).find();
     }
-    private static final Pattern THIS_WEEK = Pattern.compile("这礼拜|本礼拜|本周|这周");
+    private static final String WEEK_PREFIX = "(?:这礼拜|本礼拜|本周|这周)";
+    private static final String WEEKDAY_CHAR = "[一二三四五六日天]";
+    private static final String MEASURE_FOLLOW = "[个条次份篇期支遍点分秒位名类项种组批版段句则百千万亿十两]";
+    private static final Pattern THIS_WEEK_DAY = Pattern.compile(
+            WEEK_PREFIX + "\\s*(?:(?:周|星期|礼拜)\\s*)?(" + WEEKDAY_CHAR + ")(?!\\s*(?:[一二三四五六日天末]|" + MEASURE_FOLLOW + "))");
+    private static final Pattern THIS_WEEK_WEEKEND = Pattern.compile(WEEK_PREFIX + "\\s*末");
+    private static final Pattern THIS_WEEK = Pattern.compile(
+            WEEK_PREFIX + "(?!\\s*(?:(?:周|星期|礼拜)\\s*[一二三四五六日天1-7]|末|[1-7](?!\\d|\\s*" + MEASURE_FOLLOW + ")|" + WEEKDAY_CHAR + "(?!\\s*" + MEASURE_FOLLOW + ")))");
+    private static final Pattern UNPARSED_WEEK_REF = Pattern.compile(
+            "(?:这|本|下)(?:周|礼拜)|(?:这|本|上|下)(?:周|礼拜)末|(?:周|星期|礼拜)[一二三四五六日天]");
     private static final Pattern UNTIL_NOW = Pattern.compile("(?:(?:从|自)\\s*)?(\\d{4}-\\d{2}-\\d{2})\\s*(?:(?:到|至)\\s*(?:现在|目前|如今|至今)|至今|以来)");
     private static final Pattern UNPARSED_SPOKEN_TIME = Pattern.compile("(?:刚发视频)?头[0-9〇零一二两三四五六七八九十]{1,2}天|(?:从\\s*)?上个月?底|(?:从\\s*)?\\d{1,2}月初|(?:从\\s*)?上(?:周|礼拜)[一二三四五六日天]?");
     private static final String AMOUNT = "[0-9]+|[一二两三四五六七八九十]{1,3}";
@@ -88,6 +97,8 @@ public final class TaskTimeText {
                     + RECENT_DAYS.pattern()
                     + "|这\\s*(?:" + AMOUNT + ")\\s*天"
                     + "|" + ALL_TIME.pattern()
+                    + "|" + THIS_WEEK_DAY.pattern()
+                    + "|" + THIS_WEEK_WEEKEND.pattern()
                     + "|" + THIS_WEEK.pattern()
                     + "|昨天"
                     + "|" + NEGATED_DATE_TOKEN + "(?:" + RANGE + NEGATED_DATE_TOKEN + ")?"
@@ -123,11 +134,45 @@ public final class TaskTimeText {
     }
     /** Bounded collection policy: relative ranges never exceed the existing 30-day query contract. */
     public static boolean currentWeek(String text) {
-        var week = THIS_WEEK.matcher(text);
+        if (text == null) return false;
+        String cleaned = withoutQuotedText(stripNegatedTimeClauses(text));
+        var week = THIS_WEEK.matcher(cleaned);
         if (!week.find()) return false;
         String rest=week.replaceFirst(" ");
         return !hasFeedbackDate(rest) && !hasAllTime(rest) && !UNPARSED.matcher(rest).find()
                 && !rest.matches("(?s).*\\d{1,2}:\\d{2}.*");
+    }
+
+    /** Resolve an unambiguous single completed weekday in the current ISO week before businessDate. */
+    public static java.util.Optional<LocalDate> currentWeekDay(String text, LocalDate businessDate) {
+        if (text == null || businessDate == null) return java.util.Optional.empty();
+        String cleaned = withoutQuotedText(stripNegatedTimeClauses(text));
+        var matches = THIS_WEEK_DAY.matcher(cleaned).results().toList();
+        if (matches.size() != 1) return java.util.Optional.empty();
+        String rest = THIS_WEEK_DAY.matcher(cleaned).replaceFirst(" ");
+        if (hasFeedbackDate(rest) || hasAllTime(rest) || UNPARSED.matcher(rest).find()
+                || rest.matches("(?s).*(?:\\d{1,2}:\\d{2}|\\d{1,2}点).*")) return java.util.Optional.empty();
+        LocalDate target = resolveCurrentWeekDay(matches.get(0).group(1), businessDate);
+        return target.isBefore(businessDate) ? java.util.Optional.of(target) : java.util.Optional.empty();
+    }
+
+    public static String replaceCurrentWeekDays(String text, LocalDate businessDate) {
+        if (text == null || businessDate == null) return text;
+        return THIS_WEEK_DAY.matcher(text).replaceAll(match -> {
+            LocalDate target = resolveCurrentWeekDay(match.group(1), businessDate);
+            if (target.isAfter(businessDate)) throw new IllegalArgumentException(REPORT_TIME_GUIDANCE);
+            return target.equals(businessDate) ? " 今天 " : " " + target + " ";
+        });
+    }
+
+    private static LocalDate resolveCurrentWeekDay(String weekday, LocalDate businessDate) {
+        int dayIndex = "一二三四五六日天".indexOf(weekday.charAt(0));
+        LocalDate monday = businessDate.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+        return monday.plusDays(Math.min(dayIndex, 6));
+    }
+
+    public static boolean hasUnparsedWeekExpression(String text) {
+        return text != null && UNPARSED_WEEK_REF.matcher(text).find();
     }
 
     public static boolean completeSevenDays(String text) {
@@ -194,6 +239,8 @@ public final class TaskTimeText {
         text=SHORT_RANGE_DAY.matcher(text).replaceAll("");
         text=SHORT_DATE.matcher(text).replaceAll("");
         text=RECENT_DAYS.matcher(text).replaceAll("");
+        text=THIS_WEEK_DAY.matcher(text).replaceAll("");
+        text=THIS_WEEK_WEEKEND.matcher(text).replaceAll("");
         text=THIS_WEEK.matcher(text).replaceAll("");
         text=UNPARSED_SPOKEN_TIME.matcher(text).replaceAll("");
         return VAGUE_REPORT_TIME.matcher(text).replaceAll("").replaceAll("昨天|今天|前天|明天|后天|上周|上礼拜|上月|本月|全部|全量|全周期|不限(?:制)?(?:时间|日子|日期|天数)|为止", "");
@@ -206,12 +253,13 @@ public final class TaskTimeText {
         return ISO_DATE.matcher(text).find() || CHINESE_DATE.matcher(text).find() || CHINESE_MONTH_DAY_RANGE.matcher(text).find()
                 || CHINESE_MONTH_DAY.matcher(text).find() || SHORT_DATE.matcher(text).find()
                 || SHORT_CN_RANGE.matcher(text).find() || SHORT_DOT_RANGE.matcher(text).find() || SHORT_SLASH.matcher(text).find()
-                || RECENT_DAYS.matcher(text).find() || THIS_WEEK.matcher(text).find()
+                || RECENT_DAYS.matcher(text).find() || THIS_WEEK_DAY.matcher(text).find()
+                || THIS_WEEK_WEEKEND.matcher(text).find() || THIS_WEEK.matcher(text).find()
                 || text.contains("昨天");
     }
     static int firstTimePosition(String text) {
         int first=text.length();
-        for (var pattern : java.util.List.of(ISO_DATE, CHINESE_DATE, CHINESE_MONTH_DAY_RANGE, CHINESE_MONTH_DAY, SHORT_DOT_RANGE, SHORT_SLASH, SHORT_CN_RANGE, SHORT_DATE, RECENT_DAYS, THIS_WEEK, UNPARSED_SPOKEN_TIME, VAGUE_REPORT_TIME, ALL_TIME)) {
+        for (var pattern : java.util.List.of(ISO_DATE, CHINESE_DATE, CHINESE_MONTH_DAY_RANGE, CHINESE_MONTH_DAY, SHORT_DOT_RANGE, SHORT_SLASH, SHORT_CN_RANGE, SHORT_DATE, RECENT_DAYS, THIS_WEEK_DAY, THIS_WEEK_WEEKEND, THIS_WEEK, UNPARSED_SPOKEN_TIME, VAGUE_REPORT_TIME, ALL_TIME)) {
             var matcher=pattern.matcher(text);
             if(matcher.find())first=Math.min(first,matcher.start());
         }
@@ -220,8 +268,8 @@ public final class TaskTimeText {
     private static final Pattern UNPARSED = Pattern.compile(
             "[0-9〇零一二两三四五六七八九十]{1,4}\\s*年|[0-9〇零一二两三四五六七八九十]{1,2}\\s*月|[0-9〇零一二两三四五六七八九十]{1,2}\\s*[日号]"
             + "|(?<!\\d)\\d{4}\\s*[-/.]\\s*\\d{1,2}|(?<!\\d)\\d{1,2}/\\d{1,2}(?!\\d)"
-            + "|去年|今年|前年|明年|昨日|今日|昨晚|昨夜|今早|今晚|今天|前天|明天|后天|上个?月|下个?月|本月|这个月|这周|上周|下周|本周|这礼拜|上礼拜|本礼拜|头[0-9〇零一二两三四五六七八九十]{1,2}天|月初|月底|上个月?底|上午|下午|晚上|早上|凌晨|中午|傍晚"
-            + "|(?:周|星期)[一二三四五六日天]|" + RECENT_DAYS.pattern());
+            + "|去年|今年|前年|明年|昨日|今日|昨晚|昨夜|今早|今晚|今天|前天|明天|后天|上个?月|下个?月|本月|这个月|这周|上周|下周|本周|这礼拜|上礼拜|本礼拜|下礼拜|(?:这|本|上|下)(?:周|礼拜)末|头[0-9〇零一二两三四五六七八九十]{1,2}天|月初|月底|上个月?底|上午|下午|晚上|早上|凌晨|中午|傍晚"
+            + "|(?:周|星期|礼拜)[一二三四五六日天]|" + RECENT_DAYS.pattern());
 
     public static String normalize(String text) {
         return normalize(text,null);
@@ -282,7 +330,8 @@ public final class TaskTimeText {
                     LocalDate yesterday=businessDate.minusDays(1);
                     return start.isAfter(yesterday)?m.group(0):start+"到"+yesterday;
                 });
-                normalized=normalized.replaceAll("(?<=\\d{4}-\\d{2}-\\d{2})\\s*(?:这周|这礼拜)","");
+                normalized=normalized.replaceAll("(?<=\\d{4}-\\d{2}-\\d{2})\\s*(?:这周|这礼拜)(?!\\s*(?:[一二三四五六日天末1-7]|(?:周|星期|礼拜)\\s*[一二三四五六日天1-7]))","");
+                normalized=replaceCurrentWeekDays(normalized,businessDate);
                 if(!ISO_DATE.matcher(normalized).find() && !normalized.contains("昨天")
                         && !RECENT_DAYS.matcher(normalized).find()) {
                     var weekMatches=THIS_WEEK.matcher(normalized).results().toList();

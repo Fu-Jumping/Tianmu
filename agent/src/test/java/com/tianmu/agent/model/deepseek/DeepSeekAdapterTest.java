@@ -267,6 +267,29 @@ class DeepSeekAdapterTest {
                 assertEquals("2026-11-10T11:25:15",hint.required("end").asText());
             } else assertFalse(payload.has("rollingFeedbackRange"));
         }
+
+        // Friday 2026-11-13 15:00+08:00 (= 07:00Z): weekday hints resolve only to that single completed day.
+        var fridayDate = LocalDate.of(2026, 11, 13);
+        var fridayAt = Instant.parse("2026-11-13T07:00:00Z");
+        for (var entry : Map.of(
+                "视频21本周三的评论", List.of("2026-11-11T00:00:00", "2026-11-12T00:00:00"),
+                "视频21这周一的评论", List.of("2026-11-09T00:00:00", "2026-11-10T00:00:00"),
+                "视频21本周的评论", List.of("2026-11-09T00:00:00", "2026-11-13T15:00:00")).entrySet()) {
+            model.plan(new Input(entry.getKey(), fridayDate, base.scope(), base.memory(), fridayAt, base.intentCandidates()),
+                    List.of(), control());
+            var messages = requests.get(requests.size() - 1).path("messages");
+            var payload = mapper.readTree(messages.get(messages.size() - 1).path("content").asText());
+            var hint = payload.required("rollingFeedbackRange");
+            assertEquals(entry.getValue().get(0), hint.required("start").asText(), entry.getKey());
+            assertEquals(entry.getValue().get(1), hint.required("end").asText(), entry.getKey());
+        }
+        for (String clarifyQuery : List.of("视频21本周末的评论", "视频21本周日的评论", "视频21本周三四的评论")) {
+            model.plan(new Input(clarifyQuery, fridayDate, base.scope(), base.memory(), fridayAt, base.intentCandidates()),
+                    List.of(), control());
+            var messages = requests.get(requests.size() - 1).path("messages");
+            var payload = mapper.readTree(messages.get(messages.size() - 1).path("content").asText());
+            assertFalse(payload.has("rollingFeedbackRange"), clarifyQuery);
+        }
     }
 
     @Test void capabilityIntentReceivesTheSnapshotAndReturnsBoundedPrimaryAndRelatedGoals() throws Exception {

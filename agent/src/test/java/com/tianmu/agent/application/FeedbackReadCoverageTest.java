@@ -107,4 +107,65 @@ class FeedbackReadCoverageTest {
         assertEquals("INVALID_EVIDENCE",assertThrows(AgentException.class,
                 ()->AnalysisExecutionPolicy.requireTopicsRead(spec,List.of(legacyEvidence),List.of(legacyFirst,legacySearch))).code());
     }
+
+    private static ToolExchange rankedPage(String evidenceId, int offset, int count) {
+        var rows = new ArrayList<Map<String, Object>>(count);
+        for (int i = 0; i < count; i++) {
+            rows.add(Map.of("id", "C:" + (offset + i + 1), "text_preview", "热评" + (offset + i + 1), "likes", 1000L - offset - i));
+        }
+        return new ToolExchange(
+                new ToolCall("read_result", Map.of("result_id", evidenceId, "section", "originals", "offset", offset)),
+                new ToolResult("read_result", Map.of("originals", rows, "next_offset", offset + count, "complete", false), evidenceId));
+    }
+
+    @Test void explicitTopNRankedCommentsVerifyActualContiguousReadCountIncludingSmallSnapshots() {
+        var b = evidence.feedback();
+        var baseConds = spec.conditions();
+        var specTop5 = new TaskTypes.Specification("comments.analysis", baseConds,
+                Map.of("video_id", "user_input", "start", "ai_planner", "end", "ai_planner",
+                        "comment_ranking", "user_input", "comment_ranking_count", "5"),
+                spec.analysis());
+        var rankedReq = FeedbackTaskPolicy.quickRequest(specTop5);
+        assertEquals(com.tianmu.agent.feedback.FeedbackCompression.RANKED_COMMENTS_VERSION, rankedReq.rulesVersion());
+
+        var ev20 = new Evidence("ev_top5_20", evidence.runId(), evidence.owner(), null, null, null, null, null,
+                new FeedbackAnalysis.Binding(b.jobId(), rankedReq, new FeedbackAnalysis.Counts(20, 0, 0, 0, 20),
+                        b.dataAsOf(), b.snapshotHash(), b.model(), b.policyHash()));
+        // Reading only 1 or 3 rows must fail for a Top-5 request when 20 comments exist.
+        assertEquals("INVALID_EVIDENCE", assertThrows(AgentException.class,
+                () -> AnalysisExecutionPolicy.requireTopicsRead(specTop5, List.of(ev20), List.of(rankedPage("ev_top5_20", 0, 1)))).code());
+        assertEquals("INVALID_EVIDENCE", assertThrows(AgentException.class,
+                () -> AnalysisExecutionPolicy.requireTopicsRead(specTop5, List.of(ev20), List.of(rankedPage("ev_top5_20", 0, 3)))).code());
+        // Discontiguous gap (0..2 then 3..8, missing index 2) must fail.
+        assertEquals("INVALID_EVIDENCE", assertThrows(AgentException.class,
+                () -> AnalysisExecutionPolicy.requireTopicsRead(specTop5, List.of(ev20),
+                        List.of(rankedPage("ev_top5_20", 0, 2), rankedPage("ev_top5_20", 3, 5)))).code());
+        // Contiguous 0..3 + 3..5 = 5 rows passes, as does single page 0..5.
+        assertDoesNotThrow(() -> AnalysisExecutionPolicy.requireTopicsRead(specTop5, List.of(ev20),
+                List.of(rankedPage("ev_top5_20", 0, 3), rankedPage("ev_top5_20", 3, 2))));
+        assertDoesNotThrow(() -> AnalysisExecutionPolicy.requireTopicsRead(specTop5, List.of(ev20),
+                List.of(rankedPage("ev_top5_20", 0, 5))));
+
+        // Smaller total than N (3 < 5): requires all 3 without deadlocking at 5.
+        var ev3 = new Evidence("ev_top5_3", evidence.runId(), evidence.owner(), null, null, null, null, null,
+                new FeedbackAnalysis.Binding(b.jobId(), rankedReq, new FeedbackAnalysis.Counts(3, 0, 0, 0, 3),
+                        b.dataAsOf(), b.snapshotHash(), b.model(), b.policyHash()));
+        assertEquals("INVALID_EVIDENCE", assertThrows(AgentException.class,
+                () -> AnalysisExecutionPolicy.requireTopicsRead(specTop5, List.of(ev3), List.of(rankedPage("ev_top5_3", 0, 2)))).code());
+        assertDoesNotThrow(() -> AnalysisExecutionPolicy.requireTopicsRead(specTop5, List.of(ev3), List.of(rankedPage("ev_top5_3", 0, 3))));
+
+        // Multi-page N=12 exceeds single read_result limit=10: requires offset=0..10 and offset=10..12.
+        var specTop12 = new TaskTypes.Specification("comments.analysis", baseConds,
+                Map.of("video_id", "user_input", "start", "ai_planner", "end", "ai_planner",
+                        "comment_ranking", "user_input", "comment_ranking_count", "12"),
+                spec.analysis());
+        var ranked12 = FeedbackTaskPolicy.quickRequest(specTop12);
+        var ev12 = new Evidence("ev_top12_20", evidence.runId(), evidence.owner(), null, null, null, null, null,
+                new FeedbackAnalysis.Binding(b.jobId(), ranked12, new FeedbackAnalysis.Counts(20, 0, 0, 0, 20),
+                        b.dataAsOf(), b.snapshotHash(), b.model(), b.policyHash()));
+        assertEquals("INVALID_EVIDENCE", assertThrows(AgentException.class,
+                () -> AnalysisExecutionPolicy.requireTopicsRead(specTop12, List.of(ev12), List.of(rankedPage("ev_top12_20", 0, 10)))).code());
+        assertDoesNotThrow(() -> AnalysisExecutionPolicy.requireTopicsRead(specTop12, List.of(ev12),
+                List.of(rankedPage("ev_top12_20", 0, 10), rankedPage("ev_top12_20", 10, 2))));
+    }
 }

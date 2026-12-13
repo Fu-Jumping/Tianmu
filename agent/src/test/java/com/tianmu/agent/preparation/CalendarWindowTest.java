@@ -31,4 +31,38 @@ class CalendarWindowTest {
             }
         }
     }
+
+    @Test void currentWeekDayPreservesWeekdayAndRejectsWeekendOrFutureDays() {
+        var friday = LocalDate.of(2026, 11, 13);
+        var fridayNow = friday.atTime(15, 0, 0).atZone(ZoneId.of("Asia/Shanghai"));
+
+        var wed = DanmakuReportTask.parse("视频21本周三的评论", friday, fridayNow);
+        assertEquals(LocalDateTime.of(2026, 11, 11, 0, 0), wed.start());
+        assertEquals(LocalDateTime.of(2026, 11, 12, 0, 0), wed.end());
+
+        var mon = DanmakuReportTask.parse("视频21这周一的评论", friday, fridayNow);
+        assertEquals(LocalDateTime.of(2026, 11, 9, 0, 0), mon.start());
+        assertEquals(LocalDateTime.of(2026, 11, 10, 0, 0), mon.end());
+
+        var thu = DanmakuReportTask.parse("视频21本礼拜四的评论", friday, fridayNow);
+        assertEquals(LocalDateTime.of(2026, 11, 12, 0, 0), thu.start());
+        assertEquals(LocalDateTime.of(2026, 11, 13, 0, 0), thu.end());
+
+        var wholeWeek = DanmakuReportTask.parse("视频21本周的评论", friday, fridayNow);
+        assertEquals(LocalDateTime.of(2026, 11, 9, 0, 0), wholeWeek.start());
+        assertEquals(LocalDateTime.of(2026, 11, 13, 15, 0), wholeWeek.end());
+
+        var measureGuard = DanmakuReportTask.parse("视频21本周一条评论", friday, fridayNow);
+        assertEquals(LocalDateTime.of(2026, 11, 9, 0, 0), measureGuard.start());
+        assertEquals(LocalDateTime.of(2026, 11, 13, 15, 0), measureGuard.end());
+
+        for (String clarify : new String[]{
+                "视频21本周末的评论", "视频21这周末的评论", "视频21本周日的评论",
+                "视频21本周六的评论", "视频21本周五的评论", "视频21本周三四的评论",
+                "视频21本周的周三的评论"}) {
+            assertFalse(TaskTimeText.currentWeek(clarify), clarify);
+            assertThrows(IllegalArgumentException.class,
+                    () -> DanmakuReportTask.parse(clarify, friday, fridayNow), clarify);
+        }
+    }
 }
