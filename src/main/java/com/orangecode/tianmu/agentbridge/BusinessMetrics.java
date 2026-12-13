@@ -12,6 +12,12 @@ public final class BusinessMetrics {
     public record VideoCandidate(String videoId,String title,long durationMs,Instant publishedAt){}
     public record VideoMatches(List<VideoCandidate> items,int nextOffset,boolean hasMore){}
     public VideoMatches search(BusinessAuthentication.Principal principal,String query,LocalDate start,LocalDate end,int offset,int limit){
+        return search(principal,query,start,end,offset,limit,null);
+    }
+    public VideoMatches search(BusinessAuthentication.Principal principal,String query,LocalDate start,LocalDate end,
+                               int offset,int limit,Long beforeVideoId){
+        if(beforeVideoId!=null && (beforeVideoId<=0 || offset!=0 || !"".equals(query)))
+            throw new BridgeException("INVALID_REQUEST",400);
         if(query==null || query.length()>120 || offset<0 || offset>1000 || limit<1 || limit>20 || (start==null)!=(end==null) || start!=null && !start.isBefore(end))throw new BridgeException("INVALID_REQUEST",400);
         String type=db.queryForObject("SELECT DATA_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='video' AND COLUMN_NAME='create_time'",String.class);
         if(!Set.of("timestamp","datetime").contains(type))throw new BridgeException("UNSUPPORTED_TIME_COLUMN",503);
@@ -20,6 +26,13 @@ public final class BusinessMetrics {
         String dates="";
         if(start!=null){dates=" AND create_time>=? AND create_time<?";args.add(BusinessDanmakuAnalysis.wall(start.atStartOfDay(),storage));args.add(BusinessDanmakuAnalysis.wall(end.atStartOfDay(),storage));}
         String scoped="SELECT video_id,title,duration,create_time FROM video WHERE user_id=? AND is_delete=0"+dates;
+        if(beforeVideoId!=null){
+            // Resolve the cursor inside the same author's current, non-deleted collection.
+            scoped+=" AND (create_time,video_id)<(SELECT v.create_time,v.video_id FROM video v"
+                    +" WHERE v.user_id=? AND v.video_id=? AND v.is_delete=0)";
+            args.add(Long.parseLong(principal.userId()));
+            args.add(beforeVideoId);
+        }
         String order=" ORDER BY create_time DESC,video_id DESC";
         var exactArgs=new ArrayList<>(args);
         exactArgs.add(query.strip());exactArgs.add(limit+1);exactArgs.add(offset);

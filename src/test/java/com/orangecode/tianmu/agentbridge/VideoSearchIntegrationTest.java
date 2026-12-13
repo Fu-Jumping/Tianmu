@@ -28,5 +28,39 @@ class VideoSearchIntegrationTest {
         assertEquals(List.of("1"),second.items().stream().map(BusinessMetrics.VideoCandidate::videoId).toList());assertFalse(second.hasMore());
         assertTrue(metrics.search(principal,"' OR 1=1 --",null,null,0,10).items().isEmpty());
         assertThrows(BridgeException.class,()->metrics.search(principal,"",null,null,0,21));
+        var secondOwner = new BusinessAuthentication.Principal("fixture","2");
+        db.update("DELETE FROM video");
+        db.update("INSERT INTO video VALUES(10,1,'山谷豆腐',5,'2016-04-03',0),"
+                + "(11,2,'山谷豆腐',5,'2026-04-03',0),(12,2,'远山豆腐',5,'2026-04-02',0),"
+                + "(13,1,'过期豆腐',5,'2026-04-04',1),(14,1,'自制豆腐',5,'2026-04-05',0)");
+        assertTrue(metrics.search(principal,"远山",null,null,0,20).items().isEmpty());
+        assertEquals("11",metrics.search(secondOwner,"山谷豆腐",null,null,0,1).items().get(0).videoId());
+        var ids = Set.of(10L,11L,12L,13L,14L);
+        assertEquals(Set.of(10L,14L),metrics.allowed(principal,ids));
+        assertEquals(Set.of(11L,12L),metrics.allowed(secondOwner,ids));
+        for (String term : List.of("", "豆腐", "toufu", "豆付")) {
+            var a = metrics.search(principal,term,null,null,0,1);
+            assertTrue(a.hasMore(),term);
+            assertEquals("14",a.items().get(0).videoId());
+            var b = metrics.search(principal,term,null,null,a.nextOffset(),1);
+            assertFalse(b.hasMore());
+            assertEquals("10",b.items().get(0).videoId());
+        }
+        assertTrue(metrics.search(principal,"",null,null,0,20,11L).items().isEmpty());
+        db.update("INSERT INTO video WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<600)"
+                + " SELECT n+100,1,'新作',1,'2026-05-01',0 FROM seq UNION ALL SELECT n+800,1,'新作',1,'2026-05-01',0 FROM seq");
+        var seen = new HashSet<String>();
+        Long cursor = null;
+        while (true) {
+            var page = metrics.search(principal,"",null,null,0,20,cursor);
+            for (var item : page.items()) assertTrue(seen.add(item.videoId()));
+            if (!page.hasMore()) break;
+            cursor = Long.valueOf(page.items().get(19).videoId());
+        }
+        assertEquals(1202,seen.size());
+        assertTrue(seen.contains("10"));
+        db.update("UPDATE video SET user_id=2 WHERE video_id=10");
+        assertTrue(metrics.allowed(principal,Set.of(10L)).isEmpty());
+        assertTrue(metrics.search(principal,"山谷豆腐",null,null,0,10).items().isEmpty());
     }
 }

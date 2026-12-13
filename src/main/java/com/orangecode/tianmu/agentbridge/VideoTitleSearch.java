@@ -78,7 +78,35 @@ public final class VideoTitleSearch {
         boolean strongLatin=keyTokens.stream().anyMatch(w->w.length()>=3 && LATIN.matcher(w).matches());
         if(keyTokens.size()>=2 && strongLatin && matchesKeyTokensClose(tokens,keyTokens))return NORMALIZED;
         return tokens.stream().map(Term::value).anyMatch(token->anchors.contains(token)
-                || CHINESE.matcher(token).matches() && anchors.stream().anyMatch(token::contains))?LOOSE:NO_MATCH;
+                || CHINESE.matcher(token).matches() && anchors.stream().anyMatch(token::contains))?LOOSE:phoneticMatch(title)?LOOSE:NO_MATCH;
+    }
+
+    // Last-resort suggestions only. Match complete adjacent syllables, never a partial word.
+    private static final class Romanizer {
+        private static final com.ibm.icu.text.Transliterator PINYIN =
+                com.ibm.icu.text.Transliterator.getInstance("Han-Latin; Latin-ASCII; Lower");
+        static synchronized String convert(String text) { return PINYIN.transliterate(text); }
+    }
+    private boolean phoneticMatch(String title) {
+        boolean latin = literal.matches("[a-z]{4,16}");
+        if (!latin && !literal.matches("\\p{IsHan}{2,8}")) return false;
+        String expected = latin ? literal : Romanizer.convert(literal).replace(" ", "");
+        var words = CHINESE.matcher(title);
+        while (words.find()) {
+            var syllables = Romanizer.convert(words.group()).split(" +");
+            for (int start = 0; start < syllables.length; start++) {
+                var part = new StringBuilder();
+                for (int end = start; end < syllables.length && part.length() < expected.length(); end++) {
+                    part.append(syllables[end]);
+                    if (end == start || part.length() != expected.length()) continue;
+                    if (expected.contentEquals(part)) return true;
+                    if (latin && expected.length() >= 5 && expected.substring(1).equals(part.substring(1))
+                            && Set.of("dt","td","bp","pb","kg","gk").contains(expected.substring(0,1)+part.charAt(0)))
+                        return true;
+                }
+            }
+        }
+        return false;
     }
 
     public int matchScore(String title) {
