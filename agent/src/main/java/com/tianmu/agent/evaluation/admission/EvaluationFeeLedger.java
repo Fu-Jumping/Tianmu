@@ -104,6 +104,11 @@ public final class EvaluationFeeLedger implements EvaluationFeeGate.Admission, A
     static final int VISION_MAX_IMAGES = 16;
     static final int VISION_MAX_OUTPUT_TOKENS = 2048;
 
+    @FunctionalInterface
+    interface FileMover {
+        void move(Path source, Path target) throws IOException;
+    }
+
     private final Path file;
     private final long totalFen;
     private final long pauseFen;
@@ -116,6 +121,7 @@ public final class EvaluationFeeLedger implements EvaluationFeeGate.Admission, A
     private BatchCap batchCap;
     private final FileChannel lockChannel;
     private final FileLock lock;
+    private final FileMover fileMover;
     private boolean closed;
 
     /** Prior-round fees a new batch envelope starts with. Amounts are the file-verified figures
@@ -161,6 +167,12 @@ public final class EvaluationFeeLedger implements EvaluationFeeGate.Admission, A
 
     public EvaluationFeeLedger(Path file, long totalFen, long pauseFen, Map<String, Price> prices,
             CarriedIn carried, BatchCap batchCap) {
+        this(file, totalFen, pauseFen, prices, carried, batchCap, EvaluationFeeLedger::atomicOrReplaceMove);
+    }
+
+    EvaluationFeeLedger(Path file, long totalFen, long pauseFen, Map<String, Price> prices,
+            CarriedIn carried, BatchCap batchCap, FileMover fileMover) {
+        this.fileMover = Objects.requireNonNull(fileMover);
         if (totalFen <= 0) throw new IllegalArgumentException("totalFen must be positive");
         if (pauseFen <= 0 || pauseFen > totalFen) throw new IllegalArgumentException("pauseFen out of range");
         this.carriedIn = carried;
@@ -355,7 +367,16 @@ public final class EvaluationFeeLedger implements EvaluationFeeGate.Admission, A
         return value.isIntegralNumber() && value.canConvertToLong() && value.asLong() >= 0;
     }
 
+    private static void atomicOrReplaceMove(Path tmp, Path target) throws IOException {
+        try {
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (java.nio.file.AtomicMoveNotSupportedException unsupported) {
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
     private synchronized void save() {
+        Path tmp = file.resolveSibling(file.getFileName() + "." + UUID.randomUUID() + ".tmp");
         try {
             ObjectNode doc = JSON.createObjectNode();
             doc.put("schema", SCHEMA);
@@ -379,12 +400,31 @@ public final class EvaluationFeeLedger implements EvaluationFeeGate.Admission, A
             ArrayNode nodes = doc.putArray("reservations");
             reservations.forEach(nodes::add);
             byte[] bytes = JSON.writeValueAsBytes(doc);
-            Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
             Files.write(tmp, bytes);
-            Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            IOException last = null;
+            for (int attempt = 0; attempt < 5; attempt++) {
+                try {
+                    fileMover.move(tmp, file);
+                    last = null;
+                    break;
+                } catch (java.nio.file.FileSystemException retryable) {
+                    last = retryable;
+                    if (attempt < 4) {
+                        java.util.concurrent.locks.LockSupport.parkNanos((attempt + 1L) * 20_000_000L);
+                    }
+                }
+            }
+            if (last != null) throw last;
         } catch (Exception e) {
             throw new Corrupted("fee ledger could not be persisted: " + file);
+        } finally {
+            try { Files.deleteIfExists(tmp); } catch (IOException ignored) { }
         }
+    }
+
+    private static void restoreRecord(ObjectNode target, ObjectNode snapshot) {
+        target.removeAll();
+        target.setAll(snapshot);
     }
 
     private synchronized Price priceFor(String exitKey) {
@@ -461,9 +501,15 @@ public final class EvaluationFeeLedger implements EvaluationFeeGate.Admission, A
                     + " is already bound to a different request digest");
             return;
         }
-        record.put("request_body_bytes", bodyBytes);
-        record.put("request_body_sha256", bodySha256);
-        save();
+        ObjectNode snapshot = record.deepCopy();
+        try {
+            record.put("request_body_bytes", bodyBytes);
+            record.put("request_body_sha256", bodySha256);
+            save();
+        } catch (RuntimeException error) {
+            restoreRecord(record, snapshot);
+            throw error;
+        }
     }
 
     private synchronized ObjectNode admit(String exitKey, String model, long estIn, long estOut, String attribution) {
@@ -514,7 +560,12 @@ public final class EvaluationFeeLedger implements EvaluationFeeGate.Admission, A
         record.put("attribution", attribution);
         record.put("admitted_at", java.time.Instant.now().toString());
         reservations.add(record);
-        save();
+        try {
+            save();
+        } catch (RuntimeException error) {
+            reservations.remove(record);
+            throw error;
+        }
         return record;
     }
 
@@ -610,9 +661,15 @@ public final class EvaluationFeeLedger implements EvaluationFeeGate.Admission, A
         JsonNode prompt = usage.path("prompt_tokens");
         JsonNode completion = usage.path("completion_tokens");
         if (!isTokenCount(prompt) || !isTokenCount(completion)) {
-            record.put("status", USAGE_UNKNOWN);
-            record.putNull("usage_tokens");
-            save();
+            ObjectNode snapshot = record.deepCopy();
+            try {
+                record.put("status", USAGE_UNKNOWN);
+                record.putNull("usage_tokens");
+                save();
+            } catch (RuntimeException error) {
+                restoreRecord(record, snapshot);
+                throw error;
+            }
             throw new Blocked("FEE_ADMISSION_USAGE_UNKNOWN: usage missing or malformed for "
                 + reservationId + "; the full reservation is retained and paid dispatch is blocked");
         }
@@ -624,16 +681,28 @@ public final class EvaluationFeeLedger implements EvaluationFeeGate.Admission, A
                 ceilDiv(Math.multiplyExact(promptTokens, record.path("price_input_fen_per_million").asLong()), 1_000_000L),
                 ceilDiv(Math.multiplyExact(completionTokens, record.path("price_output_fen_per_million").asLong()), 1_000_000L)));
         } catch (ArithmeticException error) {
-            record.put("status", USAGE_UNKNOWN);
-            record.putNull("usage_tokens");
-            save();
+            ObjectNode snapshot = record.deepCopy();
+            try {
+                record.put("status", USAGE_UNKNOWN);
+                record.putNull("usage_tokens");
+                save();
+            } catch (RuntimeException saveError) {
+                restoreRecord(record, snapshot);
+                throw saveError;
+            }
             throw new Blocked("FEE_ADMISSION_USAGE_UNKNOWN: settlement arithmetic overflows for " + reservationId
                 + "; the reservation is retained and paid dispatch is blocked");
         }
-        record.put("status", SETTLED);
-        record.put("usage_tokens", Math.addExact(promptTokens, completionTokens));
-        record.put("actual_fen", actual);
-        save();
+        ObjectNode snapshot = record.deepCopy();
+        try {
+            record.put("status", SETTLED);
+            record.put("usage_tokens", Math.addExact(promptTokens, completionTokens));
+            record.put("actual_fen", actual);
+            save();
+        } catch (RuntimeException error) {
+            restoreRecord(record, snapshot);
+            throw error;
+        }
     }
 
     public synchronized void fail(String reservationId, String reason) {
@@ -642,9 +711,15 @@ public final class EvaluationFeeLedger implements EvaluationFeeGate.Admission, A
         if (!OPEN.equals(record.path("status").asText())) {
             throw new Blocked("FEE_ADMISSION_REFUSED: reservation " + reservationId + " is not open");
         }
-        record.put("status", FAILED_RETAINED);
-        record.put("fail_reason", reason == null || reason.isBlank() ? "unspecified" : reason);
-        save();
+        ObjectNode snapshot = record.deepCopy();
+        try {
+            record.put("status", FAILED_RETAINED);
+            record.put("fail_reason", reason == null || reason.isBlank() ? "unspecified" : reason);
+            save();
+        } catch (RuntimeException error) {
+            restoreRecord(record, snapshot);
+            throw error;
+        }
     }
 
     public synchronized JsonNode reservation(String reservationId) { return record(reservationId).deepCopy(); }
