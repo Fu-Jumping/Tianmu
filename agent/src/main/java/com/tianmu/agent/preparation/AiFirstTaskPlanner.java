@@ -90,8 +90,11 @@ final class AiFirstTaskPlanner {
         String primary = plan.primary();
         boolean analysis = ANALYSIS.contains(primary);
         boolean draft = DRAFTS.contains(primary);
+        var unique = explicit == null && context.filteredCandidates() && (analysis || draft)
+                ? VideoDiscovery.distinctEpisode(input.query(), context.candidates()) : Optional.<Long>empty();
         if (analysis || draft) {
-            if (explicit == null && context.filteredCandidates() && (context.candidates().hasMore() || candidates.size() > 1)) {
+            if (unique.isPresent()) matched = List.of(unique.get());
+            if (explicit == null && unique.isEmpty() && context.filteredCandidates() && (context.candidates().hasMore() || candidates.size() > 1)) {
                 String question = candidates.isEmpty() ? "找到了不止一条可能的视频，请补充完整片名或视频号。"
                         : ResourceSelection.candidateQuestion(candidates, context.candidates().hasMore());
                 return clarify(recognition, question, "AMBIGUOUS_TARGET");
@@ -99,17 +102,21 @@ final class AiFirstTaskPlanner {
             if (explicit == null && matched.size() > 1)
                 return clarify(recognition, ResourceSelection.candidateQuestion(matched.stream().map(available::get).toList(), false),
                         "AMBIGUOUS_TARGET");
-            if (explicit == null && !context.matchingPage() && !context.filteredCandidates()
-                    && VideoDiscovery.shortLatinTitle(input.query()).isPresent()) {
-                String question = candidates.isEmpty() ? "没能从片单确认你说的那期，请提供完整片名或视频号。"
-                        : ResourceSelection.unconfirmedTitleQuestion(candidates,
-                                matched.isEmpty() ? null : available.get(matched.get(0)), context.candidates().hasMore());
-                return clarify(recognition, question, "INVALID_VIDEO_MATCH");
+            if (explicit == null && unique.isEmpty() && !context.matchingPage()) {
+                var suggested = matched.isEmpty() ? null : available.get(matched.get(0));
+                if (context.filteredCandidates() && candidates.size()==1) suggested=candidates.get(0);
+                boolean unconfirmed = suggested != null && !VideoDiscovery.confirmedTitle(
+                        input.query(),input.businessDate(),suggested.title());
+                if (unconfirmed || !context.filteredCandidates() && VideoDiscovery.shortLatinTitle(input.query()).isPresent()) {
+                    String question = ResourceSelection.unconfirmedTitleQuestion(candidates, suggested, context.candidates().hasMore());
+                    return clarify(recognition, question, "INVALID_VIDEO_MATCH");
+                }
             }
         }
 
         var target = target(input, context, explicit, matched, available, plan.continuePriorFocus());
-        if (plan.needsClarification() && !(target != null && plan.issue() == ClarificationIssue.MISSING_FIELDS
+        if (plan.needsClarification() && !(unique.isPresent() && plan.issue()==ClarificationIssue.AMBIGUOUS_TARGET
+                && plan.missingFields().isEmpty()) && !(target != null && plan.issue() == ClarificationIssue.MISSING_FIELDS
                 && plan.missingFields().equals(List.of("video_id")) && (analysis || draft)))
             return clarify(recognition, plan.clarificationQuestion(), plan.issue().name());
         if ("unknown".equals(primary))
@@ -135,7 +142,7 @@ final class AiFirstTaskPlanner {
 
         if (target == null) {
             String question = candidates.isEmpty() ? "你想分析哪条视频？请告诉我视频号或片名。"
-                    : ResourceSelection.recentQuestion(candidates, context.candidates().hasMore());
+                    : "尚未找到可确定的目标视频。请搜索作品、浏览全部视频或提供视频号。";
             return clarify(recognition, question, "MISSING_VIDEO");
         }
         if (draft) return draft(input, recognition, target);
@@ -385,7 +392,11 @@ final class AiFirstTaskPlanner {
 
     private static PlanPlaybackRange playback(Input input, PreparationPlan plan, Target target, boolean report,
                                                LongFunction<VideoPagePort.Page> pageLookup) {
-        var raw = VideoContentTask.playbackBounds(input.query(), target.id(), report);
+        String position = input.query().replaceAll(
+                "(?<![第到至从前后\\d-])\\d{1,4}\\s*秒(?:钟)?(?:长)?的?(?=短?片子|短片|视频)", "");
+        var raw = VideoContentTask.playbackBounds(position, target.id(), report);
+        if (!position.equals(input.query()) && raw.isEmpty() && !VideoContentTask.currentSegmentRequested(position)
+                && !position.matches("(?s).*\\d+\\s*(?:分|秒|[:：]).*")) return null;
         var bounds = plan.playbackRange();
         if (raw.isPresent()) {
             var range = raw.get();

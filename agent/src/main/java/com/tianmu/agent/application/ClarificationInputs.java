@@ -112,6 +112,11 @@ public final class ClarificationInputs {
                 DanmakuTarget.matcher(revised).replaceAll(""),date,at);
     }
     private static String combineReport(String original, String reply, java.time.LocalDate date,java.time.Instant acceptedAt) {
+        if (acceptedAt!=null && TaskTimeText.currentWeek(original) && !TaskTimeText.hasTime(reply)) {
+            var end=acceptedAt.atZone(com.tianmu.agent.core.DanmakuTypes.ZONE).toLocalDateTime().withNano(0);
+            var start=end.toLocalDate().with(java.time.DayOfWeek.MONDAY).atStartOfDay();
+            original=TaskTimeText.withoutTime(original)+" 从"+start+"到"+end;
+        }
         if(date!=null && TaskTimeText.hasTime(reply))reply=TaskTimeText.normalize(reply,date);
         String video = one(DanmakuTarget.ID_PATTERN, reply, 1);
         if (video == null) video = one(DanmakuTarget.ID_PATTERN, original, 1);
@@ -122,6 +127,7 @@ public final class ClarificationInputs {
         var recent=TaskTimeText.recentDays(base);
         if(!replacement && acceptedAt!=null && recent.isPresent()) {
             var end=acceptedAt.atZone(com.tianmu.agent.core.DanmakuTypes.ZONE).toLocalDateTime().withNano(0);
+            if (TaskTimeText.completeSevenDays(base)) end=end.toLocalDate().atStartOfDay();
             base=TaskTimeText.withoutTime(base)+" 从"+end.minusDays(recent.getAsInt())+"到"+end;
         }
         String target=video==null?reportTitle(original,reply).map(title->"《"+title+"》 ").orElse(""):"视频"+video+" ";

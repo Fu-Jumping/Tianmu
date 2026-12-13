@@ -76,6 +76,7 @@ public final class AnalysisSourceSelection {
     static Set<AnalysisContract.Source> confirmPlannedSources(
             String text, Set<AnalysisContract.Source> planned, boolean report) {
         String scope = QUOTED_SCOPE.matcher(stripMixedSecondaryClauses(stripReportNegation(text))).replaceAll(" ");
+        scope = scope.replaceAll("(?:不是|并非)不(?:准|许|让|能)看(?:视频)?画面","可以看画面");
         scope = FRONTED_SOURCE_EXCLUSION.matcher(scope).replaceAll("$2$1");
         scope = BARE_VIDEO_EXCLUSION.matcher(scope).replaceAll("$1原片");
         scope = EXPLICIT_TEXT_ONLY.matcher(scope).replaceAll("不看原片");
@@ -89,10 +90,28 @@ public final class AnalysisSourceSelection {
         boolean danmaku = scope.contains("弹幕");
         boolean bothTextSources = comments && danmaku;
         boolean excludesText = TEXT_SOURCE_EXCLUSION.matcher(scope).find();
+        boolean emphasis = scope.matches("(?s).*(?:重点|着重|侧重|主要)(?:看|讲|说|分析|写|聊|放在)?.{0,10}(?:评论|弹幕).*");
+        if (!only && !excludesText && !excludesVideo && !NEGATIVE.matcher(scope).find()) {
+            if (bothTextSources && !mentionsVideo(scope) && !emphasis
+                    && scope.matches("(?s).*(?:评论|弹幕)\\s*(?:和|与|、|及|加上)\\s*(?:评论|弹幕).*"))
+                return Set.of(COMMENT,DANMAKU);
+            if (!bothTextSources && (comments || danmaku)
+                    && scope.matches("(?s).*(?:画面|镜头|原片|评论|弹幕)\\s*(?:和|与|、|及|加上)\\s*(?:画面|镜头|原片|评论|弹幕).*")
+                    && mentionsVideo(scope))
+                return Set.of(VIDEO,comments ? COMMENT : DANMAKU);
+            if (report && (emphasis || !comments && !danmaku && scope.matches("(?s).*(?:综合|复盘报告|结合画面.{0,16}反馈报告).*"))
+                    && !scope.matches("(?s).*(?:仅限|限于|只要|只用|只分析|仅分析|只看|仅看|纯画面).*"))
+                return EnumSet.allOf(AnalysisContract.Source.class);
+        }
         boolean missingNamedSource = comments && !planned.contains(COMMENT) || danmaku && !planned.contains(DANMAKU);
         boolean explicit = only || excludesVideo || bothTextSources || ALL_SOURCES.matcher(scope).find()
                 || excludesText || missingNamedSource;
         var selected = explicit ? select(scope, new AnalysisContract(planned, report)).sources() : planned;
+        if (report && emphasis && !only && !excludesVideo && excludesText && !selected.contains(VIDEO)) {
+            var withVideo = EnumSet.copyOf(selected);
+            withVideo.add(VIDEO);
+            selected = withVideo;
+        }
         if (excludesVideo && !only && !excludesText) {
             var withPlannedText = EnumSet.copyOf(selected);
             planned.stream().filter(source -> source != VIDEO).forEach(withPlannedText::add);

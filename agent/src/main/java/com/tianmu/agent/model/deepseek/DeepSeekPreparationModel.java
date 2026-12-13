@@ -109,9 +109,16 @@ final class DeepSeekPreparationModel implements PreparationModelPort {
         var now = input.requestedAt().atZone(zone).toLocalDateTime().withNano(0);
         com.tianmu.agent.preparation.TaskTimeText.rollingFeedbackDays(input.query()).ifPresent(days -> {
             var format = java.time.format.DateTimeFormatter.ISO_LOCAL_DATE_TIME;
+            var end = com.tianmu.agent.preparation.TaskTimeText.completeSevenDays(input.query())
+                    ? now.toLocalDate().atStartOfDay() : now;
             payload.put("rollingFeedbackRange", Map.of("mode","explicit",
-                    "start",format.format(now.minusDays(days)), "end", format.format(now)));
+                    "start",format.format(end.minusDays(days)), "end", format.format(end)));
         });
+        if (com.tianmu.agent.preparation.TaskTimeText.currentWeek(input.query())) {
+            var format = java.time.format.DateTimeFormatter.ISO_LOCAL_DATE_TIME;
+            payload.put("rollingFeedbackRange",Map.of("mode","explicit","start",
+                    format.format(now.toLocalDate().with(java.time.DayOfWeek.MONDAY).atStartOfDay()),"end",format.format(now)));
+        }
         payload.put("businessTime", now.toString());
         payload.put("intentCandidates", input.intentCandidates().stream().map(CandidateView::new).toList());
         var memory = preparationMemory(input, true);

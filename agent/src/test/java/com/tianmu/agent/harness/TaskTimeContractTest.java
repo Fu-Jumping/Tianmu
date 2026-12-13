@@ -52,7 +52,9 @@ class TaskTimeContractTest {
         var range=DanmakuReportTask.parse("分析视频1001从"+chinese(day)+" 12:00到"+chinese(day)+" 13:00的弹幕",today,request);
         assertEquals(day.atTime(12,0),range.start());assertEquals(day.atTime(13,0),range.end());
         assertEquals(DanmakuTypes.ALL_TIME_START,DanmakuReportTask.parse("分析视频1001全部弹幕",today,request).start());
-        assertEquals(request.toLocalDateTime().withNano(0).minusDays(7),DanmakuReportTask.parse("分析视频1001最近七天的弹幕",today,request).start());
+        var recent=DanmakuReportTask.parse("分析视频1001最近七天的弹幕",today,request);
+        assertEquals(today.minusDays(7).atStartOfDay(),recent.start());
+        assertEquals(today.atStartOfDay(),recent.end());
     }
     @Test void clarificationDatesAreNormalizedAndUnsupportedRepliesCannotEraseTheOriginalDate() {
         String reply=chinese(day);

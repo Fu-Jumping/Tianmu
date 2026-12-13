@@ -68,7 +68,7 @@ class AiFirstPreparationPlannerTest {
     }
 
     @Test void aSwitchThroughAnOwnedCandidateIsolatesOldHistoryBeforeExecution() {
-        var outcome = prepare("公园那支做新报告", null, prior(), report(List.of(22L)));
+        var outcome = prepare("《冬日公园记录》做新报告", null, prior(), report(List.of(22L)));
         assertNotNull(outcome.input.memory().focus());
         assertTrue(outcome.run.memory().recent().isEmpty());
         assertEquals("22", outcome.run.memory().focus().referenceVideoId());
@@ -77,8 +77,8 @@ class AiFirstPreparationPlannerTest {
     @Test void colloquialTargetUsesOnlyTheOwnedCandidateList() {
         var outcome = prepare("那支天冷的时候拍的作品出个总结", null, MemoryTypes.View.empty(), report(List.of(22L)));
         assertEquals(VIDEOS, outcome.candidates);
-        assertEquals("owned_candidate", outcome.spec().provenance().get("video_id"));
-        assertEquals(22L, outcome.spec().conditions().get("video_id"));
+        assertNull(outcome.spec());
+        assertEquals(Route.CLARIFY,outcome.result.route());
         assertEquals(1, outcome.run.snapshot().preparationCalls());
     }
 
@@ -147,7 +147,7 @@ class AiFirstPreparationPlannerTest {
         assertEquals("INVALID_VIDEO_MATCH", unverified.result.request().resolution().clarificationReason());
         var question = unverified.result.clarification();
         assertEquals(22L, ResourceSelection.chosenCandidate(question, "第一个").orElseThrow().videoId());
-        assertEquals(21L, ResourceSelection.chosenCandidate(question, "第二个").orElseThrow().videoId());
+        assertTrue(ResourceSelection.chosenCandidate(question, "第二个").isEmpty());
         assertNull(unverified.spec());
 
         var verified = run(query, null, MemoryTypes.View.empty(), report(List.of(21L)),
@@ -166,6 +166,91 @@ class AiFirstPreparationPlannerTest {
         var outcome = prepare("那支记录出个总结", null, MemoryTypes.View.empty(), report(List.of(23L)));
         assertEquals(Route.CLARIFY, outcome.result.route());
         assertNull(outcome.spec());
+    }
+
+    @Test void findSpokenNamesEvenInPlainQuestionsAndKeepTimeOutOfPublicationFilters() {
+        for (String q : List.of("换一篇，看一眼湖边木屋近7天的吧，结合画面和弹幕出个复盘报告。",
+                "湖边木屋10月25号到11月9号评论里有人提到松树吗？","湖边木屋近七天帮我结合片子归纳一下留言")) {
+            var search=VideoDiscovery.plannerSearch(q,LocalDate.of(2026,11,10)).orElseThrow();
+            assertEquals("湖边木屋",search.query());
+            assertNull(search.startDate());
+            assertNull(search.endDate());
+        }
+    }
+
+    @Test void modelNameSurvivesGenericEpisodeAndTwoFeaturesResolveOnlyUniqueTitle() {
+        assertEquals("Zen Find X90",VideoDiscovery.request("Zen Find X90那个上手视频近一个月出报告",LocalDate.now()).orElseThrow().query());
+        for (boolean ambiguous : List.of(false,true)) {
+            var rows=List.of(new VideoSearchPort.Candidate("21","摔1万次 Nova 测评",5000,NOW),
+                    new VideoSearchPort.Candidate("22",ambiguous ? "Nova 摔1万次复测" : "Nova 上手",5000,NOW));
+            var result=run("旗舰Nova摔一万次那个视频，出报告",null,MemoryTypes.View.empty(),report(List.of(21L,22L)),
+                    new AtomicReference<>(),new AtomicReference<>(),aiPolicy(),(q,o,c)->new VideoSearchPort.Page(rows,2,false));
+            if (ambiguous) assertNull(result.spec());
+            else assertEquals(21L,result.spec().conditions().get("video_id"));
+        }
+    }
+
+    @Test void phoneticAndVisualGuessesRequireConfirmationAndPreserveTheChosenRequest() {
+        for (var ids : List.of(List.of(21L), List.of(21L,22L))) {
+            var rows=VIDEOS.stream().filter(v->ids.contains(Long.valueOf(v.videoId()))).toList();
+            String query="带gongyuan的那期，昨天只看弹幕做报告";
+            var result=run(query,null,MemoryTypes.View.empty(),report(List.of(21L)),
+                    new AtomicReference<>(),new AtomicReference<>(),aiPolicy(),(q,o,c)->new VideoSearchPort.Page(rows,rows.size(),false));
+            assertNull(result.spec());
+            for (long id : ids) {
+                var choice=ResourceSelection.chosenCandidate(result.result.clarification(),id==21?"第一条":"第二条").orElseThrow();
+                var combined=com.tianmu.agent.application.ClarificationInputs.combineSelection(query,"视频"+id,
+                        LocalDate.of(2026,11,10),NOW,choice);
+                var selected=prepare(combined,null,MemoryTypes.View.empty(),plan("audience-report",List.of(),
+                        Set.of(Source.DANMAKU),DeliveryMode.REPORT,"",ONE_DAY,null,false,false));
+                assertEquals(id,selected.spec().conditions().get("video_id"));
+                assertEquals("2026-11-09T00:00",selected.spec().conditions().get("start"));
+                assertEquals(Set.of(Source.DANMAKU),selected.spec().reading().sources());
+            }
+        }
+        assertNull(prepare("就一碰屏幕就闪那台电脑，出报告",null,MemoryTypes.View.empty(),report(List.of(21L))).spec());
+    }
+
+    @Test void reportEmphasisAndListedSourcesAreDifferent() {
+        for (String text : List.of("重点讲评论吐槽，再配图，不是不准看视频画面","重点看评论","综合")) {
+            var actual=prepare("视频21，"+text+"，出报告",null,MemoryTypes.View.empty(),report(List.of()));
+            assertEquals(EnumSet.allOf(Source.class),actual.spec().reading().sources(),text);
+        }
+        for (String text : List.of("结合画面和弹幕","重点看弹幕，不要看评论")) {
+            var actual=prepare("换成视频21，"+text+"，出报告",null,prior(),
+                    plan("audience-report",List.of(),EnumSet.allOf(Source.class),DeliveryMode.REPORT,"",ALL,null,false,false));
+            assertEquals(Set.of(Source.VIDEO,Source.DANMAKU),actual.spec().reading().sources());
+        }
+        var textOnly=prepare("视频21，结合评论和弹幕做报告",null,MemoryTypes.View.empty(),
+                plan("audience-report",List.of(),EnumSet.allOf(Source.class),DeliveryMode.REPORT,"",ALL,null,false,false));
+        assertEquals(Set.of(Source.COMMENT,Source.DANMAKU),textOnly.spec().reading().sources());
+        var banned=prepare("视频21重点看评论，禁止看画面，出报告",null,MemoryTypes.View.empty(),report(List.of()));
+        assertFalse(banned.spec().reading().sources().contains(Source.VIDEO));
+    }
+
+    @Test void separateUnsupportedGoalsBeforeReadingAnyData() {
+        for (String query : List.of("春游和冬游近7天评论弹幕对比看看","视频21和视频22对比反馈",
+                "视频21做报告，顺便讲讲怎么拍摄短视频光线更好看","教我怎么打光，另外视频21出报告",
+                "视频21一共有多少播放、多少赞，只要这两个数","视频21结合收藏数分析转化，出报告")) {
+            var result=prepare(query,null,MemoryTypes.View.empty(),report(List.of(21L)));
+            assertNull(result.spec(),query);
+            assertTrue(result.result.clarification().matches("(?s).*(比较|对比|教学|播放量|转化).*"),query);
+        }
+        String query="视频21昨天做报告，顺便查查11月8日投币收藏";
+        var partial=prepare(query,null,MemoryTypes.View.empty(),plan("audience-report",List.of(),
+                Set.of(Source.COMMENT),DeliveryMode.REPORT,"",ONE_DAY,null,false,false));
+        assertEquals("2026-11-09T00:00",partial.spec().conditions().get("start"));
+        assertTrue(AnalysisSourceSelection.mixedBoundaryNotice(query).contains("收藏"));
+    }
+
+    @Test void roundedDurationDoesNotCreateAPositionButExplicitOverrunStillFails() {
+        var row=new VideoSearchPort.Candidate("21","雨景",48800L,NOW);
+        for (var query:List.of("《雨景》结合着49秒片子出报告","《雨景》看第45秒到49秒出报告")) {
+            var result=run(query,null,MemoryTypes.View.empty(),plan("audience-report",List.of(21L),
+                    Set.of(Source.COMMENT,Source.VIDEO),DeliveryMode.REPORT,"",ALL,new PlanPlaybackRange(0,49000),false,false),
+                    new AtomicReference<>(),new AtomicReference<>(),aiPolicy(),(q,o,c)->new VideoSearchPort.Page(List.of(row),1,false));
+            assertEquals(query.contains("片子"),result.spec()!=null,query);
+        }
     }
 
     @Test void unconfirmedTargetDoesNotUseFirstOwnedCandidate() {
@@ -283,6 +368,10 @@ class AiFirstPreparationPlannerTest {
         assertEquals("FORBIDDEN", assertThrows(AgentException.class, () -> run("视频800001查弹幕", null,
                 MemoryTypes.View.empty(), report(List.of()), calls, new AtomicReference<>(), aiPolicy())).code());
         assertNull(calls.get());
+        for (var url : List.of("/video/23", "https://example.test/video/800001?from=home")) {
+            assertEquals("FORBIDDEN",assertThrows(AgentException.class, () ->
+                    prepare(url+" 看评论并整理报告",null,MemoryTypes.View.empty(),report(List.of()))).code());
+        }
     }
 
     @Test void faqSkipsThePlanner() {

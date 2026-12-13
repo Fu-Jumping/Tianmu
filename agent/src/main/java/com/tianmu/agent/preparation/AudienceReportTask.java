@@ -4,6 +4,25 @@ import com.tianmu.agent.core.ConversationTopics;
 import java.util.regex.Pattern;
 
 public final class AudienceReportTask {
+    static String unsupportedCombination(String query, int explicitIds) {
+        String text = TaskTimeText.withoutQuotedText(query);
+        boolean comparison = text.matches("(?s).*(?:对比|比较|哪个更|哪条更).*");
+        if (comparison && (explicitIds > 1 || query.matches("(?s).*《[^》]+》.{0,8}《[^》]+》.*")
+                || text.matches("(?s).*(?:两条视频|两个作品|两期视频).*")
+                || text.matches("(?s)^[^，,。；;]{2,30}(?:和|与|跟|对比)[^，,。；;]{2,30}(?:近|过去|最近|的评论|的弹幕).*")
+                && !text.matches("(?s).*(?:评论|弹幕|画面)(?:和|与|跟)(?:评论|弹幕|画面).*")))
+            return "当前无法把两条作品放进同一份报告对比。可以分别生成两份反馈报告，你想分开查看吗？";
+        boolean report = text.matches("(?s).*(?:报告|复盘|反馈分析).*");
+        if (report && text.matches("(?s).*(?:教我|如何|怎么).{0,20}(?:用光|打光|布光|光线|拍摄).*"))
+            return "你同时需要观众报告和拍摄教学。我可以先做反馈报告，拍摄教学需要另行处理。要先做报告吗？";
+        if (text.matches("(?s).*(?:结合|根据|基于|利用|依靠).{0,16}(?:投币|收藏|播放量|点赞量).{0,20}(?:推断|评价|分析|判断|计算|转化).*"))
+            return "我无法读取投币、收藏、播放量和点赞量，无法据此判断转化。是否只分析可用的观众反馈？";
+        if (!report && text.matches("(?s).*(?:播放量|多少播放|播放数|播放次数|多少赞|点赞量|点赞数).*")
+                && !text.matches("(?s).*(?:评论|弹幕|留言|画面|原话|热评).*"))
+            return "目前无法查询视频播放量和点赞数，不能提供这些数字。";
+        return null;
+    }
+
     private AudienceReportTask(){}
     private static final Pattern FEEDBACK_WORDS = Pattern.compile("评论|留言|观众|反馈|综合|" + AnalysisSourceSelection.ALL_SOURCES.pattern());
     private static final Pattern SPOKEN_FEEDBACK = Pattern.compile(

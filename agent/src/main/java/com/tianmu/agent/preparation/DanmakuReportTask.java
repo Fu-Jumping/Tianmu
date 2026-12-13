@@ -17,9 +17,15 @@ public final class DanmakuReportTask {
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
     public static Query parse(String text, LocalDate date, ZonedDateTime requestedAt) {
         text = AnalysisSourceSelection.stripMixedSecondaryClauses(text);
-        text = TaskTimeText.normalize(text,date);
+        boolean currentWeek = TaskTimeText.currentWeek(text);
+        if (!currentWeek) text = TaskTimeText.normalize(text,date);
         var ids = DanmakuTarget.matcher(text).results().toList();
         if (ids.size() != 1) throw new IllegalArgumentException("请明确一个videoId，例如视频1001或直播间1001。");
+        if (currentWeek) {
+            var end=requestedAt.withZoneSameInstant(ZONE).toLocalDateTime().withNano(0);
+            var monday=end.toLocalDate().with(java.time.temporal.TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+            return new Query(Long.parseLong(ids.get(0).group(1)),monday.atStartOfDay(),end);
+        }
         if(Pattern.compile("今天|前天|明天|后天|上周|上月|本月").matcher(text).find())
             throw new IllegalArgumentException("请提供完整起止时间，未指定时间时默认全量弹幕和评论。");
         var times = Pattern.compile("\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}(?::\\d{2})?").matcher(text).results().map(m -> m.group().replace(' ', 'T')).toList();
@@ -42,6 +48,7 @@ public final class DanmakuReportTask {
                         && relativeDays.isEmpty())
                     throw new IllegalArgumentException("请明确起止时间；未指定时默认全量弹幕和评论。");
                 end = requestedAt.withZoneSameInstant(ZONE).toLocalDateTime().withNano(0);
+                if (TaskTimeText.completeSevenDays(text)) end=end.toLocalDate().atStartOfDay();
                 return new Query(Long.parseLong(ids.get(0).group(1)), relativeDays.isPresent()?end.minusDays(relativeDays.getAsInt()):com.tianmu.agent.core.DanmakuTypes.ALL_TIME_START, end);
             }
             if (dates.size() == 1 && !text.contains("昨天")) start = LocalDate.parse(dates.get(0)).atStartOfDay();

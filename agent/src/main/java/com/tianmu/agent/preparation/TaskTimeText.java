@@ -122,6 +122,19 @@ public final class TaskTimeText {
         return false;
     }
     /** Bounded collection policy: relative ranges never exceed the existing 30-day query contract. */
+    public static boolean currentWeek(String text) {
+        var week = THIS_WEEK.matcher(text);
+        if (!week.find()) return false;
+        String rest=week.replaceFirst(" ");
+        return !hasFeedbackDate(rest) && !hasAllTime(rest) && !UNPARSED.matcher(rest).find()
+                && !rest.matches("(?s).*\\d{1,2}:\\d{2}.*");
+    }
+
+    public static boolean completeSevenDays(String text) {
+        var match = RECENT_DAYS.matcher(withoutQuotedText(stripNegatedTimeClauses(text)));
+        return match.find() && match.group().endsWith("天") && ("7".equals(match.group(1)) || "七".equals(match.group(1)));
+    }
+
     public static OptionalInt recentDays(String text) {
         text = stripNegatedTimeClauses(text);
         var matches=RECENT_DAYS.matcher(text).results().toList();

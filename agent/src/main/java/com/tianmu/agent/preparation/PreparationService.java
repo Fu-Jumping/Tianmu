@@ -360,6 +360,10 @@ public class PreparationService implements AutoCloseable {
                 "Input transformation changed the explicit video target");
         for (long id : ids) if (!run.owner.readableVideoIds().contains(id))
             throw new AgentException("FORBIDDEN", "Video is outside the authenticated scope");
+        String boundary = AudienceReportTask.unsupportedCombination(query, ids.size());
+        if (boundary != null)
+            return new Result(Route.CLARIFY, new PreparedRequest(run.message, query, Emotion.UNKNOWN, degraded, skipped),
+                    null, boundary);
         if (ids.size() > 1)
             return new Result(Route.CLARIFY, new PreparedRequest(run.message, query, Emotion.UNKNOWN, degraded, skipped),
                     null, "这次要分析哪一个视频？请先选定一条。");
