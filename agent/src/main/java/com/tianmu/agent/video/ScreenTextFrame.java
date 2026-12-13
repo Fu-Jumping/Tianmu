@@ -18,7 +18,8 @@ final class ScreenTextFrame {
             int w = frame.getWidth(), h = frame.getHeight();
             if (w < 320 || h < 180 || h > w * 3 / 4) return original;
             int strip = Math.min(w - h - 4, w / 3);
-            var detail = denseRegion(frame, w / 2, strip / 2);
+            var detail = isolatedLine(frame, w / 4, strip / 4);
+            if (detail == null) detail = denseRegion(frame, w / 2, strip / 2);
             if (detail == null) return original;
             var image = new BufferedImage(w, h + 4 + strip, BufferedImage.TYPE_INT_RGB);
             var g = image.createGraphics();
@@ -35,6 +36,34 @@ final class ScreenTextFrame {
         } catch (IOException | IllegalArgumentException | AgentException e) {
             return original;
         }
+    }
+
+    // A short bright message on a dark display has fewer edges than a printed label.
+    // Prefer small lines surrounded by a quiet margin, excluding the subtitle band.
+    private static BufferedImage isolatedLine(BufferedImage image, int width, int height) {
+        int w=image.getWidth(), rows=image.getHeight()*4/5;
+        int[][] lit=new int[rows+1][w+1];
+        for (int y=0; y<rows; y++) {
+            int sum=0;
+            for (int x=0; x<w; x++) {
+                int rgb=image.getRGB(x,y);
+                if (((rgb>>16&255)+2*(rgb>>8&255)+(rgb&255))/4>75) sum++;
+                lit[y+1][x+1]=lit[y][x+1]+sum;
+            }
+        }
+        int best=width*height/150, left=-1, top=0;
+        for (int y=0; y+height<=rows; y+=2) for (int x=0; x+width<=w; x+=2) {
+            int inner=count(lit,x+width/5,y+height/4,width*3/5,height/2);
+            if (inner<=best || inner>width*height/12 || count(lit,x,y,width,height)>inner+3) continue;
+            if (count(lit,x+width/5,y+height/4,width/4,height/2)<inner/8
+                    || count(lit,x+width*11/20,y+height/4,width/4,height/2)<inner/8) continue;
+            left=x; top=y; best=inner;
+        }
+        return left<0 ? null : image.getSubimage(left,top,width,height);
+    }
+
+    private static int count(int[][] sums,int x,int y,int w,int h) {
+        return sums[y+h][x+w]-sums[y+h][x]-sums[y][x+w]+sums[y][x];
     }
 
     // Count sharp horizontal brightness changes over a sliding window. Avoid the subtitle band.

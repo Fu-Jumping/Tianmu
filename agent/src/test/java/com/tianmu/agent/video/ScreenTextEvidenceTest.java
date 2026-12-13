@@ -27,6 +27,33 @@ class ScreenTextEvidenceTest {
         assertTrue(bright > 2000);
     }
 
+    @Test void prefersTransientLineOverPrintedLabelAndSubtitleWithoutReusingIt() throws Exception {
+        var frame = new java.awt.image.BufferedImage(640,360,1);
+        var g = frame.createGraphics();
+        g.setColor(java.awt.Color.WHITE);
+        for (int x=390;x<560;x+=4) g.fillRect(x,120,2,36);
+        g.fillRect(220,330,200,14);
+        g.setColor(java.awt.Color.YELLOW);
+        for (int x=130;x<190;x+=4) g.fillRect(x,155,2,10);
+        g.dispose();
+        var enlarged=FrameComposer.decode(ScreenTextFrame.enlarge(jpeg(frame)));
+        int yellow=0;
+        for (int y=364;y<enlarged.getHeight();y++) for (int x=0;x<640;x++) {
+            int rgb=enlarged.getRGB(x,y);
+            if ((rgb>>8&255)>165 && (rgb&255)<100) yellow++;
+        }
+        assertTrue(yellow>1000);
+        g=frame.createGraphics();
+        g.setColor(java.awt.Color.BLACK);
+        g.fillRect(120,140,100,40);
+        g.dispose();
+        var next=FrameComposer.decode(ScreenTextFrame.enlarge(jpeg(frame)));
+        for (int y=364;y<next.getHeight();y++) for (int x=0;x<640;x++) {
+            int rgb=next.getRGB(x,y);
+            assertFalse((rgb>>8&255)>165 && (rgb&255)<100);
+        }
+    }
+
     @Test void keepsOriginalForBlankPortraitOrUnreadableInput() throws Exception {
         for (String data : List.of(jpeg(new java.awt.image.BufferedImage(640,360,1)),
                 jpeg(new java.awt.image.BufferedImage(360,640,1)), "invalid"))
