@@ -372,11 +372,13 @@ class Stage7aPreparationRebalanceTest {
         var q023 = DanmakuReportTask.parse("视频10013 这礼拜评论和弹幕反响如何", BUSINESS_DATE, zoneNow);
         assertFalse(q023.allTime());
         assertEquals(LocalDateTime.parse("2026-11-09T00:00"), q023.start());
-        assertEquals(LocalDateTime.parse("2026-11-10T00:00"), q023.end());
-        // O023 Monday: no completed day this week -> explicit error, NEVER 1970-01-01!
+        assertEquals(zoneNow.toLocalDateTime(), q023.end());
+        // The partial Monday is included, but cannot extend past the request.
         LocalDate monday = LocalDate.of(2026, 11, 9);
-        assertThrows(IllegalArgumentException.class, () ->
-                DanmakuReportTask.parse("视频10013 这礼拜评论和弹幕反响如何", monday, monday.atTime(10, 0).atZone(DanmakuTypes.ZONE)));
+        var partial = DanmakuReportTask.parse("视频10013 这礼拜评论和弹幕反响如何",
+                monday, monday.atTime(10, 0).atZone(DanmakuTypes.ZONE));
+        assertEquals(monday.atStartOfDay(), partial.start());
+        assertEquals(monday.atTime(10,0), partial.end());
 
         // O024/O026/O027/O029: unparsed spoken time MUST throw, NEVER fall back to 1970-01-01!
         for (String unparsed : List.of(
