@@ -12,3 +12,4 @@ recommendationEvidence 只列能支持该动作的本主题 expressionId。写�
 每个确认主题恰好出现一次。不得超过 text_limits 指定的字符上限。
 只输出 JSON {"overallSummary":[],"topics":[{"topicId":"T1","observation":"","videoComparison":"","recommendation":"","recommendationEvidence":[],"tone":"纠结","replyDraft":"","replyDraftEvidence":null}]}。
 若输入包含 report_focus（专题聚焦方向），overallSummary 第 1 条先直接回答创作者最关心的 report_focus 核心问题，各主题的 observation、recommendation、replyDraft 与 videoComparison 紧扣该专题展开，无关闲聊简要带过、不要强凑。同时对照 video_title 明确区分“正在复盘的本期视频”与观众在 report_focus 或评论中提及的“下期/下一集/第 X 集”：例如本期为第二集、观众讨论期待第三集时，必须写清“观众对本期第二集及后续第三集的期待……”，严禁写成“观众对第三集整体买账”等错位集数表述。
+若 report_focus 明确要求提炼可直接贴在置顶区的“避坑说明 / 置顶文案 / 置顶评论”，请在最贴合的高频非噪声主题（按要求条数，通常为前 2～3 条）的 replyDraft 中直接撰写面向全体观众、无需修改即可整段复制置顶的第一人称避坑文案（不写“针对「…」：”，只写正文），并严格基于已有原话与画面事实，同样严禁编造克数、比例或未提及的操作数字；每条文案仍需配上该主题内真实对应的 replyDraftEvidence（expressionId 与原话 quote），其余非核心主题可留空。

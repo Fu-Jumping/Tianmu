@@ -96,6 +96,19 @@ public final class FeedbackChatSummary {
                 .map(t -> new Finding(t.title(), t.recommendation(), t.representatives().stream()
                         .map(r -> new Quote(r.text(), r.source(), r.playbackMs())).toList()));
         String summary = summarize(findings, report.summary());
+        if (FeedbackReportHtml.isPinnedCopyRequest(report.scope().get("report_focus"))) {
+            var pinned = Stream.concat(report.topics().stream(), report.otherTopics().stream())
+                    .filter(topic -> !topic.interactionNoise() && topic.replyDraft() != null && !topic.replyDraft().isBlank())
+                    .map(t -> FeedbackReportHtml.stripDraftPrefix(t.replyDraft()))
+                    .filter(s -> !s.isBlank())
+                    .limit(3)
+                    .toList();
+            if (!pinned.isEmpty()) {
+                var lines = new ArrayList<String>();
+                for (int i = 0; i < pinned.size(); i++) lines.add((i + 1) + ". " + literal(pinned.get(i)));
+                summary = (summary.isBlank() ? "" : summary + "\n\n") + "可直接复制置顶的文案：\n" + String.join("\n", lines);
+            }
+        }
         String disclosure = visionFallbackDisclosure(report);
         return disclosure.isEmpty() ? summary : disclosure + "\n\n" + summary;
     }

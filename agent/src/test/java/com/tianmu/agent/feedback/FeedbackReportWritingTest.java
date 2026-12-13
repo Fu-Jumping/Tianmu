@@ -241,4 +241,42 @@ class FeedbackReportWritingTest {
         assertEquals(real.observation(),FeedbackReportWriting.validate("test",material,List.of(first,real))
                 .topics().get(1).observation());
     }
+
+    @Test
+    void slice4_pinnedCopySectionAndSummaryAppearWhenRequestedAndStayAbsentOtherwise() throws Exception {
+        var sources = withEvidence();
+        var rep = new com.tianmu.agent.feedback.FeedbackCompression.Representative(
+                "C:1", Source.COMMENT, "到底怎么开开关？", "", null, 12L, 1L, false, null, null);
+        var counts = new Counts(1, 0, 0, 0, 1);
+        var blob = new com.tianmu.agent.core.FeedbackAnalysis.Blob("fb_" + "a".repeat(32) + ".json", 1, "b".repeat(64));
+        var group = new Group("C:1", Source.COMMENT, "到底怎么开开关？", "", false, null, 1L, List.of("C:1"), "CL1", 12L);
+        var t1 = new Topic("T1", "字幕开关", "观众询问开关。", "补充置顶说明", List.of("C:1"), 1, 0,
+                new Selection(List.of("C:1"), List.of(), "COHERENT", true, "confirmed"), "纠结",
+                "第一条置顶文案：在设置里打开字幕开关即可。", "", null);
+        var material = new FeedbackCompression.Material(FeedbackCompression.RERANK_VERSION, FeedbackCompressionProperties.defaults(),
+                "rev1", blob, counts, counts, List.of(), 1, List.of(new FeedbackCompression.Cluster("CL1", List.of("C:1"), List.of(rep))),
+                List.of(new Input(WorkKind.MERGE, List.of(group), List.of(t1), null)), 1, 128, List.of(), List.of(rep), null, null);
+        var snapshot = new Snapshot("feedback-snapshot-v1", Instant.EPOCH, counts, List.of(), blob.sha256());
+        var pinnedReq = new Request(new com.tianmu.agent.core.DanmakuTypes.Query(10005L,
+                java.time.LocalDateTime.of(2026, 11, 3, 0, 0), java.time.LocalDateTime.of(2026, 11, 10, 0, 0)),
+                Set.of(Source.COMMENT), Grounding.FEEDBACK_ONLY, null, null, FeedbackCompression.RERANK_VERSION, false, "置顶避坑文案");
+        var pinnedAsset = new Asset(UUID.randomUUID(), UUID.randomUUID(), "t", "u", pinnedReq, snapshot, List.of(), "m", "p", null, List.of());
+        var pinnedJson = FeedbackReportJson.build(pinnedAsset, material, List.of(t1), t -> List.of(group));
+        String pinnedHtml = new String(FeedbackReportHtml.renderSnapshot(pinnedJson, sink -> {}), java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(pinnedHtml.contains("三、评论区置顶文案"));
+        assertTrue(pinnedHtml.contains("复制置顶文案"));
+        assertTrue(pinnedHtml.contains("copy-btn"));
+        assertTrue(pinnedHtml.contains("第一条置顶文案：在设置里打开字幕开关即可。"));
+        String pinnedSummary = FeedbackChatSummary.fromReport(pinnedJson);
+        assertTrue(pinnedSummary.contains("可直接复制置顶的文案"));
+        assertTrue(pinnedSummary.contains("第一条置顶文案"));
+
+        var normalReq = new Request(pinnedReq.query(), Set.of(Source.COMMENT), Grounding.FEEDBACK_ONLY, null, null,
+                FeedbackCompression.RERANK_VERSION, false, "产品体验");
+        var normalAsset = new Asset(UUID.randomUUID(), UUID.randomUUID(), "t", "u", normalReq, snapshot, List.of(), "m", "p", null, List.of());
+        var normalJson = FeedbackReportJson.build(normalAsset, material, List.of(t1), t -> List.of(group));
+        String normalHtml = new String(FeedbackReportHtml.renderSnapshot(normalJson, sink -> {}), java.nio.charset.StandardCharsets.UTF_8);
+        assertFalse(normalHtml.contains("三、评论区置顶文案"));
+        assertFalse(FeedbackChatSummary.fromReport(normalJson).contains("可直接复制置顶的文案"));
+    }
 }

@@ -101,7 +101,7 @@ final class FeedbackReportHtml {
         if (!scattered) {
             overview(page, report, brief);
             focus(page, report, brief, compactImages);
-            followUp(page, report.topics(), brief);
+            followUp(page, report.topics(), brief, isPinnedCopyRequest(report.scope().get("report_focus")));
         }
         if (brief) drawer(page, report, scattered);
         else explorer(page, report);
@@ -400,25 +400,38 @@ final class FeedbackReportHtml {
         page.append("</div></div>");
     }
 
-    private static void followUp(StringBuilder page, List<TopicView> topics, boolean brief) {
-        int draftCount = brief ? 0 : (int) topics.stream().map(TopicView::replyDraft).filter(FeedbackReportHtml::hasText).count();
+    static boolean isPinnedCopyRequest(Object reportFocus) {
+        String focus = Objects.toString(reportFocus, "");
+        return focus.matches("(?s).*(?:置顶|避坑说明|置顶文案|公告文案).*");
+    }
+
+    static String stripDraftPrefix(String text) {
+        if (text == null) return "";
+        var match = DRAFT_CONTEXT.matcher(text.strip());
+        return match.matches() ? match.group(2).strip() : text.strip();
+    }
+
+    private static void followUp(StringBuilder page, List<TopicView> topics, boolean brief, boolean pinnedCopy) {
+        int draftCount = brief && !pinnedCopy ? 0 : (int) topics.stream().map(TopicView::replyDraft).filter(FeedbackReportHtml::hasText).count();
         int adviceCount = (int) topics.stream().map(TopicView::recommendation).filter(FeedbackReportHtml::hasText).count();
         boolean drafts = draftCount > 0;
         boolean advice = adviceCount > 0;
-        String sectionTitle = brief ? "三、下期备忘"
+        String sectionTitle = pinnedCopy
+                ? (drafts && advice ? "三、评论区置顶文案与下期备忘" : drafts ? "三、评论区置顶文案" : "三、下期视频参考")
+                : brief ? "三、下期备忘"
                 : drafts && advice ? "三、顺手可做与下期备忘"
                 : drafts ? "三、评论区顺手回复"
                 : advice ? "三、下期视频参考"
                 : "三、顺手可做与下期备忘";
         heading(page, "creation", sectionTitle);
         if (drafts || advice) {
-            boolean hideHead = brief || !(drafts && advice);
+            boolean hideHead = brief && !pinnedCopy || !(drafts && advice);
             boolean stacked = drafts && advice && Math.abs(draftCount - adviceCount) >= 3;
             String gridClass = !drafts || !advice ? "action-grid is-single"
                     : stacked ? "action-grid is-stacked" : "action-grid";
             page.append("<div class='").append(gridClass).append("'>");
-            if (drafts) actionColumn(page, topics, true, hideHead);
-            if (advice) actionColumn(page, topics, false, hideHead);
+            if (drafts) actionColumn(page, topics, true, hideHead, pinnedCopy);
+            if (advice) actionColumn(page, topics, false, hideHead, pinnedCopy);
             page.append("</div>");
         } else {
             page.append("<p class='muted'>").append(brief ? "这期有效留言不多，暂无需要专门调整的事项。" : "这期留言以玩梗、闲聊和看法交流为主，暂无需要专门回复或调整的事项。")
@@ -427,11 +440,11 @@ final class FeedbackReportHtml {
         page.append("</section>");
     }
 
-    private static void actionColumn(StringBuilder page, List<TopicView> topics, boolean drafts, boolean brief) {
+    private static void actionColumn(StringBuilder page, List<TopicView> topics, boolean drafts, boolean brief, boolean pinnedCopy) {
         String style = drafts ? "is-reply" : "is-next";
         page.append("<div class='action-col ").append(style).append("'>");
         if (!brief) page.append("<h3 class='action-col-head ").append(style).append("'>")
-                .append(drafts ? "评论区顺手回复草稿" : "下期视频参考").append("</h3>");
+                .append(drafts ? (pinnedCopy ? "评论区置顶文案（可直接复制）" : "评论区顺手回复草稿") : "下期视频参考").append("</h3>");
         for (int i = 0; i < topics.size(); i++) {
             var topic = topics.get(i);
             String text = drafts ? topic.replyDraft() : topic.recommendation();
@@ -440,7 +453,10 @@ final class FeedbackReportHtml {
             String hint = drafts ? "" : topic.title();
             if (drafts) {
                 var match = DRAFT_CONTEXT.matcher(text);
-                if (match.matches()) {
+                if (pinnedCopy) {
+                    hint = "对应「" + topic.title() + "」";
+                    if (match.matches()) text = match.group(2);
+                } else if (match.matches()) {
                     hint = "针对「" + match.group(1) + "」";
                     text = match.group(2);
                 } else {
@@ -456,7 +472,7 @@ final class FeedbackReportHtml {
                     .append(id).append("'>").append(escape(text)).append("</p>");
             if (drafts) page.append("<button class='btn-outline copy-btn' type='button' data-copy='").append(id)
                     .append("' hidden>").append(COPY).append("<span aria-live='polite'>")
-                    .append("复制草稿</span></button>");
+                    .append(pinnedCopy ? "复制置顶文案" : "复制草稿").append("</span></button>");
             page.append("</div>");
         }
         page.append("</div>");
