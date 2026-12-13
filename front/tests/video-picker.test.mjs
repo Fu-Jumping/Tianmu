@@ -382,3 +382,25 @@ test('useAgentHistory backward-compatible fallback strips only matching selected
   const workspaceSource = fs.readFileSync(new URL('../src/views/agent/AgentWorkspace.vue', import.meta.url), 'utf8')
   assert.match(workspaceSource, /useAgentHistory\(\{\s*ownerId,\s*history,\s*turns,\s*displayTurns:\s*conversationTurns\s*\}\)/)
 })
+
+test('history uses a string cursor and late results from a closed account are discarded', async () => {
+  const state = {}
+  const calls = []
+  const search = createVideoPickerSearch(state, params => new Promise(resolve => calls.push({ params, resolve })))
+  const id = '9111111111111111111'
+  const first = search.fetchPage('')
+  calls[0].resolve({ items: [{videoId:id}], nextOffset:1, hasMore:true })
+  await first
+  const older = search.fetchPage('', true)
+  assert.equal(myVideosPath(calls[1].params), '/api/agent/videos/mine/history?beforeVideoId=' + id)
+  search.cancel()
+  const fresh = search.fetchPage('新账号')
+  calls[1].resolve({ items:[{videoId:'20'}], hasMore:true })
+  await older
+  assert.deepEqual(state.items, [])
+  assert.equal(state.loading, true)
+  calls[2].resolve({ items:[{videoId:'21'}], hasMore:false })
+  await fresh
+  assert.deepEqual(state.items, [{videoId:'21'}])
+  assert.equal(state.loading, false)
+})

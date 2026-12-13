@@ -208,8 +208,12 @@ final class RemoteBusinessAdapter implements com.tianmu.agent.video.content.Cont
         if(selected.isEmpty() && !DanmakuTarget.matcher(message).find()){
             var title=reply==null || session==null?Optional.<String>empty():repositories.getObject().reportClarificationTitle(reply,session,current,message);
             var discovery=title.map(value->new com.tianmu.agent.query.VideoSearchPort.Search(value,null,null,0,2))
-                    .or(()->com.tianmu.agent.preparation.VideoDiscovery.request(message,LocalDate.now(ZoneId.of("Asia/Shanghai"))));
-            discovery.ifPresent(q->{var matches=search(q,current,null);if(!matches.hasMore() && matches.items().size()==1)required.add(Long.parseLong(matches.items().get(0).videoId()));});
+                    .or(()->com.tianmu.agent.preparation.VideoDiscovery.plannerSearch(message,LocalDate.now(ZoneId.of("Asia/Shanghai"))));
+            discovery.ifPresent(q -> {
+                // Search results are suggestions. Re-authorize the bounded page before the planner sees it.
+                var matches = search(q,current,null);
+                for (var candidate : matches.items()) required.add(Long.parseLong(candidate.videoId()));
+            });
         }
         AccessScope explicit = grant(current,required,true);
         if (session == null) return explicit;
@@ -235,6 +239,7 @@ final class RemoteBusinessAdapter implements com.tianmu.agent.video.content.Cont
     @Override public AccessScope forHistoricalRun(AccessScope caller,UUID id){return grant(caller,repositories.getObject().resourcesForRun(id,caller),true);}
     @Override public com.tianmu.agent.query.VideoSearchPort.Page search(com.tianmu.agent.query.VideoSearchPort.Search q,AccessScope scope,CallControl control){
         String path="/internal/agent/my-videos?query="+java.net.URLEncoder.encode(q.query(),java.nio.charset.StandardCharsets.UTF_8)+"&offset="+q.offset()+"&limit="+q.limit();
+        if(q.beforeVideoId()!=null)path+="&beforeVideoId="+q.beforeVideoId();
         if(q.startDate()!=null)path+="&startDate="+q.startDate()+"&endDate="+q.endDate();
         var data=request("GET",path,credentials.token(scope.authorizationRef()),null,control);
         try{var result=json.treeToValue(data,com.tianmu.agent.query.VideoSearchPort.Page.class);

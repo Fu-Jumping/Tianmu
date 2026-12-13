@@ -46,6 +46,18 @@ public final class CreatorAccessController {
             @RequestParam(value = "limit", required = false, defaultValue = "10") int limit,
             @RequestHeader(value = "Authorization", required = false) String auth) {
         if (auth == null || !auth.startsWith("Bearer ")) throw new AgentException("UNAUTHORIZED", "Login required");
+        return videos(query,offset,limit,null,auth);
+    }
+
+    @GetMapping("/mine/history")
+    public Map<String, Object> history(@RequestParam("beforeVideoId") long cursor,
+            @RequestHeader(value = "Authorization", required = false) String auth) {
+        if (auth == null || !auth.startsWith("Bearer ")) throw new AgentException("UNAUTHORIZED", "Login required");
+        if (cursor <= 0) throw new AgentException("INVALID_REQUEST", "Invalid history cursor");
+        return videos("",0,10,cursor,auth);
+    }
+
+    private Map<String,Object> videos(String query,int offset,int limit,Long cursor,String auth) {
         if (query == null || query.length() > 120 || offset < 0 || offset > MAX_VIDEOS_OFFSET || limit < 1 || limit > 20) {
             throw new AgentException("INVALID_REQUEST", "Invalid video search parameters");
         }
@@ -54,7 +66,7 @@ public final class CreatorAccessController {
         if (search == null) {
             return Map.of("items", List.of(), "nextOffset", offset, "hasMore", false);
         }
-        var request = new VideoSearchPort.Search(query.strip(), null, null, offset, limit);
+        var request = new VideoSearchPort.Search(query.strip(), null, null, offset, limit, cursor);
         var control = new CallControl(Instant.now().plusSeconds(10), new CancellationToken());
         var page = search.search(request, owner, control);
         var items = page.items().stream().map(candidate -> Map.<String, Object>of(

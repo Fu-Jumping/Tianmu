@@ -91,9 +91,10 @@ public final class ResourceSelection {
                         && Character.UnicodeScript.of(title.charAt(i)) == Character.UnicodeScript.HAN)
                     pairs.add(title.substring(i-1, i+1));
             }
+            pairs.removeAll(Set.of("日常","视频","记录","评测","上手","教程","实测","开箱"));
             recent.stream().filter(item -> pairs.stream().anyMatch(item.title()::contains)).forEach(choices::add);
         }
-        choices.addAll(recent);
+        if (choices.isEmpty()) return "尚未找到可确定的目标视频。请搜索其他作品、浏览全部视频或提供视频号。";
         return recentQuestion(List.copyOf(choices), hasMore || choices.size() > 5);
     }
     private static String candidateQuestion(String header,List<Candidate> candidates,boolean hasMore){

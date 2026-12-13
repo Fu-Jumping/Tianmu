@@ -23,6 +23,38 @@ public final class VideoDiscovery {
         var title = SHORT_LATIN_TITLE.matcher(text);
         return title.find() ? Optional.of(title.group(1)) : Optional.empty();
     }
+    /** A series name alone cannot disambiguate several episodes. Require the action and count too. */
+    static Optional<Long> distinctEpisode(String text, com.tianmu.agent.query.VideoSearchPort.Page page) {
+        if (page.hasMore()) return Optional.empty();
+        var series = Pattern.compile("(?i)[a-z]{3,}[a-z0-9]*").matcher(text).results().toList();
+        var action = Pattern.compile("\\p{IsHan}[一二两三四五六七八九0-9]+[万千百]?次").matcher(text).results().toList();
+        if (series.isEmpty() || action.size()!=1) return Optional.empty();
+        var hits=page.items().stream().filter(item -> series.stream().allMatch(word ->
+                compact(item.title()).contains(compact(word.group())))
+                && compact(item.title()).contains(compact(action.get(0).group()))).toList();
+        return hits.size()==1 ? Optional.of(Long.valueOf(hits.get(0).videoId())) : Optional.empty();
+    }
+
+    private static String compact(String text) {
+        var key = text.toLowerCase(Locale.ROOT).replaceAll("[\\p{P}\\s]+","").replace('两','二');
+        for (int i=1;i<=9;i++) key=key.replace("零一二三四五六七八九".charAt(i),(char)('0'+i));
+        return key;
+    }
+
+    static boolean confirmedTitle(String text,LocalDate date,String title) {
+        String key=compact(title);
+        if (key.length()>=2 && compact(text).contains(key)) return true;
+        String term=plannerSearch(text,date).map(Search::query).orElse("");
+        if (term.isBlank() || Set.of("评测","开箱","体验","上手","实测","教程").contains(term)) return false;
+        String token=compact(term);
+        if (token.length()>=2 && key.contains(token)) return true;
+        // Camera and device generations may be written as a compact suffix or a Roman numeral.
+        String model=title.toLowerCase(Locale.ROOT);
+        var mark=Pattern.compile("\\bmark\\s+(iii|ii|iv|v|i)(?![a-z])").matcher(model);
+        String expanded=mark.replaceAll(m -> Integer.toString(List.of("","i","ii","iii","iv","v").indexOf(m.group(1))));
+        return token.matches(".*[a-z]\\d{2,}.*") && compact(expanded).contains(token);
+    }
+
     public static boolean requiresSelection(String text){
         if(AudienceReportTask.isImpureOrNonReport(text))return false;
         return AudienceReportTask.requested(text)
@@ -49,6 +81,26 @@ public final class VideoDiscovery {
             return Optional.empty();
         return Optional.ofNullable(cleanTitle(title));
     }
+    /** Use the same title for the initial permission check and the subsequent planner lookup. */
+    public static Optional<Search> plannerSearch(String text,LocalDate date) {
+        var found=request(text,date);
+        if (DanmakuTarget.matcher(text).find()) return Optional.empty();
+        if (shortLatinTitle(text).isPresent())
+            return Optional.of(new Search(shortLatinTitle(text).orElseThrow(),
+                    found.map(Search::startDate).orElse(null),found.map(Search::endDate).orElse(null),0,5));
+        if (found.isPresent() && !found.get().query().matches("换一[篇条个期]")) return found;
+        if (!text.matches("(?s).*(?:弹幕|评论|留言|观众|反馈|复盘|报告|片子).*")) return found;
+        String head=text.substring(0,TaskTimeText.firstTimePosition(text));
+        if (head.equals(text)) {
+            var episode=Pattern.compile("^([^，。！？\\n]{2,40}?)"+EPISODE+"(?:评论|弹幕|留言)").matcher(head);
+            if (!episode.find()) return found;
+            head=episode.group(1);
+        }
+        String title=spokenTitle(head.replaceFirst("^换一[篇条个期][，,]\\s*","").strip());
+        if (title==null || title.length()<3 || title.length()>40 || title.matches(".*[，,。！？\\n].*")) return found;
+        return Optional.of(new Search(title,null,null,0,5));
+    }
+
     public static Optional<Search> request(String text,LocalDate date){
         if(DanmakuTarget.matcher(text).find() || AudienceReportTask.isImpureOrNonReport(text)
                 || !requiresSelection(text) && !text.matches("(?s).*(视频|作品|投稿).*"))
@@ -59,6 +111,11 @@ public final class VideoDiscovery {
         if(query==null){
             var quotedEpisode=Pattern.compile("[“\\\"]([^”\\\"]{1,120})[”\\\"][^，,。；;！？!?\\n]{0,4}(?:那期|那条|这期|这条|那个|这个|视频|片子|短片)").matcher(text);
             if(quotedEpisode.find())query=cleanTitle(quotedEpisode.group(1));
+        }
+        if (query == null) {
+            var model = Pattern.compile("(?i)([a-z][a-z0-9-]*(?:\\s+[a-z0-9-]+){0,5})\\s*"
+                    + EPISODE + "(?:上手|评测|测评|开箱|体验|实测)(?:视频|作品)").matcher(text);
+            if (model.find() && model.group(1).matches(".*[0-9].*")) query = model.group(1).strip();
         }
         for(String pattern:List.of(
                 "(?:发布的|发的|发了个|发了条|投稿的)(?:那期|那个|那条)?(?:教人做|教大家做)?([^，。！？\\n]{1,60}?)(?:的?视频|[，。！？]|$)",

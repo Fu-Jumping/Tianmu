@@ -1,4 +1,4 @@
-const PICKER_CLARIFICATION_HINT = /找到了多条视频|尚未找到可确定的目标视频|请先选择视频|要为哪个视频|请明确一个|指定要分析哪条视频|请回复[“"]视频ID[”"]/;
+const PICKER_CLARIFICATION_HINT = /找到了多条视频|尚未找到可确定的目标视频|请先选择视频|请告诉我视频号或片名|请提供完整片名或视频号|要为哪个视频|请明确一个|指定要分析哪条视频|请回复[“"]视频ID[”"]/;
 const CANDIDATE_LINE = /^\s*(\d+)\.\s*(.+?)\s*[（(]视频([1-9]\d{0,18})(?:\s*·\s*([^）)]+))?[）)]\s*$/;
 export const MAX_VIDEOS_OFFSET = 1000;
 
@@ -38,7 +38,11 @@ export function extractVideoPicker(snapshot) {
   return { active: true, candidates, allowBrowseAll: true };
 }
 
-export function myVideosPath({ query = '', offset = 0, limit = 10 } = {}) {
+export function myVideosPath({ query = '', offset = 0, limit = 10, beforeVideoId } = {}) {
+  if (beforeVideoId != null) {
+    if (!/^[1-9]\d{0,18}$/.test(beforeVideoId) || query || offset) throw new RangeError('Invalid history cursor');
+    return '/api/agent/videos/mine/history?beforeVideoId=' + beforeVideoId;
+  }
   const safeQuery = String(query ?? '').slice(0, 120);
   if (offset > MAX_VIDEOS_OFFSET) throw new RangeError('Video search offset exceeds the limit');
   const safeOffset = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
@@ -59,6 +63,7 @@ export function createVideoPickerSearch(state, getMyVideos) {
     requestSeq++;
     requestController?.abort();
     requestController = undefined;
+    state.loading = false;
   }
 
   function reset() {
@@ -83,13 +88,16 @@ export function createVideoPickerSearch(state, getMyVideos) {
     state.loading = true;
     state.errorMessage = '';
     try {
-      const page = await getMyVideos({ query: query.trim(), offset, limit: 10 }, requestController.signal);
+      const cursor = append && !query.trim() ? state.items.at(-1)?.videoId : null;
+      const params = cursor ? { beforeVideoId: cursor } : { query: query.trim(), offset, limit: 10 };
+      const page = await getMyVideos(params, requestController.signal);
       if (seq !== requestSeq) return;
       const list = Array.isArray(page?.items) ? page.items : [];
-      const next = Number.isSafeInteger(page?.nextOffset) ? page.nextOffset : offset + list.length;
+      if (cursor && list.some(item => item.videoId === cursor)) throw new Error('作品列表已变化，请重新打开');
+      const next = cursor ? list.length : Number.isSafeInteger(page?.nextOffset) ? page.nextOffset : offset + list.length;
       state.items = append ? [...state.items, ...list] : list;
       state.nextOffset = Math.min(next, MAX_VIDEOS_OFFSET);
-      state.hasMore = Boolean(page?.hasMore) && next > offset && next <= MAX_VIDEOS_OFFSET;
+      state.hasMore = Boolean(page?.hasMore) && next > (cursor ? 0 : offset) && next <= MAX_VIDEOS_OFFSET;
     } catch (error) {
       if (seq === requestSeq && error?.name !== 'AbortError') {
         state.errorMessage = error?.message || '视频列表加载失败';

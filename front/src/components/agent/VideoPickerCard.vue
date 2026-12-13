@@ -26,7 +26,7 @@
           <circle cx="11" cy="11" r="8" />
           <path d="m21 21-4.3-4.3" />
         </svg>
-        <span>{{ expanded ? '收起全部视频' : '浏览我的全部视频' }}</span>
+        <span>{{ expanded ? '收起全部视频' : picker.candidates?.length ? '都不是，搜索或浏览全部视频' : '浏览我的全部视频' }}</span>
       </button>
     </div>
 
@@ -105,7 +105,12 @@ function formatDuration(ms) {
 
 function toggleBrowse() {
   expanded.value = !expanded.value;
-  if (expanded.value && !items.value.length && !loading.value) {
+  if (!expanded.value) {
+    clearTimeout(debounceTimer);
+    search.reset();
+    search.cancel();
+    searchQuery.value = '';
+  } else {
     search.fetchPage(searchQuery.value);
   }
 }

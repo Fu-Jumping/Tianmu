@@ -57,6 +57,10 @@ class Stage7bVideoPickerEndpointTest {
         assertEquals("10013", items.get(0).get("videoId"));
         assertEquals("葱烧豆腐 | 唯一的缺点是特别费白米饭", items.get(0).get("title"));
 
+        assertThrows(AgentException.class, () -> controller.history(1L,null));
+        assertThrows(AgentException.class, () -> controller.history(0L,"Bearer valid-tok"));
+        assertEquals(items,controller.history(10014L,"Bearer valid-tok").get("items"));
+        verify(search).search(eq(new VideoSearchPort.Search("",null,null,0,10,10014L)),eq(owner),any());
         var lastPageLink = controller.mine("豆腐", 999, 1, "Bearer valid-tok");
         assertEquals(1000, lastPageLink.get("nextOffset"));
         assertEquals(true, lastPageLink.get("hasMore"));
@@ -133,6 +137,15 @@ class Stage7bVideoPickerEndpointTest {
         originRun.prepared(new Result(Route.HARNESS, prep, null, null));
         originRun.clarify(question);
 
+        var pending = repo.create(original,owner,null,"selection",null,null).run();
+        pending.prepared(new Result(Route.CLARIFY,prep,null,question));
+        pending.clarify(question);
+        var other = new AccessScope("t","another",Set.of(10007L,10008L));
+        assertEquals("SESSION_NOT_FOUND",assertThrows(AgentException.class,
+                () -> repo.create("第一条",other,pending.sessionId,"other",pending.id,null)).code());
+        assertThrows(AgentException.class,()->repo.reportClarificationVideo(pending.id,pending.sessionId,other,"第一条"));
+        assertTrue(repo.reportClarificationVideo(pending.id,pending.sessionId,owner,"视频10009").isEmpty());
+        assertEquals(10007L,repo.reportClarificationVideo(pending.id,pending.sessionId,owner,"第一条").orElseThrow());
         var resumed = repo.create("视频10007", owner, originRun.sessionId, "k2", originRun.id, null);
         assertTrue(resumed.run().query().startsWith("视频10007 "));
         assertFalse(resumed.run().query().contains("弹幕数"));

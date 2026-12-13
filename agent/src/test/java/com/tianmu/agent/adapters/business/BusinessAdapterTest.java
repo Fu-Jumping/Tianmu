@@ -93,6 +93,20 @@ class BusinessAdapterTest {
         assertEquals(Set.of(1001L),adapter.forHistoricalRun(current,old).videoIds());
         allowed=Set.of();assertEquals("FORBIDDEN",assertThrows(AgentException.class,()->adapter.forHistoricalRun(current,old)).code());
     }
+    @Test void aRevokedSelectionCannotTurnIntoAFeedbackRead() {
+        UUID origin=UUID.randomUUID(),session=UUID.randomUUID();
+        when(repository.resourcesForRun(eq(origin),any())).thenReturn(Set.of());
+        when(repository.resourcesForSession(eq(session),any(),anyLong())).thenReturn(Set.of());
+        when(repository.reportClarificationVideo(eq(origin),eq(session),any(),eq("第一条"))).thenReturn(Optional.of(1001L));
+        assertEquals(Set.of(1001L),adapter.forCreate("token","第一条",origin,null,session).videoIds());
+        allowed=Set.of();
+        for (String message : List.of("第一条","视频1001","/video/1001")) {
+            assertEquals("FORBIDDEN",assertThrows(AgentException.class,
+                    ()->adapter.forCreate("token",message,origin,null,session)).code());
+        }
+        assertFalse(paths.contains("/internal/agent/feedback-snapshot"));
+    }
+
     @Test void aPendingReportTitleReusesOwnedSearchAndStillRequiresTheVideoGrant(){
         var origin=UUID.randomUUID();
         var session=UUID.randomUUID();
