@@ -54,7 +54,7 @@ class Stage8aQuickChatAndBatchFixTest {
         var store = new MemoryFeedbackJobStore();
         var units = new ArrayList<Unit>();
         for (int i=1; i<=10_858; i++) {
-            units.add(new Unit("C:"+i,Source.COMMENT,String.valueOf(i),"留言"+i,"",false,null,"reader",
+            units.add(new Unit("C:"+i,Source.COMMENT,String.valueOf(i),"留言"+i,i<=2 ? "留言1" : "",false,null,"reader",
                     fixedAt.minusSeconds(1), i==10_858 ? 2000L : 1L));
         }
         var source = new FeedbackSnapshotPort() {
@@ -92,6 +92,18 @@ class Stage8aQuickChatAndBatchFixTest {
             assertEquals(10_858,page.get("total"));
             var first = (Map<?,?>)((List<?>)page.get("originals")).get(0);
             assertEquals(2000L,first.get("likes"));
+            var contextPage=service.search(asset,"留言1",1,1);
+            var hit=(Map<?,?>)((List<?>)contextPage.get("matches")).get(0);
+            assertEquals("REPLY_CONTEXT_ONLY",hit.get("match_source"));
+            assertEquals(1,contextPage.get("context_only_matches"));
+            assertEquals((int)contextPage.get("matched_records")-1,contextPage.get("direct_text_matches"));
+            var originalPage=service.search(asset,"留言1",0,1);
+            assertEquals("TEXT",((Map<?,?>)((List<?>)originalPage.get("matches")).get(0)).get("match_source"));
+            assertEquals(originalPage.get("direct_text_matches"),contextPage.get("direct_text_matches"));
+            var next=(Map<?,?>)((List<?>)service.read(asset,"originals",2,1).get("originals")).get(0);
+            assertNotEquals(next.get("id"),((Map<?,?>)((List<?>)page.get("originals")).get(1)).get("id"));
+            assertEquals(1L,next.get("likes"));
+            assertThrows(AgentException.class,()->service.asset(job.id(),new AccessScope("tenant","other",owner.videoIds()),request));
             assertEquals(1,((Number)service.search(asset,"留言10858",0,1).get("matched_records")).intValue());
             var mixed = new Request(query,Set.of(Source.COMMENT,Source.DANMAKU),Grounding.FEEDBACK_ONLY,null,null,request.rulesVersion());
             assertThrows(AgentException.class,()->service.submit(UUID.randomUUID(),owner,mixed,null));

@@ -784,9 +784,11 @@ public final class FeedbackAnalysisService {
     public Map<String,Object> search(Asset asset,String query,int offset,int limit){
         representativeReadBarrier(asset);
         var literal=feedbackSearchPattern(query,offset,limit);
-        int matches=0;var selected=new ArrayList<Unit>();
+        int matches=0,direct=0;var selected=new ArrayList<Unit>();
         for(var chunk:asset.snapshot().chunks())for(var unit:objects.get(chunk,Unit[].class)){
-            if(literal.matcher(unit.text()).find() || literal.matcher(unit.replyContext()).find()){
+            boolean body=literal.matcher(unit.text()).find();
+            if(body) direct++;
+            if(body || literal.matcher(unit.replyContext()).find()){
                 if(matches>=offset && selected.size()<limit)selected.add(unit);matches++;
             }
         }
@@ -799,13 +801,17 @@ public final class FeedbackAnalysisService {
         if(leafByOriginal.size()!=wanted.size())org.slf4j.LoggerFactory.getLogger(getClass()).debug("feedback_search_unclassified_hits job={} total={} classified={}",asset.jobId(),wanted.size(),leafByOriginal.size());
         var records=selected.stream().map(u->{var row=new LinkedHashMap<String,Object>(originalView(u));row.put("topic_id",leafByOriginal.getOrDefault(u.id(),UNCLASSIFIED_TOPIC_LABEL));
             row.put("video_id",Long.toString(asset.request().query().videoId()));
-            String text=literal.matcher(u.text()).find()?u.text():u.replyContext();var hit=literal.matcher(text);hit.find();
+            boolean body=literal.matcher(u.text()).find();
+            row.put("match_source",body?"TEXT":"REPLY_CONTEXT_ONLY");
+            String text=body?u.text():u.replyContext();var hit=literal.matcher(text);hit.find();
             int from=Math.max(0,hit.start()-60),to=Math.min(text.length(),hit.end()+60);
             if(from>0 && Character.isLowSurrogate(text.charAt(from)))from--;if(to<text.length() && Character.isLowSurrogate(text.charAt(to)))to++;
             row.put("match_excerpt",text.substring(from,to));return row;}).toList();
         int next=Math.min(matches,offset+records.size());
         var result=new LinkedHashMap<String,Object>(Map.of("query",query,"matches",records,"matched_records",matches,"snapshot_counts",asset.snapshot().counts(),"request",asset.request(),"data_as_of",asset.snapshot().dataAsOf(),
                 "coverage","MATCHED_RECORDS_ONLY","match_method","LITERAL_TEXT_OR_REPLY_CONTEXT","next_offset",next,"complete",next==matches));
+        result.put("direct_text_matches",direct);
+        result.put("context_only_matches",matches-direct);
         result.put("reply_context_scope","PARENT_CHAIN_ONLY");result.put("child_reply_presence","NOT_QUERIED");
         return com.tianmu.agent.core.LookupFacts.normalize(result);
     }

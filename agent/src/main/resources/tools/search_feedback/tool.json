@@ -1,6 +1,6 @@
 {
   "name": "search_feedback",
-  "description": "Literal keyword search. An explicit quote request about an authorized historical report delivers results directly to the user. Ordinary completed-feedback searches return allowed previews. matched_records counts keyword hits, not an entire topic. This tool does not analyze or publish feedback.",
+  "description": "Literal keyword search. An explicit quote request about an authorized historical report delivers results directly to the user. Ordinary completed-feedback searches return allowed previews. For current feedback, direct_text_matches counts literal hits in original messages. context_only_matches counts replies matched only via parent text. matched_records is their sum. Never count replies as repeating the parent or infer semantic totals from literal hits. This tool does not analyze or publish feedback.",
   "inputSchema": {
     "type": "object",
     "properties": {
