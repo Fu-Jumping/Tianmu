@@ -748,4 +748,306 @@ class AiFirstPreparationPlannerTest {
             assertEquals(text, prepare(ordinary, null, MemoryTypes.View.empty(), proposal).spec().reading().sources());
         }
     }
+
+    @Test
+    void slice1And2_groundedUniqueConfirmationHandlesNumeralsAndRejectsFuzzyQueries() {
+        var duoCandidates = List.of(
+                new VideoSearchPort.Candidate("21", "Duo折叠屏幕折一万次测试", 600_000L, NOW),
+                new VideoSearchPort.Candidate("22", "Duo上手视频", 300_000L, NOW));
+        var duoOutcome = run("那条折一万次Duo的视频出个报告", null, MemoryTypes.View.empty(),
+                report(List.of(21L, 22L)), new AtomicReference<>(), new AtomicReference<>(), aiPolicy(),
+                (q, o, c) -> new VideoSearchPort.Page(duoCandidates, 2, false));
+        assertEquals(Route.HARNESS, duoOutcome.result.route());
+        assertEquals(21L, duoOutcome.spec().conditions().get("video_id"));
+
+        var redCandidates = List.of(
+                new VideoSearchPort.Candidate("21", "《红色警戒3》第一集 阵营平衡", 600_000L, NOW),
+                new VideoSearchPort.Candidate("22", "红色警戒2", 500_000L, NOW));
+        var ep1 = run("帮我查红警第一期近7天弹幕，出报告", null, MemoryTypes.View.empty(),
+                plan("audience-report", List.of(21L, 22L), Set.of(Source.DANMAKU), DeliveryMode.REPORT, "",
+                        new PlanTimeRange(TimeMode.EXPLICIT, "2026-11-03T00:00:00", "2026-11-10T00:00:00"),
+                        null, false, false),
+                new AtomicReference<>(), new AtomicReference<>(), aiPolicy(),
+                (q, o, c) -> new VideoSearchPort.Page(redCandidates, 2, false));
+        assertEquals(Route.HARNESS, ep1.result.route());
+        assertEquals(21L, ep1.spec().conditions().get("video_id"));
+
+        var wrongEp = run("红警第二期出个报告", null, MemoryTypes.View.empty(),
+                report(List.of(21L)), new AtomicReference<>(), new AtomicReference<>(), aiPolicy(),
+                (q, o, c) -> new VideoSearchPort.Page(List.of(redCandidates.get(0)), 1, false));
+        assertEquals(Route.CLARIFY, wrongEp.result.route());
+        assertNull(wrongEp.spec());
+
+        assertEquals("红色警戒", VideoDiscovery.plannerSearch("从第一期《红色警戒》开始看看评论", LocalDate.of(2026, 11, 10)).orElseThrow().query());
+        assertEquals("葱烧豆腐", VideoDiscovery.plannerSearch("帮我查倒推那条《葱烧豆腐》的评论", LocalDate.of(2026, 11, 10)).orElseThrow().query());
+
+        for (String fuzzy : List.of("toufu那期视频做报告", "最近发的那条提到过热关机的视频出报告", "以前做过的相机对比视频出报告")) {
+            var fuzzyRes = run(fuzzy, null, MemoryTypes.View.empty(), report(List.of(21L)),
+                    new AtomicReference<>(), new AtomicReference<>(), aiPolicy(),
+                    (q, o, c) -> new VideoSearchPort.Page(List.of(VIDEOS.get(0)), 1, false));
+            assertEquals(Route.CLARIFY, fuzzyRes.result.route(), fuzzy);
+            assertNull(fuzzyRes.spec(), fuzzy);
+        }
+
+        String singleQuestion = ResourceSelection.candidateQuestion(List.of(VIDEOS.get(0)), false);
+        assertTrue(singleQuestion.contains("确认"), singleQuestion);
+        assertFalse(singleQuestion.contains("第二个"), singleQuestion);
+        assertEquals(21L, ResourceSelection.chosenCandidate(singleQuestion, "确认").orElseThrow().videoId());
+
+        var continued = prepare("再顺便把这里面的评论总结一下，出报告", null, prior(),
+                plan("audience-report", List.of(), Set.of(Source.COMMENT), DeliveryMode.REPORT, "", ONE_DAY, null, false, true));
+        assertEquals(Route.HARNESS, continued.result.route());
+        assertEquals(21L, continued.spec().conditions().get("video_id"));
+    }
+
+    @Test
+    void slice1And2_multiTurnResumptionExplicitDayEndPublishedAtAndClockSymmetry() {
+        var compareClarify = prepare("视频21和视频22对比反馈", null, MemoryTypes.View.empty(), report(List.of()));
+        assertEquals(Route.CLARIFY, compareClarify.result.route());
+        var resumedCompare = prepare("视频21和视频22对比反馈\n用户补充：那就先出视频21的报告", null, MemoryTypes.View.empty(),
+                report(List.of(21L)));
+        assertEquals(Route.HARNESS, resumedCompare.result.route());
+        assertEquals(21L, resumedCompare.spec().conditions().get("video_id"));
+
+        var teachClarify = prepare("视频21做报告，顺便教我拍摄灯光", null, MemoryTypes.View.empty(), report(List.of(21L)));
+        assertEquals(Route.CLARIFY, teachClarify.result.route());
+        var resumedTeach = prepare("视频21做报告，顺便教我拍摄灯光\n用户补充：那就先把视频21的报告做出来", null, MemoryTypes.View.empty(),
+                report(List.of(21L)));
+        assertEquals(Route.HARNESS, resumedTeach.result.route());
+        assertEquals(21L, resumedTeach.spec().conditions().get("video_id"));
+
+        var end235959 = prepare("视频21看2026-11-09全天反馈出报告", null, MemoryTypes.View.empty(),
+                plan("audience-report", List.of(21L), Set.of(Source.COMMENT), DeliveryMode.REPORT, "",
+                        new PlanTimeRange(TimeMode.EXPLICIT, "2026-11-09T00:00:00", "2026-11-09T23:59:59"), null, false, false));
+        assertEquals(Route.HARNESS, end235959.result.route());
+        assertEquals("2026-11-10T00:00", end235959.spec().conditions().get("end"));
+
+        var future = prepare("视频21出报告", null, MemoryTypes.View.empty(),
+                plan("audience-report", List.of(21L), Set.of(Source.COMMENT), DeliveryMode.REPORT, "",
+                        new PlanTimeRange(TimeMode.EXPLICIT, "2026-11-20T00:00:00", "2026-11-21T00:00:00"), null, false, false));
+        assertEquals(Route.CLARIFY, future.result.route());
+
+        var h057 = prepare("视频21，看昨天11月9号……不对就是11-06的评论出报告", null, MemoryTypes.View.empty(),
+                plan("audience-report", List.of(21L), Set.of(Source.COMMENT), DeliveryMode.REPORT, "", ONE_DAY, null, false, false));
+        assertEquals(Route.CLARIFY, h057.result.route());
+
+        var capturedTargetPage = new AtomicReference<VideoPagePort.Page>();
+        var pubPlan = plan("audience-report", List.of(21L), Set.of(Source.COMMENT), DeliveryMode.REPORT, "",
+                new PlanTimeRange(TimeMode.EXPLICIT, "2026-11-03T00:00:00", "2026-11-10T00:00:00"), null, false, false);
+        try (var fixture = new HarnessLifecycleTest.Fixture();
+             var svc = new PreparationService((v, c) -> Optional.empty(), new PreparationFlowTest.Model() {
+                 @Override
+                 public PreparationPlan plan(Input received, List<VideoSearchPort.Candidate> options,
+                                             VideoPagePort.Page targetPage, CallControl control) {
+                     capturedTargetPage.set(targetPage);
+                     return pubPlan;
+                 }
+             }, aiPolicy(), fixture.harness)) {
+            VideoPagePort pages = (id, owner) -> new VideoPagePort.Page("21", "夜市人物记录", 660_000L, "", "",
+                    Instant.parse("2026-11-07T06:32:05Z"));
+            ReflectionTestUtils.setField(svc, "intentCandidates", new IntentCandidateCatalog(
+                    new com.tianmu.agent.skill.SkillCatalog(), new com.tianmu.agent.tool.ToolCatalog()));
+            ReflectionTestUtils.setField(svc, "contextResolver",
+                    new PreparationContextResolver(pages, (q, o, c) -> new VideoSearchPort.Page(List.of(), 0, false)));
+            svc.businessClock(Clock.fixed(NOW, DanmakuTypes.ZONE));
+            var pubRun = new RunState(OWNER, "视频21刚发的那几天近7天评价出报告");
+            pubRun.memory(MemoryTypes.View.empty());
+            var pubResult = new AtomicReference<Result>();
+            fixture.harness.execute(pubRun, () -> { pubRun.start(); pubResult.set(svc.prepare(pubRun, pubRun.query())); });
+            assertEquals(Route.HARNESS, pubResult.get().route(), () -> "Unexpected clarify: " + pubResult.get().clarification());
+            assertNotNull(capturedTargetPage.get());
+            assertNotNull(capturedTargetPage.get().publishedAt());
+        }
+
+        var clockPlayback = prepare("视频21只看画面第1分到第3分快答", null, MemoryTypes.View.empty(),
+                plan("video-content", List.of(21L), Set.of(Source.VIDEO), DeliveryMode.QUICK_CHAT, "", ALL,
+                        new PlanPlaybackRange(60_000L, 180_000L), false, false));
+        assertEquals(Route.HARNESS, clockPlayback.result.route());
+        assertEquals(60_000L, clockPlayback.spec().reading().videoStartMs());
+        assertEquals(180_000L, clockPlayback.spec().reading().videoEndMs());
+    }
+
+    @Test
+    void slice3AndReview3_quoteMentionSourceBanMixedBoundaryAndCatalogTimeout() {
+        var h024 = prepare("视频21重点讲观众原话和真实声音，出报告", null, MemoryTypes.View.empty(),
+                plan("audience-report", List.of(21L), EnumSet.allOf(Source.class), DeliveryMode.REPORT, "原话", ALL, null, false, false));
+        assertTrue(h024.spec().reading().sources().contains(Source.COMMENT));
+
+        var h045 = prepare("换成视频22，只看视频画面和弹幕，不要看评论", null, prior(),
+                plan("audience-report", List.of(22L), EnumSet.allOf(Source.class), DeliveryMode.REPORT, "", ALL, null, false, false));
+        assertEquals(Set.of(Source.VIDEO, Source.DANMAKU), h045.spec().reading().sources());
+
+        String h031Query = "视频21观众看一半关掉、平均观看时长、跳出率、留存率顺便带一下，出报告";
+        String notice = AnalysisSourceSelection.mixedBoundaryNotice(h031Query);
+        assertFalse(notice.isBlank());
+        assertTrue(notice.contains("观看") || notice.contains("跳出") || notice.contains("留存"), notice);
+
+        VideoSearchPort timedOut = (q, o, c) -> {
+            throw new AgentException("BUSINESS_TIMEOUT", "catalog timed out");
+        };
+        assertEquals("MISSING_VIDEO", run("做一份反馈报告", null, MemoryTypes.View.empty(), report(List.of()),
+                new AtomicReference<>(), new AtomicReference<>(), aiPolicy(), timedOut).result.request().resolution().clarificationReason());
+    }
+
+    @Test
+    void slowCatalogTimeoutLeavesBudgetForOrdinaryChat() {
+        var slowPolicy = new PreparationPolicy(SHORT, Duration.ofMillis(1200), SHORT, SHORT,
+                false, false, false, PreparationPolicy.Mode.AI_FIRST, true);
+        var capturedSubBudgetMs = new java.util.concurrent.atomic.AtomicLong();
+        var capturedPlannerBudgetMs = new java.util.concurrent.atomic.AtomicLong();
+        VideoSearchPort slowCatalog = (q, o, c) -> {
+            long subMs = Duration.between(Instant.now(), c.deadline()).toMillis();
+            capturedSubBudgetMs.set(subMs);
+            assertTrue(subMs > 0 && subMs <= 700, "sub-budget should be capped to half of preparation budget: " + subMs);
+            try {
+                Thread.sleep(subMs + 15L);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(ie);
+            }
+            throw new AgentException("BUSINESS_TIMEOUT", "catalog sub-budget exhausted");
+        };
+        try (var fixture = new HarnessLifecycleTest.Fixture();
+             var svc = new PreparationService((v, c) -> Optional.empty(), new PreparationFlowTest.Model() {
+                 @Override
+                 public PreparationPlan plan(Input received, List<VideoSearchPort.Candidate> options,
+                                             VideoPagePort.Page targetPage, CallControl control) {
+                     long leftMs = Duration.between(Instant.now(), control.deadline()).toMillis();
+                     capturedPlannerBudgetMs.set(leftMs);
+                     assertTrue(leftMs >= 200, "ordinary chat planner must still have budget after catalog timeout: " + leftMs);
+                     assertTrue(options.isEmpty());
+                     return AiFirstPreparationPlannerTest.plan("conversation", List.of(), Set.of(), DeliveryMode.QUICK_CHAT, "", null, null, false, false);
+                 }
+             }, slowPolicy, fixture.harness)) {
+            ReflectionTestUtils.setField(svc, "intentCandidates", new IntentCandidateCatalog(
+                    new com.tianmu.agent.skill.SkillCatalog(), new com.tianmu.agent.tool.ToolCatalog()));
+            ReflectionTestUtils.setField(svc, "contextResolver", new PreparationContextResolver(null, slowCatalog));
+            svc.businessClock(Clock.fixed(NOW, DanmakuTypes.ZONE));
+            var run = new RunState(OWNER, "平时怎么提升视频完播率？");
+            run.memory(MemoryTypes.View.empty());
+            var resRef = new AtomicReference<Result>();
+            fixture.harness.execute(run, () -> { run.start(); resRef.set(svc.prepare(run, run.query())); });
+            assertEquals(Route.HARNESS, resRef.get().route());
+            assertEquals("unclassified", resRef.get().request().specification().type());
+            assertTrue(capturedSubBudgetMs.get() > 0 && capturedPlannerBudgetMs.get() >= 200);
+        }
+    }
+
+    @Test
+    void multiDayInclusiveEndNormalizesSafelyWhilePreservingConflictAndExclusionGuards() {
+        var inclusiveMidnight = new PlanTimeRange(TimeMode.EXPLICIT, "2026-10-26T00:00:00", "2026-11-09T00:00:00");
+        for (String query : List.of("视频21从10月26号到11月9号分析评论", "视频21 10-26到11-09评论反馈报告")) {
+            var ok = prepare(query, null, MemoryTypes.View.empty(),
+                    plan("audience-report", List.of(), Set.of(Source.COMMENT), DeliveryMode.REPORT, "", inclusiveMidnight, null, false, false));
+            assertEquals(Route.HARNESS, ok.result.route(), query);
+            assertEquals("2026-10-26T00:00", ok.spec().conditions().get("start"));
+            assertEquals("2026-11-10T00:00", ok.spec().conditions().get("end"));
+        }
+        // Negative counterexamples: wrong bounds, single-day eq, clock interval, ALL_TIME, null, and conflicting dates must clarify.
+        var badCases = Map.of(
+                "视频21从10月26号到11月9号分析评论", new PlanTimeRange(TimeMode.EXPLICIT, "2026-10-26T00:00:00", "2026-11-08T00:00:00"),
+                "视频21从10月27号到11月9号分析评论", new PlanTimeRange(TimeMode.EXPLICIT, "2026-10-26T00:00:00", "2026-11-09T00:00:00"),
+                "视频21从11月9日到11月9日分析评论", new PlanTimeRange(TimeMode.EXPLICIT, "2026-11-09T00:00:00", "2026-11-09T00:00:00"),
+                "视频21从11月8日10:00到11月9日12:00分析评论", new PlanTimeRange(TimeMode.EXPLICIT, "2026-11-08T00:00:00", "2026-11-09T00:00:00"));
+        badCases.forEach((query, badRange) -> {
+            var res = prepare(query, null, MemoryTypes.View.empty(),
+                    plan("audience-report", List.of(), Set.of(Source.COMMENT), DeliveryMode.REPORT, "", badRange, null, false, false));
+            assertEquals(Route.CLARIFY, res.result.route(), query);
+            assertEquals("INVALID_TIME_RANGE", res.result.request().resolution().clarificationReason(), query);
+        });
+        assertEquals(Route.CLARIFY, prepare("视频21从10月26号到11月9号分析评论", null, MemoryTypes.View.empty(),
+                plan("audience-report", List.of(), Set.of(Source.COMMENT), DeliveryMode.REPORT, "", ALL, null, false, false)).result.route());
+        assertEquals(Route.CLARIFY, prepare("视频21昨天11月9号不对就是11-06那天评论报告", null, MemoryTypes.View.empty(),
+                plan("audience-report", List.of(), Set.of(Source.COMMENT), DeliveryMode.REPORT, "",
+                        new PlanTimeRange(TimeMode.EXPLICIT, "2026-11-06T00:00:00", "2026-11-07T00:00:00"), null, false, false)).result.route());
+
+        // Fix 2 & 3: fronted exclusion + "光给我..." and "顺道" mixed secondary notice without misreading "光线"
+        var commentsOnly = prepare("视频21最近30天，视频别看了，弹幕也先排掉，光给我把评论区出份报告。", null, MemoryTypes.View.empty(),
+                plan("audience-report", List.of(), EnumSet.allOf(Source.class), DeliveryMode.REPORT, "",
+                        new PlanTimeRange(TimeMode.EXPLICIT, "2026-10-11T00:00:00", "2026-11-10T00:00:00"), null, false, false));
+        assertEquals(Set.of(Source.COMMENT), commentsOnly.spec().reading().sources());
+        String shundao = "视频21那条11-07到11-09结合画面出个报告，顺道查下这三天有多少人看一半关掉、平均看几分钟。";
+        assertTrue(AnalysisSourceSelection.mixedBoundaryNotice(shundao).contains("观看时长"));
+        assertTrue(AnalysisSourceSelection.mixedBoundaryNotice("视频21 10-20到11-09出报告，看看大家对光线太暗的反馈").isBlank());
+        var lightingSource = prepare("视频21 10-20到11-09出报告，大家对光线太暗和光影偏黄怎么评价", null, MemoryTypes.View.empty(),
+                plan("audience-report", List.of(), Set.of(Source.COMMENT, Source.DANMAKU), DeliveryMode.REPORT, "",
+                        new PlanTimeRange(TimeMode.EXPLICIT, "2026-10-20T00:00:00", "2026-11-10T00:00:00"), null, false, false));
+        assertEquals(Set.of(Source.COMMENT, Source.DANMAKU), lightingSource.spec().reading().sources());
+
+        // Fix 4: end-to-end PreparationService resumption on stripped comparison & teaching boundary clarifications
+        var cmpOutcome = prepare("视频21 葱烧豆腐和葱烧鸡腿肉评论弹幕对比看看，大家做豆腐还是鸡腿更容易翻车？\n用户补充：那就先出葱烧豆腐（视频21）近7天的观众反馈报告",
+                null, MemoryTypes.View.empty(), plan("audience-report", List.of(21L), Set.of(Source.COMMENT, Source.DANMAKU), DeliveryMode.REPORT, "",
+                        new PlanTimeRange(TimeMode.EXPLICIT, "2026-11-03T00:00:00", "2026-11-10T00:00:00"), null, false, false));
+        assertEquals(Route.HARNESS, cmpOutcome.result.route());
+        assertEquals(21L, cmpOutcome.spec().conditions().get("video_id"));
+        assertEquals("2026-11-03T00:00", cmpOutcome.spec().conditions().get("start"));
+        assertEquals("2026-11-10T00:00", cmpOutcome.spec().conditions().get("end"));
+
+        var teachOutcome = run("夜市人物记录 10-20 到 11-09 出报告，另外顺便给我讲讲怎么拍摄美食短视频光线更好看。\n用户补充：那就先把夜市人物记录的观众反馈报告做出来",
+                null, MemoryTypes.View.empty(), plan("audience-report", List.of(21L), Set.of(Source.COMMENT, Source.DANMAKU), DeliveryMode.REPORT, "",
+                        new PlanTimeRange(TimeMode.EXPLICIT, "2026-10-20T00:00:00", "2026-11-10T00:00:00"), null, false, false),
+                new AtomicReference<>(), new AtomicReference<>(), aiPolicy(),
+                (q, o, c) -> new VideoSearchPort.Page(List.of(VIDEOS.get(0)), 1, false));
+        assertEquals(Route.HARNESS, teachOutcome.result.route());
+        assertEquals(21L, teachOutcome.spec().conditions().get("video_id"));
+        assertEquals("2026-10-20T00:00", teachOutcome.spec().conditions().get("start"));
+        assertEquals("2026-11-10T00:00", teachOutcome.spec().conditions().get("end"));
+    }
+
+    @Test
+    void explicitAuthorizedVideoOverridesPlannerVideoHesitationWhilePreservingConflictsAndMissingTime() {
+        var hesitantTargetPlan = new PreparationPlan("audience-report", List.of("comment-analysis"), List.of(),
+                Set.of(Source.COMMENT, Source.DANMAKU), DeliveryMode.REPORT, "做豆腐是否容易翻车",
+                new PlanTimeRange(TimeMode.EXPLICIT, "2026-11-03T00:00:00", "2026-11-10T00:00:00"),
+                null, false, false, false, false,
+                true, "“视频21”对应哪条作品？请确认。", ClarificationIssue.AMBIGUOUS_TARGET, List.of("video_id"));
+        String combined = ClarificationInputs.combine(
+                "葱烧豆腐和葱烧鸡腿肉近7天评论弹幕对比看看，大家做豆腐还是鸡腿更容易翻车？",
+                "那就先出葱烧豆腐（视频21）近7天的观众反馈报告",
+                NOW.atZone(DanmakuTypes.ZONE).toLocalDate(), NOW);
+        var capturedInput = new AtomicReference<Input>();
+        var capturedTargetPage = new AtomicReference<VideoPagePort.Page>();
+        try (var fixture = new HarnessLifecycleTest.Fixture();
+             var svc = new PreparationService((v, c) -> Optional.empty(), new PreparationFlowTest.Model() {
+                 @Override
+                 public PreparationPlan plan(Input received, List<VideoSearchPort.Candidate> options,
+                                             VideoPagePort.Page targetPage, CallControl control) {
+                     capturedInput.set(received);
+                     capturedTargetPage.set(targetPage);
+                     return hesitantTargetPlan;
+                 }
+             }, aiPolicy(), fixture.harness)) {
+            VideoPagePort pages = (id, owner) -> new VideoPagePort.Page("21", "葱烧豆腐", 180_000L, "", "",
+                    Instant.parse("2026-10-30T10:00:00Z"));
+            ReflectionTestUtils.setField(svc, "intentCandidates", new IntentCandidateCatalog(
+                    new com.tianmu.agent.skill.SkillCatalog(), new com.tianmu.agent.tool.ToolCatalog()));
+            ReflectionTestUtils.setField(svc, "contextResolver",
+                    new PreparationContextResolver(pages, (q, o, c) -> new VideoSearchPort.Page(List.of(), 0, false)));
+            svc.businessClock(Clock.fixed(NOW, DanmakuTypes.ZONE));
+            var run = new RunState(OWNER, combined);
+            run.memory(MemoryTypes.View.empty());
+            var outRef = new AtomicReference<Result>();
+            fixture.harness.execute(run, () -> { run.start(); outRef.set(svc.prepare(run, run.query())); });
+            assertEquals(Route.HARNESS, outRef.get().route(), () -> "Unexpected clarify: " + outRef.get().clarification());
+            assertEquals(21L, outRef.get().request().specification().conditions().get("video_id"));
+            assertEquals("2026-11-03T00:00", outRef.get().request().specification().conditions().get("start"));
+            assertEquals("2026-11-10T00:00", outRef.get().request().specification().conditions().get("end"));
+            assertNotNull(capturedTargetPage.get());
+            assertEquals("葱烧豆腐", capturedTargetPage.get().title());
+            assertFalse(capturedInput.get().query().contains("鸡腿"), capturedInput.get().query());
+            assertFalse(capturedInput.get().query().contains("（）"), capturedInput.get().query());
+        }
+
+        var conflict = new PreparationPlan("audience-report", List.of(), List.of(),
+                Set.of(Source.COMMENT), DeliveryMode.REPORT, "", ONE_DAY, null, false, false, false, false,
+                true, "片名与视频号冲突，请确认要分析哪一条。", ClarificationIssue.CONTRADICTORY_CONSTRAINTS, List.of("video_id"));
+        assertEquals(Route.CLARIFY, prepare("视频21近7天评论报告", null, MemoryTypes.View.empty(), conflict).result.route());
+
+        var missingTimeAlso = new PreparationPlan("audience-report", List.of(), List.of(),
+                Set.of(Source.COMMENT), DeliveryMode.REPORT, "", ONE_DAY, null, false, false, false, false,
+                true, "请同时确认视频和日期。", ClarificationIssue.AMBIGUOUS_TARGET, List.of("video_id", "time_range"));
+        assertEquals(Route.CLARIFY, prepare("视频21评论报告", null, MemoryTypes.View.empty(), missingTimeAlso).result.route());
+
+        assertEquals(Route.CLARIFY, prepare("那期豆腐评论报告", null, MemoryTypes.View.empty(), hesitantTargetPlan).result.route());
+    }
 }

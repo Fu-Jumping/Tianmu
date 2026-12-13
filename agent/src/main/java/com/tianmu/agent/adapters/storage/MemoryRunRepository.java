@@ -61,6 +61,7 @@ public final class MemoryRunRepository implements RunRepository, ReportStore, Co
             if(!ClarificationInputs.isReport(origin.query())
                     && !ClarificationInputs.isFeedbackAnalysis(origin.query())
                     && !ClarificationInputs.isVideoClarification(origin.snapshot())
+                    && !ClarificationInputs.isBoundaryClarification(origin.snapshot())
                     && selection.isEmpty())
                 throw new AgentException("STORAGE_REQUIRED","This clarification requires persistent storage");
             var originPage=selection.isPresent()?null:origin.pageContext();

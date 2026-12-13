@@ -18,7 +18,7 @@ public final class AnalysisSourceSelection {
             + "|带(?=(?:着|上)?\\s*(?:做菜|实测|原片|视频)?(?:画面|片子|原片|镜头))");
     private static final Pattern INCLUDE_OMISSION = Pattern.compile("(?:不要漏|不能漏|别漏|别落(?:下|了|掉)?|不要落(?:下|了|掉)?|别放过)(?:了|掉|看)?");
     private static final Pattern INCLUSIVE_ONLY = Pattern.compile("(?:不只|不仅|不光)(?:仅)?(?:是)?");
-    private static final Pattern NEGATIVE = Pattern.compile("不(?:要|用|必|准|打算|需要|读取|读|查|分析|看|管|统计|纳入|结合|参考|对照|加上|连同)|(?<!是)不是(?=(?:要|去)?" + COST + "(?:看|读|读取|查|分析|统计|结合|参考|对照|管|纳入|评论|弹幕|画面|视频))|无需|省得|省去|免得|别" + COST + "(?:看|管|读|查|分析|结合|参考|对照|加上|连同)|排除|去掉");
+    private static final Pattern NEGATIVE = Pattern.compile("不(?:要|用|必|准|打算|需要|读取|读|查|分析|看|管|统计|纳入|结合|参考|对照|加上|连同)|(?<!是)不是(?=(?:要|去)?" + COST + "(?:看|读|读取|查|分析|统计|结合|参考|对照|管|纳入|评论|弹幕|画面|视频))|无需|省得|省去|免得|别" + COST + "(?:看|管|读|查|分析|结合|参考|对照|加上|连同)|排除|排掉|去掉|剔除|略过|跳过|别管|不管|不算");
     private static final Pattern VISUAL_DETAIL = Pattern.compile(
             "(?:画面|镜头|片头|片尾|开头|结尾).{0,24}(?:长什么样|长啥样|是什么样|啥样子|什么颜色|什么形状)"
             + "|(?:说说|讲讲|描述|告诉我).{0,12}(?:片头|片尾|开头|结尾|画面)");
@@ -42,23 +42,24 @@ public final class AnalysisSourceSelection {
             + "(?:看|读|读取|分析|参考|结合)?(?:视频画面|画面|原片|原视频|镜头|视频)"
             + "(?=[^。；;！？!?\\n]{0,40}(?:就是|只是|只不过|而是|配图|带图|截图|对照画面|结合画面|可以看))");
     private static final Pattern MIXED_SECONDARY = Pattern.compile(
-            "(?:顺便|同时|顺带|顺手|另外|并且|再)[^，,。；;！？!?\\n]{0,40}?"
-            + "(?:批量|后台|删评|删除评论|删掉评论|清空评论|(?:把|将)[^，,。；;！？!?\\n]{0,20}(?:评论|留言|弹幕)[^，,。；;！？!?\\n]{0,8}(?:删除|删掉|删一删|清空)|拉黑|私信|发私信|投币|收藏|转发|三连|点赞数|点赞量|播放量|播放次数|播放数|完播率|排行榜|排名|脚本|教教?我|怎么剪|剪辑)");
+            "(?:顺便|同时|顺带|顺手|顺道|另外|并且|再)[^，,。；;！？!?\\n]{0,40}?"
+            + "(?:批量|后台|删评|删除评论|删掉评论|清空评论|(?:把|将)[^，,。；;！？!?\\n]{0,20}(?:评论|留言|弹幕)[^，,。；;！？!?\\n]{0,8}(?:删除|删掉|删一删|清空)|拉黑|私信|发私信|投币|收藏|转发|三连|点赞数|点赞量|播放量|播放次数|播放数|完播率|看一半(?:就)?关掉?|平均看几(?:分钟|分|秒)|平均观看时长|观看时长|跳出率|留存率|排行榜|排名|脚本|教教?我|怎么剪|剪辑)"
+            + "|(?:完播率|看一半(?:就)?关掉?|平均看几(?:分钟|分|秒)|平均观看时长|观看时长|跳出率|留存率|点赞数|点赞量|播放量|播放次数|播放数|投币|收藏|三连)[^，,。；;！？!?\\n]{0,24}?(?:顺便|顺带|顺手|顺道|带一下|也看看|一起看看|一块看)");
     private static final Pattern QUICK_CHAT_BLOCKED = Pattern.compile(
             "报告|复盘|网页|简报|专题|系统.{0,6}盘|系统.{0,6}理|归归类|捋个明白|盘一[盘遍下]|梳理(?:一下|清楚|明白)|归拢|整理一?份|整一页");
     private static final Pattern QUICK_CHAT_SIGNAL = Pattern.compile(
             "简单回|回我两句|一两句话|几句话|大概情况就行|翻[两三几]条|大概有?多少人|大概占了多少|有多少人提到|有没有(?:人|大家)?(?:吐槽|觉得|提到)|是不是混了|用一两句话说说");
     private static final String SOURCE_NEGATION = "(?:别|不要|不用|不需要|不必|不许|禁止|不准|无需|不)(?:再)?(?:看|读取|读|分析)";
     private static final Pattern FRONTED_SOURCE_EXCLUSION = Pattern.compile(
-            "(视频画面|视频|画面|原片|原视频|评论区?|弹幕)\\s*(?:先|暂时|就)?\\s*(" + SOURCE_NEGATION
-                    + ")[了吧啊]?(?=\\s*(?:$|[，,。；;！？!?\\n]))");
+            "(视频画面|视频|画面|原片|原视频|评论区?|弹幕)\\s*(?:也|都)?\\s*(?:先|暂时|就)?\\s*(" + SOURCE_NEGATION
+                    + "|排除|排掉|去掉|剔除|略过|跳过|别管|不管|不算)[了吧啊]?(?=\\s*(?:$|[，,。；;！？!?\\n]))");
     private static final Pattern BARE_VIDEO_EXCLUSION = Pattern.compile(
             "(" + SOURCE_NEGATION + ")\\s*视频(?![0-9]*(?:的)?(?:评论|弹幕|留言|反馈))[呢了吧啊]?(?=$|[\\s，,。；;！？!?])");
-    private static final String ONLY = "(?:(?:只|仅|单)(?:看|用|分析|读取|读|统计|想?看|要)|光(?:看|从|靠|分析|读|查|统计|要)|只(?:从|靠))";
+    private static final String ONLY = "(?:(?:只|仅|单)(?:看|用|分析|读取|读|统计|想?看|要)|(?<![曝激闪灯阳月星时春风艳亮荣])光(?!线|照|影|圈|斑|源|芒|秃|滑|脚|膀)(?:看|从|靠|分析|读|查|统计|要|给|帮|把)|只(?:从|靠))";
     private static final Pattern SOURCE_ONLY = Pattern.compile(ONLY
             + "[^，,。；;：:！？!?\\n]{0,12}?(?:评论|弹幕|留言|评弹|原片|画面|视频)");
     private static final Pattern TEXT_SOURCE_EXCLUSION = Pattern.compile(
-            "(?:" + SOURCE_NEGATION + "|排除|去掉)\\s*(?:评论|弹幕|留言)");
+            "(?:" + SOURCE_NEGATION + "|排除|排掉|去掉|剔除|略过|跳过|别管|不管|不算)\\s*(?:评论|弹幕|留言)");
     private static final Pattern EXPLICIT_TEXT_ONLY = Pattern.compile("(?:只|仅)(?:看|读|用|分析)(?:文本|文字)");
     private static final Pattern VIDEO_REMOVAL = Pattern.compile("(?:排除|去掉|跳过)\\s*(?:视频画面|原片|原视频|画面|镜头)");
     private static final Pattern TEXT_SCOPE_ALIAS = Pattern.compile("(" + ONLY + ")\\s*(留言|评弹)");
@@ -86,7 +87,9 @@ public final class AnalysisSourceSelection {
                 match.group(1) + (match.group(2).equals("留言") ? "评论" : "评论和弹幕"));
         boolean only = SOURCE_ONLY.matcher(scope).find();
         boolean excludesVideo = VIDEO_EXCLUSION.matcher(scope).find();
-        boolean comments = scope.contains("评论");
+        boolean quoteMention = scope.matches("(?s).*(?:(?:观众|网友|大家|粉丝)(?:的)?(?:原话|吐槽|反馈|留言)|(?:观众|真实|评论区)声音).*")
+                && !scope.matches("(?s).*(?:弹幕|画面)(?:里|中)(?:的)?(?:观众|网友)?(?:原话|真实声音|声音).*");
+        boolean comments = scope.contains("评论") || (quoteMention && planned.contains(COMMENT));
         boolean danmaku = scope.contains("弹幕");
         boolean bothTextSources = comments && danmaku;
         boolean excludesText = TEXT_SOURCE_EXCLUSION.matcher(scope).find();
@@ -162,7 +165,7 @@ public final class AnalysisSourceSelection {
     public static String mixedBoundaryNotice(String text) {
         if (text == null || text.isBlank()) return "";
         return stripMixedSecondaryClauses(text).equals(text) ? "" :
-                "说明：我只能读取当前账号有权限的评论、弹幕和画面，不能执行批量删评、清空、拉黑或私信发送等后台操作，也无法提供投币、收藏、转发、三连、点赞数、播放量等未支持的指标。下面是我能完成的部分。";
+                "说明：我只能读取当前账号有权限的评论、弹幕和画面，不能执行批量删评、清空、拉黑或私信发送等后台操作，也无法提供投币、收藏、转发、三连、点赞数、播放量、完播率及观看时长等未支持的指标。下面是我能完成的部分。";
     }
     public static AnalysisContract select(String text, AnalysisContract fallback) {
         if (fallback == null) return null;

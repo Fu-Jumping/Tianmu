@@ -14,6 +14,10 @@ public interface PreparationModelPort {
     default PreparationPlan plan(Input input, List<VideoSearchPort.Candidate> candidates, CallControl control) {
         throw new com.tianmu.agent.core.AgentException("MODEL_UNAVAILABLE", "Unified preparation is not configured");
     }
+    default PreparationPlan plan(Input input, List<VideoSearchPort.Candidate> candidates,
+                                   com.tianmu.agent.query.VideoPagePort.Page targetPage, CallControl control) {
+        return plan(input, candidates, control);
+    }
     Intent intent(Input input, CallControl control);
     default IntentRecognition recognizeIntent(Input input, CallControl control) {
         return new IntentRecognition(intent(input,control),null,java.util.List.of(),input.intentCandidates());

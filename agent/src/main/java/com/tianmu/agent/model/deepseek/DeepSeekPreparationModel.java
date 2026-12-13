@@ -102,6 +102,12 @@ final class DeepSeekPreparationModel implements PreparationModelPort {
     @Override
     public PreparationPlan plan(Input input, List<com.tianmu.agent.query.VideoSearchPort.Candidate> candidates,
                                 CallControl control) {
+        return plan(input, candidates, null, control);
+    }
+
+    @Override
+    public PreparationPlan plan(Input input, List<com.tianmu.agent.query.VideoSearchPort.Candidate> candidates,
+                                com.tianmu.agent.query.VideoPagePort.Page targetPage, CallControl control) {
         var payload = new LinkedHashMap<String, Object>();
         payload.put("query", input.query());
         payload.put("businessDate", input.businessDate().toString());
@@ -133,11 +139,31 @@ final class DeepSeekPreparationModel implements PreparationModelPort {
             facts.put("videoTitle", page.videoTitle());
             facts.put("playbackMs", page.playbackMs());
             facts.put("canReadFeedback", input.scope().videoIds().contains(Long.parseLong(page.videoId())));
+            if (targetPage != null && page.videoId().equals(targetPage.videoId()) && targetPage.publishedAt() != null) {
+                var published = targetPage.publishedAt().atZone(zone).toLocalDateTime().withNano(0);
+                facts.put("publishedAt", published.toString());
+                facts.put("publishedDate", published.toLocalDate().toString());
+            }
             payload.put("page", facts);
+        } else if (targetPage != null) {
+            var targetFacts = new LinkedHashMap<String, Object>();
+            targetFacts.put("videoId", targetPage.videoId());
+            targetFacts.put("title", targetPage.title());
+            targetFacts.put("durationMs", targetPage.durationMs());
+            if (targetPage.publishedAt() != null) {
+                var published = targetPage.publishedAt().atZone(zone).toLocalDateTime().withNano(0);
+                targetFacts.put("publishedAt", published.toString());
+                targetFacts.put("publishedDate", published.toLocalDate().toString());
+            }
+            payload.put("targetVideo", targetFacts);
         }
-        payload.put("candidates", candidates.stream().map(candidate -> Map.of(
-                "videoId", candidate.videoId(), "title", candidate.title(), "durationMs", candidate.durationMs(),
-                "publishedDate", candidate.publishedAt().atZone(zone).toLocalDate().toString())).toList());
+        payload.put("candidates", candidates.stream().map(candidate -> {
+            var published = candidate.publishedAt().atZone(zone).toLocalDateTime().withNano(0);
+            return Map.<String, Object>of(
+                    "videoId", candidate.videoId(), "title", candidate.title(), "durationMs", candidate.durationMs(),
+                    "publishedDate", published.toLocalDate().toString(),
+                    "publishedAt", published.toString());
+        }).toList());
         JsonNode result = call("preparation.planner", "AI_FIRST", plannerPrompt, payload, control, 1024);
         return parsePlan(result);
     }

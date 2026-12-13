@@ -108,7 +108,9 @@ public final class ResourceSelection {
                     .append(candidate.publishedAt().atZone(com.tianmu.agent.core.DanmakuTypes.ZONE).toLocalDate()).append("）");
         }
         if(hasMore)question.append("\n还有其他匹配的视频，可以补充更准确的片名。");
-        return question.append("\n可以回复“第二个”、片名关键词或视频ID。").toString();
+        if(candidates.size()==1 && !hasMore)
+            return question.append("\n如果是这条，可以回复“确认”或“第一个”；也可以回复片名关键词、视频ID或粘贴视频链接。").toString();
+        return question.append("\n可以回复“第一个”、“第二个”、片名关键词或视频ID。").toString();
     }
     public static Optional<Choice> chosenCandidate(String question,String reply){
         if(question==null || !(question.startsWith(CANDIDATE_HEADER) || question.startsWith(RECENT_HEADER)))return Optional.empty();
@@ -124,13 +126,19 @@ public final class ResourceSelection {
         String titleKey=titleKey(first.replaceFirst("^(?:就|选|是)\\s*","")
                 .replaceFirst("(?:那个|那条|那期|这条|这期)$",""));
         var matches=new ArrayList<Choice>();
+        var allRows=new ArrayList<Choice>();
         var rows=CANDIDATE_ROW.matcher(question);
         while(rows.find()) {
+            var rowChoice=new Choice(Long.parseLong(rows.group(3)),LocalDate.parse(rows.group(4)));
+            allRows.add(rowChoice);
             if(index>0?index==Integer.parseInt(rows.group(1))
                     :identifier!=null?identifier.equals(rows.group(3))
                     :!titleKey.isBlank() && titleKey(rows.group(2)).contains(titleKey))
-                matches.add(new Choice(Long.parseLong(rows.group(3)),LocalDate.parse(rows.group(4))));
+                matches.add(rowChoice);
         }
+        if(matches.isEmpty() && allRows.size()==1 && index==0 && identifier==null
+                && first.matches("(?:确认|确定|就是这条|就是这期|就是这个|就这条|就这期|就这个|是这条|是这期|是|是的|没错|对|对的|好|好的)"))
+            return Optional.of(allRows.get(0));
         return matches.size()==1?Optional.of(matches.get(0)):Optional.empty();
     }
     private static String titleKey(String value){

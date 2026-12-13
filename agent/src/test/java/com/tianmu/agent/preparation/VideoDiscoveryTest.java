@@ -58,4 +58,43 @@ class VideoDiscoveryTest {
                         :new com.tianmu.agent.query.VideoSearchPort.Page(List.of(),0,false));
         assertEquals(2,fallback.items().size());
     }
+
+    @Test
+    void confirmedTitleAndUnsupportedClauseStrippingMatchRulesStrictly() {
+        var biz = LocalDate.of(2026, 11, 10);
+        assertTrue(VideoDiscovery.confirmedTitle("OPPO Find X10的评论", biz, "OPPO Find X10 真机测评"));
+        assertTrue(VideoDiscovery.confirmedTitle("Zen Find 2代上手评论", biz, "Zen Find Mark II 上手体验"));
+        assertEquals("红色警戒", VideoDiscovery.plannerSearch("从第一期《红色警戒》开始看看评论", biz).orElseThrow().query());
+        assertEquals("葱烧豆腐", VideoDiscovery.plannerSearch("帮我查倒推那条《葱烧豆腐》的评论", biz).orElseThrow().query());
+        assertEquals("葱烧豆腐", VideoDiscovery.plannerSearch("帮我查倒推那条葱烧豆腐视频的评论", biz).orElseThrow().query());
+        assertFalse(VideoDiscovery.confirmedTitle("最近发的那条提到过热关机的视频，帮我看看评论", biz, "索尼 FX3 固件更新记录"));
+
+        String h027 = AudienceReportTask.stripConfirmedUnsupportedClauses("视频21和视频22对比反馈\n用户补充：那就先出视频21的报告", 2);
+        assertFalse(h027.contains("视频22"), h027);
+        assertTrue(h027.contains("视频21"), h027);
+
+        String h032 = AudienceReportTask.stripConfirmedUnsupportedClauses("视频21做报告，顺便教我拍摄灯光\n用户补充：那就先把视频21的报告做出来", 1);
+        assertTrue(h032.contains("视频21"), h032);
+        assertFalse(h032.substring(0, h032.indexOf("\n用户补充：")).contains("灯光"), h032);
+    }
+
+    @Test
+    void candidateRejectionClarificationExtractsNewTargetAndOverridesPriorSearch() {
+        var biz = LocalDate.of(2026, 11, 10);
+        assertEquals(Optional.of("花椒小煎鸡"), VideoDiscovery.clarificationTitle("都不是，我要找花椒小煎鸡，帮我出10-25到11-09结合画面的观众反馈报告"));
+        assertEquals(Optional.of("葱烧豆腐"), VideoDiscovery.clarificationTitle("都不是，我要找《葱烧豆腐》"));
+        assertEquals(Optional.empty(), VideoDiscovery.clarificationTitle("都不是"));
+        assertEquals(Optional.empty(), VideoDiscovery.clarificationTitle("都不是，换别的"));
+        assertEquals(Optional.empty(), VideoDiscovery.clarificationTitle("一个都不是"));
+
+        String combinedWithNew = "《花椒小煎鸡》 带toufu的那期美食到结合画面给我出份评论弹幕报告。\n用户补充：都不是，我要找花椒小煎鸡，帮我出2026-10-25到2026-11-09结合画面的观众反馈报告";
+        assertEquals("花椒小煎鸡", VideoDiscovery.plannerSearch(combinedWithNew, biz).orElseThrow().query());
+
+        String combinedFeedbackWithNew = "带toufu的那期美食10-14到11-09结合画面出报告\n用户补充：都不是，我要找花椒小煎鸡";
+        assertEquals("花椒小煎鸡", VideoDiscovery.plannerSearch(combinedFeedbackWithNew, biz).orElseThrow().query());
+
+        String combinedPureRejection = "带toufu的那期美食到结合画面给我出份评论弹幕报告。\n用户补充：都不是，换一个";
+        assertTrue(VideoDiscovery.plannerSearch(combinedPureRejection, biz).isEmpty());
+        assertTrue(VideoDiscovery.shortLatinTitle(combinedPureRejection).isEmpty());
+    }
 }

@@ -364,6 +364,16 @@ public class PreparationService implements AutoCloseable {
         if (boundary != null)
             return new Result(Route.CLARIFY, new PreparedRequest(run.message, query, Emotion.UNKNOWN, degraded, skipped),
                     null, boundary);
+        int supplementIdx = query.indexOf("\n用户补充：");
+        var supplementIds = supplementIdx >= 0
+                ? AiFirstTaskPlanner.explicitVideoIds(query.substring(supplementIdx + "\n用户补充：".length()))
+                : List.<Long>of();
+        query = AudienceReportTask.stripConfirmedUnsupportedClauses(query, ids.size());
+        ids = AiFirstTaskPlanner.explicitVideoIds(query);
+        boolean narrowedComparison = originalIds.size() > 1 && !ids.isEmpty()
+                && originalIds.containsAll(ids) && ids.equals(supplementIds);
+        if (!narrowedComparison && !ids.containsAll(originalIds)) throw new AgentException("TASK_CONSTRAINT_VIOLATION",
+                "Input transformation changed the explicit video target");
         if (ids.size() > 1)
             return new Result(Route.CLARIFY, new PreparedRequest(run.message, query, Emotion.UNKNOWN, degraded, skipped),
                     null, "这次要分析哪一个视频？请先选定一条。");
@@ -382,11 +392,12 @@ public class PreparationService implements AutoCloseable {
                 intentCandidates == null ? List.of() : intentCandidates.candidates(run.owner));
         run.emit("PROGRESS", Map.of("stage", "preparing"));
         skipped.addAll(Set.of("intent", "understanding", "rewrite"));
-        var planner = submit(run, "planner", end, input, c -> model.plan(input, context.candidates().items(), c));
+        var planner = submit(run, "planner", end, input, c -> model.plan(input, context.candidates().items(), context.pageMetadata(), c));
         Instant emotionEnd = deadline(run, runPolicy.emotionTimeout());
         var emotionBranch = runPolicy.emotionEnabled()
                 ? submit(run, "emotion", emotionEnd, input, c -> model.emotion(input, c)) : null;
         if (emotionBranch == null) skipEmotion(run, "CONFIG_DISABLED");
+        final String finalQuery = query;
         try {
             var plan = await(run, planner, end);
             var emotion = readyEmotion(run, emotionBranch, emotionEnd, degraded, skipped);
@@ -398,7 +409,7 @@ public class PreparationService implements AutoCloseable {
                 var recognition = prepared.recognition();
                 var reason = new Resolution("unclassified", spec == null ? "unclassified" : spec.type(),
                         "AI_PLANNED", List.of(), prepared.clarification() == null ? "NONE" : prepared.reason());
-                var result = new PreparedRequest(run.message, query, emotion, degraded, skipped, recognition.intent(),
+                var result = new PreparedRequest(run.message, finalQuery, emotion, degraded, skipped, recognition.intent(),
                         spec, recognition, reason);
                 if (prepared.clarification() != null) return new Result(Route.CLARIFY, result, null, prepared.clarification());
                 authorizeTask(spec, run.owner);
@@ -413,7 +424,7 @@ public class PreparationService implements AutoCloseable {
                 var memory = com.tianmu.agent.application.ConversationFocus.isolateVideoSwitch(context.memory(), page, selected);
                 boolean keepPrior = plan.continuePriorFocus() && memory.focus() != null && "unclassified".equals(spec.type());
                 if (!keepPrior) {
-                    var focus = com.tianmu.agent.application.ConversationFocus.confirmed(run.id, query, selected);
+                    var focus = com.tianmu.agent.application.ConversationFocus.confirmed(run.id, finalQuery, selected);
                     memory = memory.withContext(page, focus);
                 }
                 run.memory(memory);
@@ -424,7 +435,7 @@ public class PreparationService implements AutoCloseable {
             degraded.add("planner");
             skipped.add("emotion");
             return new Result(Route.CLARIFY,
-                    new PreparedRequest(run.message, query, Emotion.UNKNOWN, degraded, skipped), null,
+                    new PreparedRequest(run.message, finalQuery, Emotion.UNKNOWN, degraded, skipped), null,
                     "这次暂时没能确认要处理的内容，请稍后重试。");
         } finally {
             dispose(planner);

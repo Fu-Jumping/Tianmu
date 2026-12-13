@@ -169,4 +169,50 @@ class ReportClarificationContractTest {
         assertThrows(AgentException.class,()->ClarificationInputs.combine("查询视频1001的弹幕数","2026-10-10到2026-10-20",at.toLocalDate()));
         assertThrows(AgentException.class,()->ClarificationInputs.combine("视频1001评论报告","视频1002和视频1003，从2026-10-10到2026-10-20",at.toLocalDate()));
     }
+
+    @Test
+    void memoryRepositoryResumesBoundaryClarificationsWithoutDroppingConfirmedVideo() {
+        var clock = Clock.fixed(Instant.parse("2026-11-09T16:00:00Z"), DanmakuTypes.ZONE);
+        var repository = new com.tianmu.agent.adapters.storage.MemoryRunRepository();
+        repository.businessClock(clock);
+        var owner = new AgentTypes.AccessScope("demo", "alice", Set.of(1001L));
+
+        // H027-style comparison boundary resumption keeps explicit video ID across clause stripping
+        var cmpFirst = repository.create("葱烧豆腐和葱烧鸡腿肉近7天评论弹幕对比看看，大家做豆腐还是鸡腿更容易翻车？", owner, null, null, null, null).run();
+        cmpFirst.start();
+        cmpFirst.clarify("当前无法把两条作品放进同一份报告对比。可以分别生成两份反馈报告，你想分开查看吗？");
+        assertTrue(ClarificationInputs.isBoundaryClarification(cmpFirst.snapshot()));
+        var cmpSecond = repository.create("那就先出葱烧豆腐（视频1001）近7天的观众反馈报告", owner, cmpFirst.sessionId, null, cmpFirst.id, null).run();
+        assertTrue(DanmakuTarget.matcher(cmpSecond.query()).find());
+
+        // H032-style report + teaching boundary resumption avoids STORAGE_REQUIRED and strips teaching clause
+        var teachFirst = repository.create("肥牛抱蛋 10-20 到 11-09 出报告，另外顺便给我讲讲怎么拍摄美食短视频光线更好看。", owner, null, null, null, null).run();
+        teachFirst.start();
+        teachFirst.clarify("你同时需要观众报告和拍摄教学。我可以先做反馈报告，拍摄教学需要另行处理。要先做报告吗？");
+        assertTrue(ClarificationInputs.isBoundaryClarification(teachFirst.snapshot()));
+        var teachSecond = repository.create("那就先把肥牛抱蛋的观众反馈报告做出来", owner, teachFirst.sessionId, null, teachFirst.id, null).run();
+        assertTrue(teachSecond.query().contains("10-20 到 11-09"), teachSecond.query());
+
+        // Non-report non-boundary clarifications still require persistent storage in MemoryRunRepository
+        var plain = repository.create("帮我确认昨天某件杂事", owner, null, null, null, null).run();
+        plain.start();
+        plain.clarify("请补充细节");
+        assertEquals("STORAGE_REQUIRED", assertThrows(AgentException.class,
+                () -> repository.create("好的就这个", owner, plain.sessionId, null, plain.id, null)).code());
+
+        String combinedFeedback = ClarificationInputs.combine(
+                "葱烧豆腐和葱烧鸡腿肉近7天评论弹幕对比看看，大家做豆腐还是鸡腿更容易翻车？",
+                "那就先出葱烧豆腐（视频1001）近7天的观众反馈报告",
+                at.toLocalDate(), at.toInstant());
+        assertFalse(combinedFeedback.contains("（）"), combinedFeedback);
+        assertFalse(combinedFeedback.contains("()"), combinedFeedback);
+        assertTrue(combinedFeedback.startsWith("视频1001 "), combinedFeedback);
+        assertTrue(combinedFeedback.contains("用户补充：那就先出葱烧豆腐"), combinedFeedback);
+
+        String combinedReport = ClarificationInputs.combine(
+                "给我生成（视频1001）近7天弹幕报告", "重点看评论，从2026-11-03到2026-11-09", at.toLocalDate(), at.toInstant());
+        assertFalse(combinedReport.contains("（）"), combinedReport);
+        assertFalse(combinedReport.contains("()"), combinedReport);
+        assertTrue(combinedReport.startsWith("视频1001 "), combinedReport);
+    }
 }

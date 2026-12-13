@@ -59,6 +59,15 @@ public final class PreparationContextResolver {
                         position != null && position < metadata.durationMs() ? position : null, page.sourceVersion());
             } else page = new RequestContext(page.videoId(), "", page.playbackMs(), page.sourceVersion());
         }
+        if (explicitId != null && pages != null && input.owner().readableVideoIds().contains(explicitId)
+                && (page == null || !Long.toString(explicitId).equals(page.videoId()))) {
+            try {
+                metadata = requirePage(explicitId, input.owner(), controls.get());
+            } catch (AgentException unavailable) {
+                if (!Set.of("BUSINESS_UNAVAILABLE", "BUSINESS_TIMEOUT").contains(unavailable.code())) throw unavailable;
+                controls.get().checkpoint();
+            }
+        }
         var memory = ConversationFocus.isolateVideoSwitch(input.memory(), page,
                 explicitId == null ? null : explicitId.toString());
         var prior = memory.focus();
@@ -123,7 +132,9 @@ public final class PreparationContextResolver {
     private static boolean pageMatches(RequestContext page,String title){
         String current=page.videoTitle().strip().toLowerCase(Locale.ROOT);
         String requested=title.strip().toLowerCase(Locale.ROOT);
-        return current.equals(requested) || requested.length()>=4 && current.contains(requested);
+        return current.equals(requested)
+                || requested.length()>=4 && current.contains(requested)
+                || VideoDiscovery.confirmedPageTitle(title, page.videoTitle());
     }
     public Resolved resolve(Request input,Supplier<CallControl> controls,Stages stages) {
         controls.get().checkpoint();var page=input.page();Long videoDurationMs=null;

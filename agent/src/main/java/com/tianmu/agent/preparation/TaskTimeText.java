@@ -54,7 +54,7 @@ public final class TaskTimeText {
             "(?:刚(?:刚)?(?:发(?:布|出(?:来)?)?|上线|上传|投稿)|(?:发布|发出(?:来)?|上线|上传|投稿)(?:后|之后|以后|以来)?)"
                     + "[的\\s]*(?:那(?:几天|段时间|会儿?|阵(?:子)?|个时候)|头几天|前几天|起初|最初几天|早期)");
 
-    static boolean hasVaguePublicationWindow(String text) {
+    public static boolean hasVaguePublicationWindow(String text) {
         return VAGUE_PUBLICATION_WINDOW.matcher(text).find();
     }
     private static final Pattern THIS_WEEK = Pattern.compile("这礼拜|本礼拜|本周|这周");
@@ -65,7 +65,7 @@ public final class TaskTimeText {
             "(?:刚刚?)?(?:发(?:布|出(?:来)?)?|上线|上传|投稿)(?:视频)?(?:之后|以后|后|起)?[的\\s]*"
                     + "(?:头|最初|前|首)\\s*(" + AMOUNT + ")\\s*天");
 
-    static OptionalInt publicationDays(String text) {
+    public static OptionalInt publicationDays(String text) {
         var match = PUBLICATION_DAYS.matcher(text);
         if (!match.find()) return OptionalInt.empty();
         int days = number(match.group(1));

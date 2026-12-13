@@ -25,6 +25,7 @@ public final class ClarificationInputs {
             return com.tianmu.agent.preparation.VideoDiscovery.analysisText(original)+"\n用户补充："+reply;
         if (com.tianmu.agent.core.ConversationTopics.general(original)) return original + "\n用户补充：" + reply;
         if (isFeedbackAnalysis(original)) return combineFeedback(original, reply, originBusinessDate, acceptedAt);
+        if (original.contains("报告") || original.contains("复盘")) return combineFeedback(original, reply, originBusinessDate, acceptedAt);
         if (!original.contains("弹幕")) return original + "\n用户补充：" + reply;
         reply = normalizedTime(reply);
         String video = one(DanmakuTarget.ID_PATTERN, reply, 1);
@@ -87,6 +88,15 @@ public final class ClarificationInputs {
                 || text.contains("请明确一个")
                 || text.contains("指定要分析哪条视频");
     }
+    public static boolean isBoundaryClarification(com.tianmu.agent.core.AgentTypes.Snapshot snapshot) {
+        if (snapshot == null) return false;
+        String text = snapshot.clarification();
+        if (text == null || text.isBlank()) return false;
+        return text.contains("当前无法把两条作品放进同一份报告对比")
+                || text.contains("拍摄教学需要另行处理")
+                || text.contains("无法据此判断转化")
+                || text.contains("目前无法查询视频播放量和点赞数");
+    }
     private static String combineFeedback(String original, String reply, java.time.LocalDate date, java.time.Instant acceptedAt) {
         if (date != null && TaskTimeText.hasTime(reply)) reply = TaskTimeText.normalize(reply, date);
         String video = one(DanmakuTarget.ID_PATTERN, reply, 1);
@@ -94,8 +104,8 @@ public final class ClarificationInputs {
         boolean replacement = TaskTimeText.hasTime(reply);
         String base = replacement ? TaskTimeText.withoutTime(original) : original;
         if (!replacement && base.contains("昨天") && date != null) base = base.replace("昨天", date.minusDays(1).toString());
-        base = DanmakuTarget.matcher(base).replaceAll("").strip();
-        String cleanReply = DanmakuTarget.matcher(reply).replaceAll("").strip();
+        base = DanmakuTarget.matcher(base).replaceAll("").replaceAll("[（(]\\s*[）)]", "").strip();
+        String cleanReply = DanmakuTarget.matcher(reply).replaceAll("").replaceAll("[（(]\\s*[）)]", "").strip();
         String prefix = video == null ? "" : "视频" + video + " ";
         if (cleanReply.isEmpty()) return (prefix + base).strip();
         return prefix + base + "\n用户补充：" + cleanReply;
@@ -131,7 +141,7 @@ public final class ClarificationInputs {
             base=TaskTimeText.withoutTime(base)+" 从"+end.minusDays(recent.getAsInt())+"到"+end;
         }
         String target=video==null?reportTitle(original,reply).map(title->"《"+title+"》 ").orElse(""):"视频"+video+" ";
-        String combined=target+DanmakuTarget.matcher(base).replaceAll("")+"\n用户补充："+DanmakuTarget.matcher(reply).replaceAll("");
+        String combined=target+DanmakuTarget.matcher(base).replaceAll("").replaceAll("[（(]\\s*[）)]", "")+"\n用户补充："+DanmakuTarget.matcher(reply).replaceAll("").replaceAll("[（(]\\s*[）)]", "");
         try { if(video!=null)com.tianmu.agent.preparation.DanmakuReportTask.parse(combined, date == null ? java.time.LocalDate.now(com.tianmu.agent.core.DanmakuTypes.ZONE) : date); }
         catch (RuntimeException e) {
             if(!TaskTimeText.VAGUE_REPORT_TIME_GUIDANCE.equals(e.getMessage()))

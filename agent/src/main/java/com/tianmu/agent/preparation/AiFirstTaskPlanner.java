@@ -90,9 +90,15 @@ final class AiFirstTaskPlanner {
         String primary = plan.primary();
         boolean analysis = ANALYSIS.contains(primary);
         boolean draft = DRAFTS.contains(primary);
-        var unique = explicit == null && context.filteredCandidates() && (analysis || draft)
-                ? VideoDiscovery.distinctEpisode(input.query(), context.candidates()) : Optional.<Long>empty();
-        if (analysis || draft) {
+        var prior = input.memory().focus();
+        String priorRef = prior == null ? null : prior.referenceVideoId();
+        boolean validPrior = priorRef != null && priorRef.matches("[1-9][0-9]{0,18}");
+        boolean continuingPrior = explicit == null && plan.continuePriorFocus() && validPrior
+                && (matched.isEmpty() || matched.equals(List.of(Long.valueOf(priorRef))));
+        var unique = explicit == null && !continuingPrior && context.filteredCandidates() && (analysis || draft)
+                ? VideoDiscovery.groundedUnique(input.query(), input.businessDate(), context.candidates())
+                : Optional.<Long>empty();
+        if (!continuingPrior && (analysis || draft)) {
             if (unique.isPresent()) matched = List.of(unique.get());
             if (explicit == null && unique.isEmpty() && context.filteredCandidates() && (context.candidates().hasMore() || candidates.size() > 1)) {
                 String question = candidates.isEmpty() ? "找到了不止一条可能的视频，请补充完整片名或视频号。"
@@ -115,7 +121,11 @@ final class AiFirstTaskPlanner {
         }
 
         var target = target(input, context, explicit, matched, available, plan.continuePriorFocus());
-        if (plan.needsClarification() && !(unique.isPresent() && plan.issue()==ClarificationIssue.AMBIGUOUS_TARGET
+        boolean resolvedExplicitVideo = explicit != null && target != null && (analysis || draft)
+                && (plan.issue() == ClarificationIssue.AMBIGUOUS_TARGET || plan.issue() == ClarificationIssue.MISSING_FIELDS)
+                && (plan.missingFields().isEmpty() || plan.missingFields().equals(List.of("video_id")));
+        if (plan.needsClarification() && !resolvedExplicitVideo
+                && !(unique.isPresent() && plan.issue()==ClarificationIssue.AMBIGUOUS_TARGET
                 && plan.missingFields().isEmpty()) && !(target != null && plan.issue() == ClarificationIssue.MISSING_FIELDS
                 && plan.missingFields().equals(List.of("video_id")) && (analysis || draft)))
             return clarify(recognition, plan.clarificationQuestion(), plan.issue().name());
@@ -306,6 +316,19 @@ final class AiFirstTaskPlanner {
         var end = explicit ? LocalDateTime.parse(candidate.end()) : now;
         if (explicit && start.equals(DanmakuTypes.ALL_TIME_START))
             throw new IllegalArgumentException("All time requires its dedicated mode");
+        if (explicit && (end.toLocalTime().equals(LocalTime.of(23, 59, 59)) || end.toLocalTime().equals(LocalTime.of(23, 59)))
+                && (!CLOCK_TIME.matcher(text).find()
+                    || requested != null && requested.end().equals(end.toLocalDate().plusDays(1).atStartOfDay()))) {
+            var nextDayStart = end.toLocalDate().plusDays(1).atStartOfDay();
+            if (!nextDayStart.isAfter(now)) end = nextDayStart;
+        }
+        if (explicit && requested != null && !CLOCK_TIME.matcher(text).find()
+                && start.equals(requested.start())
+                && end.toLocalTime().equals(LocalTime.MIDNIGHT) && end.isAfter(start)
+                && end.toLocalDate().plusDays(1).atStartOfDay().equals(requested.end())
+                && !requested.end().isAfter(now)) {
+            end = requested.end();
+        }
         var query = new DanmakuTypes.Query(id, start, end);
         try {
             query.checkTime(input.requestedAt());
@@ -340,7 +363,7 @@ final class AiFirstTaskPlanner {
             }
         });
         var calendar = OTHER_CALENDAR_DATES.matcher(query).results().toList();
-        if (calendar.size() == 1 && !TaskTimeText.hasFeedbackDate(query) && !CLOCK_TIME.matcher(query).find()
+        if (calendar.size() == 1 && !TaskTimeText.hasFeedbackDate(query) && (!CLOCK_TIME.matcher(query).find() || hasPlayback)
                 && !TaskTimeText.hasAllTime(query)) {
             return switch (calendar.get(0).group()) {
                 case "今天", "今日" -> new DanmakuTypes.Query(id, date.atStartOfDay(), now);
