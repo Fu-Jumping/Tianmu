@@ -32,11 +32,14 @@ final class AiFirstTaskPlanner {
             "(?:点?赞(?:数|量)?(?:最多|最高)|最高赞|最多赞|最赞)(?:的)?(?:那|这|第)?(?:一|1)?(?:条|评论|热评|留言|原话)");
     private static final String RANKED_COUNT_TOKEN = "(?<![0-9〇零一二两三四五六七八九十])([1-9]|1[0-9]|20|[一二两三四五六七八九]|十[一二三四五六七八九]?|二十)(?![0-9〇零一二两三四五六七八九十])";
     private static final String RANKED_CUE = "(?:热评|点?赞(?:数|量)?(?:最多|最高)|获赞(?:最多|最高)|最高赞|最多赞|最赞|高赞|最热|热门)";
+    private static final String RANKED_COUNT_PREFIX = RANKED_CUE + "(?:的\\s*)?"
+            + "(?:(?:评论|热评)?\\s*[,，、:]?\\s*(?:请\\s*)?(?:列出|展示|给我|显示)?\\s*前\\s*)?";
+    private static final String RANKED_COUNT_SUFFIX = "\\s*(?:条|则|句)(?!\\s*(?:回复|弹幕))";
     private static final Pattern TOP_N_RANKED_COMMENT = Pattern.compile(
-            RANKED_CUE + "(?:的\\s*)?(?:前\\s*)?" + RANKED_COUNT_TOKEN + "\\s*(?:条|则|句)"
+            RANKED_COUNT_PREFIX + RANKED_COUNT_TOKEN + RANKED_COUNT_SUFFIX
             + "|(?:前\\s*)?" + RANKED_COUNT_TOKEN + "\\s*(?:条|则|句)\\s*(?:的\\s*)?" + RANKED_CUE);
     private static final Pattern OUT_OF_RANGE_RANKED_COUNT = Pattern.compile(
-            RANKED_CUE + "(?:的\\s*)?(?:前\\s*)?(?:[0-9]+|[一二两三四五六七八九十百千万]+)\\s*(?:条|则|句)"
+            RANKED_COUNT_PREFIX + "(?:[0-9]+|[一二两三四五六七八九十百千万]+)" + RANKED_COUNT_SUFFIX
             + "|(?:前\\s*)?(?:[0-9]+|[一二两三四五六七八九十百千万]+)\\s*(?:条|则|句)\\s*(?:的\\s*)?" + RANKED_CUE);
     private static final Pattern BROAD_FEEDBACK = Pattern.compile(
             "不要|不用|别看|不看|排除|忽略|除了|除开|整体|全量|总体|所有|全部|趋势|分布|归纳|汇总|分类|总结|主要观点|主要讨论|主要话题");

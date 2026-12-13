@@ -116,6 +116,16 @@ class AiFirstPreparationPlannerTest {
         assertEquals("feedback-ranked-comments-v1", FeedbackTaskPolicy.quickRequest(top5.spec()).rulesVersion());
         assertEquals("5", top5.spec().provenance().get("comment_ranking_count"));
 
+        for (String text : List.of("视频21点赞最高的评论，列出前5条", "视频21热评，请展示前五条")) {
+            var ranked = prepare(text, null, MemoryTypes.View.empty(), plan("comment-analysis", List.of(),
+                    Set.of(Source.COMMENT), DeliveryMode.QUICK_CHAT, "", ALL, null, false, false));
+            assertEquals("feedback-ranked-comments-v1", FeedbackTaskPolicy.quickRequest(ranked.spec()).rulesVersion());
+            assertEquals("5", ranked.spec().provenance().get("comment_ranking_count"), text);
+        }
+        var replies = prepare("视频21点赞最高的评论，列出前5条回复", null, MemoryTypes.View.empty(),
+                plan("comment-analysis", List.of(), Set.of(Source.COMMENT), DeliveryMode.QUICK_CHAT, "", ALL, null, false, false));
+        assertNull(replies.spec().provenance().get("comment_ranking_count"));
+
         var top12 = prepare("视频21点赞最高的前12条评论", null, MemoryTypes.View.empty(), plan("comment-analysis", List.of(),
                 Set.of(Source.COMMENT), DeliveryMode.QUICK_CHAT, "", ALL, null, false, false));
         assertEquals("feedback-ranked-comments-v1", FeedbackTaskPolicy.quickRequest(top12.spec()).rulesVersion());
@@ -129,7 +139,7 @@ class AiFirstPreparationPlannerTest {
         for (String text : List.of("视频21评论里大家都在讨论什么", "视频21不要只看最高赞评论，分析整体趋势",
                 "视频21不要只看前5条热评，分析整体趋势", "视频21评论区前5条评论",
                 "视频21评论里有人说过“点赞最高的评论”吗", "视频21评论里有人说过“前5条热评”吗",
-                "视频21列出前50条热评")) {
+                "视频21列出前50条热评", "视频21点赞最高的评论，列出前21条")) {
             var result = prepare(text, null, MemoryTypes.View.empty(), plan("comment-analysis", List.of(),
                     Set.of(Source.COMMENT), DeliveryMode.QUICK_CHAT, "高赞评论", ALL, null, false, false));
             assertEquals("feedback-quick-v1", FeedbackTaskPolicy.quickRequest(result.spec()).rulesVersion(), text);
