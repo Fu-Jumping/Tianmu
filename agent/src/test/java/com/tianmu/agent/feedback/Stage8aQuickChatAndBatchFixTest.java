@@ -854,4 +854,94 @@ class Stage8aQuickChatAndBatchFixTest {
                 new QueryVideoMetricsTool((q, s) -> { throw new AssertionError("Unexpected"); })
         ));
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void slice5_quickChatSearchCountsGuidanceOriginalTextAndBatchTiming(@TempDir Path tempDir) {
+        var store = new MemoryFeedbackJobStore();
+        var objects = new FeedbackObjects(new FileObjectStore(tempDir), new ObjectMapper().findAndRegisterModules());
+        var policy = new FeedbackPolicy(67108864, 24000, 10, 2000, 16000000, Duration.ofHours(1), Duration.ofSeconds(30));
+        var owner = new AccessScope("t", "u", Set.of(10010L));
+        var fixedAt = Instant.parse("2026-11-10T02:00:00Z");
+        Instant unitAt = businessDate.minusDays(1).atTime(12, 0).atZone(DanmakuTypes.ZONE).toInstant();
+        var units = new ArrayList<Unit>();
+        for (int i = 1; i <= 25; i++) {
+            String text = i == 1 ? "主评论吐槽折叠寿命，很多人点赞" : "普通评论内容 " + i;
+            units.add(new Unit("C:" + i, Source.COMMENT, "" + i, text, "", false, null, "user" + i,
+                    unitAt.minusSeconds(100L - i), 100L - i));
+        }
+        units.add(new Unit("C:101", Source.COMMENT, "101", "直接回复1：我也关心折叠次数",
+                "[{\"id\":\"1\",\"text\":\"主评论吐槽折叠寿命，很多人点赞\"}]", false, null, "r1",
+                unitAt.minusSeconds(10), 5L));
+        units.add(new Unit("C:102", Source.COMMENT, "102", "直接回复2：楼上说得对",
+                "[{\"id\":\"1\",\"text\":\"主评论吐槽折叠寿命，很多人点赞\"}]", false, null, "r2",
+                unitAt.minusSeconds(9), 4L));
+        units.add(new Unit("C:103", Source.COMMENT, "103", "楼中楼三层讨论展开",
+                "[{\"id\":\"101\",\"text\":\"直接回复1：我也关心折叠次数\"},{\"id\":\"1\",\"text\":\"主评论吐槽折叠寿命，很多人点赞\"}]",
+                false, null, "r3", unitAt.minusSeconds(8), 3L));
+
+        var source = new FeedbackSnapshotPort() {
+            public void authorize(AccessScope caller, long videoId) {}
+            public Receipt export(Request request, AccessScope caller, CallControl control,
+                                  java.util.function.Consumer<List<Unit>> sink) {
+                sink.accept(units);
+                return new Receipt(fixedAt, new Counts(units.size(), 0, 0, 0, units.size()));
+            }
+        };
+        var batchCalls = new java.util.concurrent.atomic.AtomicInteger();
+        var models = new FeedbackModels() {
+            public String modelName() { return "quick-fixture"; }
+            public String policyHash() { return "quick-fixture-h2"; }
+            public List<Proposal> analyze(Input input, CallControl control) {
+                batchCalls.incrementAndGet();
+                return List.of(new Proposal("T1", "折叠讨论", "观众讨论折叠寿命。", "", input.groups().stream().map(Group::id).toList()));
+            }
+        };
+        var service = new FeedbackAnalysisService(store, objects, source, models, policy);
+        service.clock(Clock.fixed(fixedAt, DanmakuTypes.ZONE));
+        var req = new Request(new DanmakuTypes.Query(10010L, businessDate.minusDays(1).atStartOfDay(), businessDate.atStartOfDay()),
+                Set.of(Source.COMMENT), Grounding.FEEDBACK_ONLY, null, null, FeedbackCompression.QUICK_CHAT_VERSION);
+        long t0 = System.nanoTime();
+        var job = service.submit(UUID.randomUUID(), owner, req, null);
+        for (int i = 0; i < 60 && MemoryFeedbackJobStore.active(store.get(job.id()).phase()); i++) {
+            service.advance(job.id());
+        }
+        long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
+        assertEquals(Phase.READY, store.get(job.id()).phase(), () -> store.get(job.id()).errorCode());
+        assertTrue(batchCalls.get() >= 2 && elapsedMs < 30_000L);
+
+        var asset = service.asset(job.id(), owner, req);
+        var page0 = service.search(asset, "折叠", 0, 10);
+        assertTrue(page0.containsKey("top_direct_matches"));
+        assertTrue(page0.containsKey("top_context_only_matches"));
+        var parentHit = ((List<Map<String, Object>>) page0.get("matches")).stream()
+                .filter(m -> "C:1".equals(m.get("id"))).findFirst().orElseThrow();
+        assertEquals(2, ((Number) parentHit.get("direct_reply_count")).intValue());
+        assertEquals(3, ((Number) parentHit.get("thread_reply_count")).intValue());
+
+        var page1 = service.search(asset, "折叠", 1, 10);
+        assertFalse(page1.containsKey("top_direct_matches"));
+        assertFalse(page1.containsKey("top_context_only_matches"));
+
+        var orig0 = service.read(asset, "originals", null, 0, 5);
+        assertFalse(orig0.containsKey("reading_guidance"));
+        var firstOrig = ((List<Map<String, Object>>) orig0.get("originals")).get(0);
+        assertEquals(2, ((Number) firstOrig.get("direct_reply_count")).intValue());
+        assertEquals(3, ((Number) firstOrig.get("thread_reply_count")).intValue());
+
+        var orig20 = service.read(asset, "originals", null, 20, 5);
+        assertTrue(orig20.containsKey("reading_guidance"));
+
+        var origText = service.originalText(asset, null, "C:1", 0, 2048);
+        assertEquals("C:1", origText.get("original_id"));
+        assertTrue(String.valueOf(origText.get("page")).contains("主评论吐槽折叠寿命，很多人点赞"));
+        assertEquals("RESULT_NOT_FOUND", assertThrows(AgentException.class,
+                () -> service.originalText(asset, null, "C:99999", 0, 2048)).code());
+
+        var fullReq = new Request(req.query(), req.sources(), Grounding.FEEDBACK_ONLY, null, null, FeedbackCompression.RERANK_VERSION);
+        var fullAsset = new Asset(asset.jobId(), asset.producerRun(), asset.tenantId(), asset.userId(), fullReq,
+                asset.snapshot(), asset.roots(), asset.model(), asset.policyHash(), asset.video(), asset.observationCounts());
+        assertEquals("REPRESENTATIVE_ONLY", assertThrows(AgentException.class,
+                () -> service.originalText(fullAsset, null, "C:1", 0, 2048)).code());
+    }
 }

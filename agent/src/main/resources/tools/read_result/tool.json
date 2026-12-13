@@ -31,7 +31,7 @@
           "original_text",
           "observations"
         ],
-        "description": "Feedback: summary, topics, children, originals. Historical report: summary, topics, observations. For either retained feedback reference, original_text requires topic_id and original_id. Structured lists use record offsets and may return fewer rows to bound bytes; copy next_offset. Original lists contain previews.",
+        "description": "Feedback: summary, topics, children, originals, original_text. Historical report: summary, topics, observations. For quick-chat original_text, topic_id may be omitted; otherwise topic_id and original_id are required. Structured lists use record offsets and may return fewer rows to bound bytes; copy next_offset. Original lists contain previews and reply counts.",
         "minLength": 1
       },
       "topic_id": {

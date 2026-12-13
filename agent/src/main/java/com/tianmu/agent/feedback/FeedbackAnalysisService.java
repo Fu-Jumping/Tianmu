@@ -781,39 +781,115 @@ public final class FeedbackAnalysisService {
         return java.util.regex.Pattern.compile(java.util.regex.Pattern.quote(query.strip()),
                 java.util.regex.Pattern.CASE_INSENSITIVE|java.util.regex.Pattern.UNICODE_CASE);
     }
+    private record ReplyCounts(Map<String, Integer> direct, Map<String, Integer> thread) {}
+
+    private ReplyCounts replyCounts(Snapshot snapshot) {
+        var direct = new HashMap<String, Integer>();
+        var thread = new HashMap<String, Integer>();
+        for (Blob chunk : snapshot.chunks()) {
+            for (Unit u : objects.get(chunk, Unit[].class)) {
+                accumulateReplyCounts(u, direct, thread);
+            }
+        }
+        return new ReplyCounts(direct, thread);
+    }
+
+    private static void accumulateReplyCounts(Unit u, Map<String, Integer> direct, Map<String, Integer> thread) {
+        if (u.source() != Source.COMMENT || u.replyContext() == null || u.replyContext().isBlank()) return;
+        String raw = u.replyContext().stripLeading();
+        if (!raw.startsWith("[")) return;
+        try {
+            var root = PRESENTATION.readTree(raw);
+            if (root == null || !root.isArray() || root.isEmpty()) return;
+            String firstId = root.get(0).path("id").asText("");
+            if (!root.get(0).path("parentUnavailable").asBoolean() && firstId.matches("[1-9][0-9]{0,18}")) {
+                direct.merge("C:" + firstId, 1, Integer::sum);
+            }
+            var seen = new HashSet<String>();
+            for (var entry : root) {
+                String aid = entry.path("id").asText("");
+                if (!entry.path("parentUnavailable").asBoolean() && aid.matches("[1-9][0-9]{0,18}") && seen.add(aid)) {
+                    thread.merge("C:" + aid, 1, Integer::sum);
+                }
+            }
+        } catch (java.io.IOException ignored) {
+            // Plain-text context entries have no structured ancestor IDs.
+        }
+    }
+
+
     public Map<String,Object> search(Asset asset,String query,int offset,int limit){
         representativeReadBarrier(asset);
         var literal=feedbackSearchPattern(query,offset,limit);
         int matches=0,direct=0;var selected=new ArrayList<Unit>();
+        var topDirect = new ArrayList<Unit>();
+        var topContext = new ArrayList<Unit>();
+        var directReplyCounts = new HashMap<String, Integer>();
+        var threadReplyCounts = new HashMap<String, Integer>();
         for(var chunk:asset.snapshot().chunks())for(var unit:objects.get(chunk,Unit[].class)){
+            accumulateReplyCounts(unit, directReplyCounts, threadReplyCounts);
             boolean body=literal.matcher(unit.text()).find();
+            boolean ctx=!body && literal.matcher(unit.replyContext()).find();
             if(body) direct++;
-            if(body || literal.matcher(unit.replyContext()).find()){
-                if(matches>=offset && selected.size()<limit)selected.add(unit);matches++;
+            if(body || ctx){
+                if(matches>=offset && selected.size()<limit)selected.add(unit);
+                if(offset==0) {
+                    if(body) topDirect.add(unit);
+                    else topContext.add(unit);
+                }
+                matches++;
             }
         }
-        var wanted=selected.stream().map(Unit::id).collect(java.util.stream.Collectors.toSet());var leafByOriginal=new HashMap<String,String>();
+        var replyCounts = new ReplyCounts(directReplyCounts, threadReplyCounts);
+        var wanted=new HashSet<String>();
+        selected.forEach(u -> wanted.add(u.id()));
+        if (offset == 0) {
+            var byLikes = Comparator.comparing(Unit::likeCount, Comparator.nullsLast(Comparator.reverseOrder()))
+                    .thenComparing(Unit::id);
+            topDirect.sort(byLikes);
+            topContext.sort(byLikes);
+            topDirect.stream().limit(8).forEach(u -> wanted.add(u.id()));
+            topContext.stream().limit(5).forEach(u -> wanted.add(u.id()));
+        }
+        var leafByOriginal=new HashMap<String,String>();
         for(var work:wanted.isEmpty()?List.<FeedbackJobStore.Work>of():store.completedLevel(asset.jobId(),0)){
             var input=objects.get(work.input(),Input.class);var result=objects.get(work.result(),ResultNode.class);
             for(var topic:result.topics())for(var group:input.groups())if(topic.members().contains(group.id()))for(String original:group.originalIds())if(wanted.contains(original))leafByOriginal.put(original,topic.id());
             if(leafByOriginal.size()==wanted.size())break;
         }
         if(leafByOriginal.size()!=wanted.size())org.slf4j.LoggerFactory.getLogger(getClass()).debug("feedback_search_unclassified_hits job={} total={} classified={}",asset.jobId(),wanted.size(),leafByOriginal.size());
-        var records=selected.stream().map(u->{var row=new LinkedHashMap<String,Object>(originalView(u));row.put("topic_id",leafByOriginal.getOrDefault(u.id(),UNCLASSIFIED_TOPIC_LABEL));
-            row.put("video_id",Long.toString(asset.request().query().videoId()));
-            boolean body=literal.matcher(u.text()).find();
-            row.put("match_source",body?"TEXT":"REPLY_CONTEXT_ONLY");
-            String text=body?u.text():u.replyContext();var hit=literal.matcher(text);hit.find();
-            int from=Math.max(0,hit.start()-60),to=Math.min(text.length(),hit.end()+60);
-            if(from>0 && Character.isLowSurrogate(text.charAt(from)))from--;if(to<text.length() && Character.isLowSurrogate(text.charAt(to)))to++;
-            row.put("match_excerpt",text.substring(from,to));return row;}).toList();
+        var records=selected.stream().map(u -> searchRow(asset, u, literal, leafByOriginal, replyCounts)).toList();
         int next=Math.min(matches,offset+records.size());
         var result=new LinkedHashMap<String,Object>(Map.of("query",query,"matches",records,"matched_records",matches,"snapshot_counts",asset.snapshot().counts(),"request",asset.request(),"data_as_of",asset.snapshot().dataAsOf(),
                 "coverage","MATCHED_RECORDS_ONLY","match_method","LITERAL_TEXT_OR_REPLY_CONTEXT","next_offset",next,"complete",next==matches));
         result.put("direct_text_matches",direct);
         result.put("context_only_matches",matches-direct);
-        result.put("reply_context_scope","PARENT_CHAIN_ONLY");result.put("child_reply_presence","NOT_QUERIED");
+        result.put("reply_context_scope","PARENT_CHAIN_ONLY");result.put("child_reply_presence","NOT_QUERIED");result.put("reply_counts_scope","SNAPSHOT_ANCESTOR_CHAINS_ONLY");
+        if (offset == 0) {
+            result.put("top_direct_matches", topDirect.stream().limit(8)
+                    .map(u -> searchRow(asset, u, literal, leafByOriginal, replyCounts)).toList());
+            result.put("top_context_only_matches", topContext.stream().limit(5)
+                    .map(u -> searchRow(asset, u, literal, leafByOriginal, replyCounts)).toList());
+        }
         return com.tianmu.agent.core.LookupFacts.normalize(result);
+    }
+
+    private static Map<String, Object> searchRow(Asset asset, Unit u, java.util.regex.Pattern literal,
+                                                 Map<String, String> leafByOriginal, ReplyCounts counts) {
+        var row = new LinkedHashMap<String, Object>(originalView(u, counts));
+        row.put("topic_id", leafByOriginal.getOrDefault(u.id(), UNCLASSIFIED_TOPIC_LABEL));
+        row.put("video_id", Long.toString(asset.request().query().videoId()));
+        boolean body = literal.matcher(u.text()).find();
+        row.put("match_source", body ? "TEXT" : "REPLY_CONTEXT_ONLY");
+        String text = body ? u.text() : u.replyContext();
+        var hit = literal.matcher(text);
+        if (hit.find()) {
+            int from = Math.max(0, hit.start() - 60), to = Math.min(text.length(), hit.end() + 60);
+            if (from > 0 && Character.isLowSurrogate(text.charAt(from))) from--;
+            if (to < text.length() && Character.isLowSurrogate(text.charAt(to))) to++;
+            row.put("match_excerpt", text.substring(from, to));
+        }
+        return row;
     }
     public Map<String,Object> notes(Asset asset,int offset,int limit){
         if(offset<0 || limit<1 || limit>10)throw new AgentException("INVALID_ARGUMENTS","Invalid observation page");
@@ -1018,7 +1094,15 @@ public final class FeedbackAnalysisService {
     private static String preview(String s,int max){return s.substring(0,s.offsetByCodePoints(0,Math.min(max,s.codePointCount(0,s.length()))));}
     private static Map<String,Object> topicView(Topic t){return Map.of("id",t.id(),"title",t.title(),"observation",t.observation(),"recommendation",t.recommendation(),"messages",t.messages(),"author_messages",t.authorMessages());}
     private static Map<String,Object> groupView(Group g){return Map.of("id",g.id(),"source",g.source().name(),"text_preview",preview(g.text(),240),"context_preview",preview(g.replyContext(),240),"messages",g.messages(),"author",g.author());}
-    private static Map<String,Object> originalView(Unit u){var m=new LinkedHashMap<String,Object>();m.put("id",u.id());m.put("source",u.source().name());m.put("text_preview",preview(u.text(),240));m.put("context_preview",preview(u.replyContext(),240));m.put("author",u.author());m.put("playback_ms",u.playbackMs());m.put("likes",u.likeCount());return m;}
+    private static Map<String,Object> originalView(Unit u){return originalView(u,null);}
+    private static Map<String,Object> originalView(Unit u,ReplyCounts counts){
+        var m=new LinkedHashMap<String,Object>();m.put("id",u.id());m.put("source",u.source().name());m.put("text_preview",preview(u.text(),240));m.put("context_preview",preview(u.replyContext(),240));m.put("author",u.author());m.put("playback_ms",u.playbackMs());m.put("likes",u.likeCount());
+        if(counts!=null && u.source()==Source.COMMENT){
+            m.put("direct_reply_count",counts.direct().getOrDefault(u.id(),0));
+            m.put("thread_reply_count",counts.thread().getOrDefault(u.id(),0));
+        }
+        return m;
+    }
     private static <T> Map<String,Object> page(String key,List<T> all,int offset,int limit,java.util.function.Function<T,Map<String,Object>> view){
         int from=Math.min(offset,all.size());
         return page(key,all.listIterator(from),from,limit,view);
@@ -1034,6 +1118,27 @@ public final class FeedbackAnalysisService {
     }
     public Map<String,Object> originalText(Asset asset,String topicId,String originalId,int offset,int limit){
         representativeReadBarrier(asset);
+        if (topicId == null) {
+            if (!quickChat(asset.request())) throw new AgentException("INVALID_ARGUMENTS", "Topic ID is required");
+            for (Blob chunk : asset.snapshot().chunks()) {
+                for (Unit unit : objects.get(chunk, Unit[].class)) {
+                    if (unit.id().equals(originalId)) {
+                        try {
+                            var visible = new LinkedHashMap<String, Object>();
+                            visible.put("id", unit.id()); visible.put("source", unit.source());
+                            visible.put("text", unit.text()); visible.put("reply_context", unit.replyContext());
+                            visible.put("author", unit.author()); visible.put("playback_ms", unit.playbackMs());
+                            visible.put("likes", unit.likeCount()); visible.put("created_at", unit.createdAt());
+                            return Map.of("original_id", originalId, "format", "json",
+                                    "page", com.tianmu.agent.resource.TextPage.read(PRESENTATION.writeValueAsString(visible), offset, limit));
+                        } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
+                            throw new AgentException("STORAGE_CORRUPT", "Invalid original");
+                        }
+                    }
+                }
+            }
+            throw new AgentException("RESULT_NOT_FOUND", "Original is outside this snapshot");
+        }
         var selected=topic(asset,topicId);
         if(!topicOriginalIds(asset,selected).contains(originalId))throw new AgentException("RESULT_NOT_FOUND","Original is outside this topic");
         for(Blob chunk:asset.snapshot().chunks())for(Unit unit:objects.get(chunk,Unit[].class))if(unit.id().equals(originalId)){
@@ -1096,11 +1201,15 @@ public final class FeedbackAnalysisService {
         }
         if(section.equals("originals")){
             if(topicId==null && quickChat(asset.request())){
+                var counts = replyCounts(asset.snapshot());
                 var all=new ArrayList<Unit>();
                 for(Blob chunk:asset.snapshot().chunks())all.addAll(java.util.Arrays.asList(objects.get(chunk,Unit[].class)));
                 all.sort(Comparator.comparing(Unit::likeCount,Comparator.nullsLast(Comparator.reverseOrder())));
-                var paged=new LinkedHashMap<String,Object>(page("originals",all,offset,limit,FeedbackAnalysisService::originalView));
+                var paged=new LinkedHashMap<String,Object>(page("originals",all,offset,limit,u -> originalView(u, counts)));
                 paged.put("total",all.size());
+                if (offset >= 20) {
+                    paged.put("reading_guidance", "已查看按赞排序靠前的留言及每条直接/整楼回复数；如要查找特定内容或相似吐槽数量，请立即改用 search_feedback（查看 top_direct_matches 与 direct_text_matches），不要继续连续翻页，保留轮次输出完整回答。");
+                }
                 return paged;
             }
             if(topicId==null)throw new AgentException("INVALID_ARGUMENTS","Select a topic before reading originals");
