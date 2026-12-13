@@ -27,7 +27,7 @@ final class DeepSeekPreparationModel implements PreparationModelPort {
     private final DeepSeekClient client;
     private final DeepSeekProperties config;
     private final ObjectMapper mapper;
-    private final String emotionPrompt, understandingPrompt, intentPrompt, legacyIntentPrompt;
+    private final String emotionPrompt, understandingPrompt, intentPrompt, legacyIntentPrompt, videoMatchPrompt, plannerPrompt;
     private final PromptCatalog prompts;
     DeepSeekPreparationModel(DeepSeekClient client, DeepSeekProperties config, ObjectMapper mapper, PromptCatalog prompts) {
         this.client = client; this.config = config; this.mapper = mapper;this.prompts=prompts;
@@ -36,6 +36,8 @@ final class DeepSeekPreparationModel implements PreparationModelPort {
         understandingPrompt = prompts.text("preparation.understanding") + common;
         intentPrompt = prompts.text("preparation.intent") + common;
         legacyIntentPrompt = prompts.text("preparation.intent-legacy") + common;
+        videoMatchPrompt = prompts.text("preparation.video-match") + common;
+        plannerPrompt = prompts.text("preparation.planner") + common;
     }
     private Map<String, Object> context(Input input, CallControl control, boolean includeTaskContext) {
         Map<String, Object> payload = new LinkedHashMap<>();
@@ -86,12 +88,198 @@ final class DeepSeekPreparationModel implements PreparationModelPort {
         return revision(client.defaultHarnessProjection());
     }
     @Override public String revision(String projection) {
+        return revision(projection, false);
+    }
+    @Override public String revision(String projection, boolean aiFirst) {
         String inputVersion = Context.usesCompactPreparation(projection) ? "preparation-input-v4" : "preparation-input-v3";
         try {
-            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(mapper.writeValueAsBytes(
-                java.util.List.of("chat-native-v1",inputVersion,config.baseUrl().toString(),config.preparationModel(),config.preparationMaxTokens(),emotionPrompt,understandingPrompt,intentPrompt,legacyIntentPrompt))));
+            var material = new java.util.ArrayList<>(java.util.List.of("chat-native-v1",inputVersion,config.baseUrl().toString(),config.preparationModel(),config.preparationMaxTokens(),emotionPrompt,understandingPrompt,intentPrompt,legacyIntentPrompt,videoMatchPrompt));
+            if (aiFirst) material.addAll(java.util.List.of("planner-input-v2", plannerPrompt));
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(mapper.writeValueAsBytes(material)));
         } catch(Exception error){throw new IllegalStateException("Cannot fingerprint preparation model",error);}
     }
+    @Override
+    public PreparationPlan plan(Input input, List<com.tianmu.agent.query.VideoSearchPort.Candidate> candidates,
+                                CallControl control) {
+        return plan(input, candidates, null, control);
+    }
+
+    @Override
+    public PreparationPlan plan(Input input, List<com.tianmu.agent.query.VideoSearchPort.Candidate> candidates,
+                                com.tianmu.agent.query.VideoPagePort.Page targetPage, CallControl control) {
+        var payload = new LinkedHashMap<String, Object>();
+        payload.put("query", input.query());
+        payload.put("businessDate", input.businessDate().toString());
+        var zone = com.tianmu.agent.core.DanmakuTypes.ZONE;
+        var now = input.requestedAt().atZone(zone).toLocalDateTime().withNano(0);
+        com.tianmu.agent.preparation.TaskTimeText.rollingFeedbackDays(input.query()).ifPresent(days -> {
+            var format = java.time.format.DateTimeFormatter.ISO_LOCAL_DATE_TIME;
+            var end = com.tianmu.agent.preparation.TaskTimeText.completeSevenDays(input.query())
+                    ? now.toLocalDate().atStartOfDay() : now;
+            payload.put("rollingFeedbackRange", Map.of("mode","explicit",
+                    "start",format.format(end.minusDays(days)), "end", format.format(end)));
+        });
+        if (com.tianmu.agent.preparation.TaskTimeText.currentWeek(input.query())) {
+            var format = java.time.format.DateTimeFormatter.ISO_LOCAL_DATE_TIME;
+            payload.put("rollingFeedbackRange",Map.of("mode","explicit","start",
+                    format.format(now.toLocalDate().with(java.time.DayOfWeek.MONDAY).atStartOfDay()),"end",format.format(now)));
+        } else {
+            com.tianmu.agent.preparation.TaskTimeText.currentWeekDay(input.query(), input.businessDate()).ifPresent(day -> {
+                var format = java.time.format.DateTimeFormatter.ISO_LOCAL_DATE_TIME;
+                payload.put("rollingFeedbackRange", Map.of("mode", "explicit",
+                        "start", format.format(day.atStartOfDay()),
+                        "end", format.format(day.plusDays(1).atStartOfDay())));
+            });
+        }
+        payload.put("businessTime", now.toString());
+        payload.put("intentCandidates", input.intentCandidates().stream().map(CandidateView::new).toList());
+        var memory = preparationMemory(input, true);
+        // Unlike legacy task projections, the planner always sees the saved focus and actual page.
+        if (input.memory().focus() != null) memory.set("focus", mapper.valueToTree(input.memory().focus()));
+        memory.remove("environment");
+        payload.put("memory", memory);
+        var page = input.memory().environment();
+        if (page != null) {
+            var facts = new LinkedHashMap<String, Object>();
+            facts.put("videoId", page.videoId());
+            facts.put("videoTitle", page.videoTitle());
+            facts.put("playbackMs", page.playbackMs());
+            facts.put("canReadFeedback", input.scope().videoIds().contains(Long.parseLong(page.videoId())));
+            if (targetPage != null && page.videoId().equals(targetPage.videoId()) && targetPage.publishedAt() != null) {
+                var published = targetPage.publishedAt().atZone(zone).toLocalDateTime().withNano(0);
+                facts.put("publishedAt", published.toString());
+                facts.put("publishedDate", published.toLocalDate().toString());
+            }
+            payload.put("page", facts);
+        } else if (targetPage != null) {
+            var targetFacts = new LinkedHashMap<String, Object>();
+            targetFacts.put("videoId", targetPage.videoId());
+            targetFacts.put("title", targetPage.title());
+            targetFacts.put("durationMs", targetPage.durationMs());
+            if (targetPage.publishedAt() != null) {
+                var published = targetPage.publishedAt().atZone(zone).toLocalDateTime().withNano(0);
+                targetFacts.put("publishedAt", published.toString());
+                targetFacts.put("publishedDate", published.toLocalDate().toString());
+            }
+            payload.put("targetVideo", targetFacts);
+        }
+        payload.put("candidates", candidates.stream().map(candidate -> {
+            var published = candidate.publishedAt().atZone(zone).toLocalDateTime().withNano(0);
+            return Map.<String, Object>of(
+                    "videoId", candidate.videoId(), "title", candidate.title(), "durationMs", candidate.durationMs(),
+                    "publishedDate", published.toLocalDate().toString(),
+                    "publishedAt", published.toString());
+        }).toList());
+        JsonNode result = call("preparation.planner", "AI_FIRST", plannerPrompt, payload, control, 1024);
+        return parsePlan(result);
+    }
+
+    static PreparationPlan parsePlan(JsonNode result) {
+        fields(result, "primary", "related", "matchedVideoIds", "sources", "deliveryMode", "reportFocus",
+                "timeRange", "playbackRange", "forceReanalysis", "forceVideoRefresh", "screenTextOnly", "continuePriorFocus", "needsClarification",
+                "clarificationQuestion", "issue", "missingFields");
+        var ids = new java.util.ArrayList<Long>();
+        for (var value : array(result, "matchedVideoIds", 20)) {
+            if (value.isIntegralNumber() && value.canConvertToLong()) ids.add(value.longValue());
+            else if (value.isTextual() && value.textValue().matches("[1-9][0-9]{0,18}"))
+                ids.add(Long.parseLong(value.textValue()));
+            else throw new IllegalArgumentException("Invalid planner video ID");
+        }
+        var sources = java.util.EnumSet.noneOf(com.tianmu.agent.core.AnalysisContract.Source.class);
+        for (String source : strings(result, "sources", 3, 16))
+            if (!sources.add(com.tianmu.agent.core.AnalysisContract.Source.valueOf(source.toUpperCase(java.util.Locale.ROOT))))
+                throw new IllegalArgumentException("Duplicate planner source");
+        var time = result.get("timeRange");
+        PlanTimeRange timeRange = null;
+        if (!time.isNull()) {
+            fields(time, "mode", "start", "end");
+            timeRange = new PlanTimeRange(TimeMode.valueOf(text(time, "mode").toUpperCase(java.util.Locale.ROOT)),
+                    nullableText(time, "start", 19), nullableText(time, "end", 19));
+        }
+        var playback = result.get("playbackRange");
+        PlanPlaybackRange playbackRange = null;
+        if (!playback.isNull()) {
+            fields(playback, "startMs", "endMs");
+            var start = playback.get("startMs");
+            var end = playback.get("endMs");
+            if (!start.isIntegralNumber() || !start.canConvertToLong() || !end.isIntegralNumber() || !end.canConvertToLong())
+                throw new IllegalArgumentException("Planner playback bounds must be integers");
+            playbackRange = new PlanPlaybackRange(start.longValue(), end.longValue());
+        }
+        String question = nullableText(result, "clarificationQuestion", 2000);
+        var issue = ClarificationIssue.valueOf(text(result, "issue"));
+        var missing = strings(result, "missingFields", 8, 80);
+        boolean explicitNoClarification = result.get("needsClarification").isNull()
+                && question == null && issue == ClarificationIssue.NONE && missing.isEmpty();
+        boolean needsClarification = !explicitNoClarification && flag(result, "needsClarification");
+        return new PreparationPlan(text(result, "primary"), strings(result, "related", 4, 80), ids, sources,
+                DeliveryMode.valueOf(text(result, "deliveryMode").toUpperCase(java.util.Locale.ROOT)),
+                java.util.Objects.requireNonNull(nullableText(result, "reportFocus", 120)), timeRange, playbackRange,
+                flag(result, "forceReanalysis"), flag(result, "forceVideoRefresh"),
+                flag(result, "screenTextOnly"), flag(result, "continuePriorFocus"), needsClarification,
+                question, issue, missing);
+    }
+
+    private static JsonNode array(JsonNode result, String name, int maximum) {
+        var value = result.get(name);
+        if (!value.isArray() || value.size() > maximum) throw new IllegalArgumentException("Invalid planner list");
+        return value;
+    }
+
+    private static List<String> strings(JsonNode result, String name, int maxCount, int maxLength) {
+        var items = new java.util.ArrayList<String>();
+        for (var item : array(result, name, maxCount)) {
+            if (!item.isTextual() || item.textValue().length() > maxLength)
+                throw new IllegalArgumentException("Invalid planner list item");
+            items.add(item.textValue());
+        }
+        return items;
+    }
+
+    private static String nullableText(JsonNode result, String name, int maximum) {
+        var value = result.get(name);
+        if (value.isNull()) return null;
+        if (!value.isTextual() || value.textValue().length() > maximum)
+            throw new IllegalArgumentException("Invalid planner text field");
+        return value.textValue();
+    }
+
+    private static boolean flag(JsonNode result, String name) {
+        var value = result.get(name);
+        if (!value.isBoolean()) throw new IllegalArgumentException("Invalid planner boolean field");
+        return value.booleanValue();
+    }
+
+    @Override
+    public List<Long> matchOwnedVideos(Input input, List<com.tianmu.agent.query.VideoSearchPort.Candidate> candidates,
+                                       CallControl control) {
+        if (candidates == null || candidates.isEmpty()) return List.of();
+        var payload = new LinkedHashMap<String, Object>();
+        payload.put("query", input.query());
+        payload.put("candidates", candidates.stream().map(candidate -> {
+            var view = new LinkedHashMap<String, Object>();
+            view.put("videoId", candidate.videoId());
+            view.put("title", candidate.title());
+            view.put("publishedDate", candidate.publishedAt().atZone(java.time.ZoneId.of("Asia/Shanghai")).toLocalDate().toString());
+            view.put("durationMs", candidate.durationMs());
+            return view;
+        }).toList());
+        JsonNode result = call("preparation.video-match", "OWNED_VIDEO", videoMatchPrompt, payload, control, 256);
+        fields(result, "videoIds");
+        if (!result.path("videoIds").isArray() || result.path("videoIds").size() > 20)
+            throw new IllegalArgumentException("Invalid owned video match");
+        var ids = new java.util.ArrayList<Long>();
+        for (var item : result.path("videoIds")) {
+            long id;
+            if (item.isNumber()) id = item.longValue();
+            else if (item.isTextual() && item.textValue().matches("[1-9][0-9]{0,18}")) id = Long.parseLong(item.textValue());
+            else throw new IllegalArgumentException("Invalid owned video id");
+            if (!ids.contains(id)) ids.add(id);
+        }
+        return List.copyOf(ids);
+    }
+
     public Emotion emotion(Input input, CallControl control) {
         JsonNode result = call("preparation.emotion","CLASSIFY",emotionPrompt, context(input,control,false), control, 128);
         fields(result, "emotion"); return Emotion.valueOf(text(result, "emotion"));
@@ -143,6 +331,8 @@ final class DeepSeekPreparationModel implements PreparationModelPort {
                 throw new IllegalArgumentException("Invalid understanding text");
         Map<String, Object> conditions = mapper.convertValue(result.path("conditions"),
                 new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
+        if(conditions.get("sources") instanceof java.util.Collection<?> || conditions.get("sources") instanceof Map<?,?>)
+            conditions.remove("sources");
         boolean clarify = result.path("needsClarification").booleanValue();
         String rewrite = result.path("rewrittenQuery").textValue();
         if(!structured)return new Understanding(clarify,result.path("clarificationQuestion").textValue(),conditions,rewrite);

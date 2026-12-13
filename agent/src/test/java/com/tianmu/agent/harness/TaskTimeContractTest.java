@@ -28,12 +28,19 @@ class TaskTimeContractTest {
                 meaning.resolve("只根据视频1001在"+chinese(day)+"的评论生成报告",today));
         assertEquals(day.atStartOfDay(),DanmakuReportTask.parse("分析视频1001在"+chinese(day)+"的弹幕",today).start());
     }
-    @ParameterizedTest @ValueSource(strings={"2026年2月30日","2026年13月1日","2026/10/26","2026.10.26","2026-10","10月26日","二〇二六年十月二十六日","上个月","去年","周一","最近三天"})
+    @ParameterizedTest @ValueSource(strings={"2026年2月30日","2026年13月1日","2026/10/26","2026.10.26","2026-10","二〇二六年十月二十六日","上个月","去年","周一"})
     void invalidOrUnsupportedExplicitDatesNeverBecomeAllTime(String date) {
         String text="查询视频1001在"+date+"的弹幕数";
         assertTrue(new MetricTaskSpecificationResolver().resolve(text,today).isEmpty());
         assertTrue(new MetricQueryReadiness().validate(input(text)).orElseThrow().required());
         assertThrows(RuntimeException.class,()->DanmakuReportTask.parse("分析视频1001在"+date+"的弹幕并生成报告",today));
+    }
+    @ParameterizedTest @ValueSource(strings={"10月26日","最近三天"})
+    void reportDateExpansionKeepsTheDailyMetricGrammar(String date){
+        String text="查询视频1001在"+date+"的弹幕数";
+        assertTrue(new MetricTaskSpecificationResolver().resolve(text,today).isEmpty());
+        assertTrue(new MetricQueryReadiness().validate(input(text)).orElseThrow().required());
+        assertFalse(DanmakuReportTask.parse("分析视频1001在"+date+"的弹幕并生成报告",today).allTime());
     }
     @ParameterizedTest @ValueSource(strings={"mixed","two-days","bare-clock","part-day","mixed-recent","open-range"})
     void conflictingDatesAndIncompleteClockRangesRequireClarification(String mode) {
@@ -45,7 +52,9 @@ class TaskTimeContractTest {
         var range=DanmakuReportTask.parse("分析视频1001从"+chinese(day)+" 12:00到"+chinese(day)+" 13:00的弹幕",today,request);
         assertEquals(day.atTime(12,0),range.start());assertEquals(day.atTime(13,0),range.end());
         assertEquals(DanmakuTypes.ALL_TIME_START,DanmakuReportTask.parse("分析视频1001全部弹幕",today,request).start());
-        assertEquals(request.toLocalDateTime().withNano(0).minusDays(7),DanmakuReportTask.parse("分析视频1001最近七天的弹幕",today,request).start());
+        var recent=DanmakuReportTask.parse("分析视频1001最近七天的弹幕",today,request);
+        assertEquals(today.minusDays(7).atStartOfDay(),recent.start());
+        assertEquals(today.atStartOfDay(),recent.end());
     }
     @Test void clarificationDatesAreNormalizedAndUnsupportedRepliesCannotEraseTheOriginalDate() {
         String reply=chinese(day);

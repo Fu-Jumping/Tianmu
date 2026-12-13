@@ -7,11 +7,16 @@ import java.util.*;
 
 /** Author-owned metadata discovery. A returned candidate is not authorization to analyze it. */
 public interface VideoSearchPort {
-    record Search(String query,LocalDate startDate,LocalDate endDate,int offset,int limit){
+    record Search(String query,LocalDate startDate,LocalDate endDate,int offset,int limit,Long beforeVideoId){
+        public Search(String query,LocalDate startDate,LocalDate endDate,int offset,int limit){
+            this(query,startDate,endDate,offset,limit,null);
+        }
         public Search {
             if(query==null || query.length()>120 || offset<0 || offset>1000 || limit<1 || limit>20
                     || (startDate==null)!=(endDate==null) || startDate!=null && !startDate.isBefore(endDate))throw new IllegalArgumentException("Invalid video search");
             query=query.strip();
+            if(beforeVideoId!=null && (beforeVideoId<=0 || !query.isEmpty() || offset!=0))
+                throw new IllegalArgumentException("Invalid history cursor");
         }
     }
     record Candidate(String videoId,String title,long durationMs,Instant publishedAt){

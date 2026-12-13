@@ -28,8 +28,9 @@ public final class AgentBridgeController {
     @GetMapping("/my-videos")
     public BusinessMetrics.VideoMatches searchVideos(@RequestHeader(value="Authorization",required=false) String auth,
             @RequestParam(defaultValue="") String query,@RequestParam(required=false) LocalDate startDate,@RequestParam(required=false) LocalDate endDate,
-            @RequestParam(defaultValue="0") int offset,@RequestParam(defaultValue="10") int limit){
-        return metrics.search(authentication.authenticate(auth),query,startDate,endDate,offset,limit);
+            @RequestParam(defaultValue="0") int offset,@RequestParam(defaultValue="10") int limit,
+            @RequestParam(required=false) Long beforeVideoId){
+        return metrics.search(authentication.authenticate(auth),query,startDate,endDate,offset,limit,beforeVideoId);
     }
     @PostMapping("/authorize-readable")
     public Resources authorizeReadable(@RequestHeader(value="Authorization", required=false) String auth, @RequestBody Resources input) {

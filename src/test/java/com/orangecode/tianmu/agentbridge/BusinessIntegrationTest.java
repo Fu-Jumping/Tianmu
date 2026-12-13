@@ -21,6 +21,32 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @EnabledIfEnvironmentVariable(named="BUSINESS_IT", matches="true")
 class BusinessIntegrationTest {
+    @Test void pageAndOwnedSearchReturnTheSamePublicationInstant() {
+        var published = start().plusSeconds(52_325);
+        db.update("UPDATE video SET title='publication fixture',create_time=? WHERE video_id=1001",
+                Timestamp.from(published));
+        var candidate = metrics.search(principal(), "publication fixture", null, null, 0, 1).items().get(0);
+        assertEquals(published, candidate.publishedAt());
+        assertEquals(candidate.publishedAt(), metrics.page(principal(), 1001L).publishedAt());
+    }
+
+    @Test void aliasesAreSearchedInsideCreatorScopeAndKeepPagination(){
+        db.update("UPDATE video SET title='Orbita 每日使用',create_time=? WHERE video_id=1001",Timestamp.from(start()));
+        db.update("UPDATE video SET title='Orbita 另一个账号',create_time=? WHERE video_id=1002",Timestamp.from(start()));
+        db.update("UPDATE video SET title='Orbita Zoom 尺寸对照',create_time=? WHERE video_id=1003",Timestamp.from(start().plusSeconds(60)));
+        var metrics=new BusinessMetrics(db,new BridgeProperties("tianmu",Set.of("normal"),"Asia/Shanghai",10));
+        var first=metrics.search(principal(),"Orbita 户外投影",null,null,0,1);
+        assertEquals(List.of("1003"),first.items().stream().map(BusinessMetrics.VideoCandidate::videoId).toList());
+        assertTrue(first.hasMore());
+        var second=metrics.search(principal(),"Orbita 户外投影",null,null,first.nextOffset(),1);
+        assertEquals(List.of("1001"),second.items().stream().map(BusinessMetrics.VideoCandidate::videoId).toList());
+        assertFalse(second.hasMore());
+        assertTrue(metrics.search(principal(),"半夜突然打不开",null,null,0,2).items().isEmpty());
+        db.update("UPDATE video SET title='Orbita 户外投影',create_time=? WHERE video_id=1001",Timestamp.from(start()));
+        assertEquals(List.of("1001"),metrics.search(principal(),"Orbita 户外投影",null,null,0,1)
+                .items().stream().map(BusinessMetrics.VideoCandidate::videoId).toList());
+        assertTrue(metrics.search(principal(),"Orbita 户外投影",null,null,1,1).items().isEmpty());
+    }
     @Test void vectorWorkCoalescesAndFencesOldCompletions(){
         new ResourceDatabasePopulator(new org.springframework.core.io.FileSystemResource("deploy/site/migrations/20261108_feedback_vector_work.sql")).execute(source);
         db.update("DELETE FROM feedback_vector_work");

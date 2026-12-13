@@ -22,5 +22,9 @@ public record CallControl(Instant deadline, CancellationToken cancellation, Mode
         this(deadline, cancellation, new ModelBudget(0, 8192), () -> {});
     }
     public CallControl withBudget(ModelBudget value) { return new CallControl(deadline, cancellation, value, externalCallStarted,textOutput,dispatchBarrier,frozenContext); }
+    public CallControl withDeadline(Instant limit) {
+        return new CallControl(limit.isBefore(deadline) ? limit : deadline, cancellation, budget,
+                externalCallStarted, textOutput, dispatchBarrier, frozenContext);
+    }
     public void checkpoint() { cancellation.checkpoint(); }
 }

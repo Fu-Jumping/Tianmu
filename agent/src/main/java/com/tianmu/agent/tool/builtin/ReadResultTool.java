@@ -29,7 +29,8 @@ public class ReadResultTool implements AgentTool {
             return new ToolResult(name(),result.data(),result.evidenceId());
         }
         if(evidence.feedback()!=null && "original_text".equals(call.arguments().get("section")))return new ToolResult(name(),context.readFeedbackOriginal(evidence,
-                ToolArguments.text(call,"topic_id"),ToolArguments.text(call,"original_id"),
+                call.arguments().containsKey("topic_id")?ToolArguments.text(call,"topic_id"):null,
+                ToolArguments.text(call,"original_id"),
                 call.arguments().containsKey("offset")?Math.toIntExact(ToolArguments.integer(call,"offset")):0,
                 call.arguments().containsKey("limit")?Math.toIntExact(ToolArguments.integer(call,"limit")):2048),evidence.id());
         if(evidence.feedback()!=null)return new ToolResult(name(),context.readFeedback(evidence,
