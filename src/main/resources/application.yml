@@ -87,3 +87,4 @@ tianmu:
       api-key: ${TIANMU_COMMENT_WATCH_MODEL_API_KEY:}
       base-url: ${TIANMU_COMMENT_WATCH_MODEL_BASE_URL:https://api.deepseek.com}
       name: ${TIANMU_COMMENT_WATCH_MODEL_NAME:deepseek-flash}
+      timeout-seconds: ${TIANMU_COMMENT_WATCH_MODEL_TIMEOUT_SECONDS:35}

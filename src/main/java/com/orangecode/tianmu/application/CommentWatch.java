@@ -35,14 +35,15 @@ public class CommentWatch {
     public record Page(boolean available, String videoTitle, boolean published, String state,
                        String endsAt, String nextRunAt, List<Item> items, String nextBefore) {}
     public record Delivery(long videoId, long commentId, int attempts) {}
-    private record Video(long ownerId, String title, int status, boolean deleted) {
+    private record Video(long ownerId, String title, String description, int status, boolean deleted) {
         boolean published() { return status == 2 && !deleted; }
     }
     private record Plan(long ownerId, String state, LocalDateTime startedAt, LocalDateTime endsAt, LocalDateTime nextRunAt) {
         boolean active() { return state.equals("ACTIVE"); }
     }
+    record VideoContext(String title, String description) {}
     record Pending(long commentId, String content) {}
-    record ReviewBatch(LocalDateTime startedAt, LocalDateTime nextRunAt, List<Pending> items) {}
+    record ReviewBatch(LocalDateTime startedAt, LocalDateTime nextRunAt, VideoContext video, List<Pending> items) {}
     enum SuggestionType { REPLY, MANUAL }
     record Suggestion(SuggestionType type, String draft) {}
     private record Approval(String state, String text, Long replyId, int attempts) {}
@@ -153,7 +154,7 @@ public class CommentWatch {
         if (plan == null || !plan.active() || now().isBefore(plan.nextRunAt())) return null;
         Video video = video(videoId, "");
         if (video == null || !video.published() || video.ownerId() != plan.ownerId()) return null;
-        return new ReviewBatch(plan.startedAt(), plan.nextRunAt(), pending(videoId, BATCH_SIZE));
+        return new ReviewBatch(plan.startedAt(), plan.nextRunAt(), new VideoContext(video.title(), video.description()), pending(videoId, BATCH_SIZE));
     }
 
     @Transactional
@@ -285,8 +286,8 @@ public class CommentWatch {
     }
 
     private Video video(long videoId, String lockClause) {
-        return db.query("SELECT user_id,title,status,is_delete FROM video WHERE video_id=?" + lockClause,
-            (r, n) -> new Video(r.getLong(1), r.getString(2), r.getInt(3), r.getInt(4) != 0),
+        return db.query("SELECT user_id,title,description,status,is_delete FROM video WHERE video_id=?" + lockClause,
+            (r, n) -> new Video(r.getLong(1), r.getString(2), r.getString(3), r.getInt(4), r.getInt(5) != 0),
             videoId).stream().findFirst().orElse(null);
     }
 
