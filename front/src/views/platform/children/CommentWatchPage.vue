@@ -179,6 +179,7 @@ onBeforeUnmount(() => {
           <strong>{{ labels[item.state] }}</strong>
           <span v-if="item.category === 'MANUAL' && item.state === 'REVIEW'">需要人工处理</span>
           <span v-if="item.category === 'SUGGESTED' && item.state === 'REVIEW'">模型拟稿，待确认</span>
+          <span v-if="item.category === 'THANKS' && item.state === 'REVIEW'">固定规则匹配，待确认</span>
         </div>
         <p class="original">{{ item.content ?? "原评论已删除" }}</p>
         <template v-if="item.state === 'REVIEW'">
