@@ -67,9 +67,9 @@ docker compose --env-file /opt/tianmu-site/config/release.env -f deploy/site/com
 
 既有业务库先执行 [20261203_comment_watch.sql](migrations/20261203_comment_watch.sql)，新库初始化已包含这两张表。把 `TIANMU_COMMENT_WATCH_ENABLED=true` 加到业务服务环境变量（网站 Compose 的私有 `business.env`），重启业务服务。该开关默认关闭，功能不依赖 Agent 模型服务或新中间件。
 
-作者在「创作中心 → 稿件管理 → 评论值守」为公开稿件开启值守。首版窗口从开启时起计 72 小时，只收集之后的新评论。前 2 小时每 5 分钟巡检，2–24 小时每 30 分钟，24–72 小时每 2 小时。默认对简单感谢提供固定回复建议，其余评论交由作者处理。确认后的回复由后台发布到原评论下，发布失败会自动重试，重试耗尽后可在列表中手动重试。同一确认只对应一个回复 ID。
+作者在「创作中心 → 稿件管理 → 评论值守」为公开稿件开启值守。首版窗口从开启时起计 72 小时，只收集之后的新一级主评论（不含楼中楼回复）。前 2 小时每 5 分钟巡检，2–24 小时每 30 分钟，24–72 小时每 2 小时。默认对简单感谢提供固定回复建议，其余评论交由作者处理。确认后的回复由后台发布到原评论下，发布失败会自动重试，重试耗尽后可在列表中手动重试。同一确认只对应一个回复 ID。
 
-可在私有 `business.env` 中设置 `TIANMU_COMMENT_WATCH_MODEL_API_KEY` 启用模型分流和拟稿。值守会把合适的评论正文按批发给模型服务。`TIANMU_COMMENT_WATCH_MODEL_BASE_URL` 默认使用 `https://api.deepseek.com`，`TIANMU_COMMENT_WATCH_MODEL_NAME` 默认使用 `deepseek-flash`。采用兼容聊天接口，Base URL 应省略 `/chat/completions`。模型结果进入作者确认流程，调用失败或返回格式不正确时使用固定规则。
+可在私有 `business.env` 中设置 `TIANMU_COMMENT_WATCH_MODEL_API_KEY` 启用模型分流和拟稿。值守会把合适的评论正文按批发给模型服务。`TIANMU_COMMENT_WATCH_MODEL_BASE_URL` 默认使用 `https://api.deepseek.com`，`TIANMU_COMMENT_WATCH_MODEL_NAME` 默认使用 `deepseek-flash`。采用兼容聊天接口，Base URL 应省略 `/chat/completions`。可选设置 `TIANMU_COMMENT_WATCH_MODEL_TIMEOUT_SECONDS` 调整单次模型请求超时秒数（默认 `35`，有效范围 `5–120` 秒）。模型结果进入作者确认流程，调用失败或返回格式不正确时使用固定规则。
 
 主动停止、稿件退出公开状态或删除原评论，会让相关未发回复失效。自然到期只结束新评论收集，已收集的评论仍可处理。
 

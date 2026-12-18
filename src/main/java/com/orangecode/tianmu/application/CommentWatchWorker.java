@@ -43,7 +43,7 @@ public class CommentWatchWorker {
                     if (batch == null) {
                         watch.process(video);
                     } else {
-                        var suggestions = model.suggest(batch.items());
+                        var suggestions = model.suggest(batch.video(), batch.items());
                         if (Thread.currentThread().isInterrupted()) return;
                         watch.process(video, batch, suggestions);
                     }

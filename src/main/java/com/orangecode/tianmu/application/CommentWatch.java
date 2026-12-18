@@ -13,12 +13,14 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 @Service
 public class CommentWatch {
@@ -29,20 +31,22 @@ public class CommentWatch {
         "谢谢", "谢谢分享", "感谢分享", "感谢", "谢谢up", "感谢up",
         "太棒了", "讲得真好", "辛苦了", "thanks", "thank you");
     private static final String THANKS_DRAFT = "谢谢你的支持，很高兴这期视频对你有帮助！";
+    private static final Pattern TRAILING_PUNCT = Pattern.compile("[\\p{P}\\p{Z}]+$");
 
     public record Item(String commentId, String content, String state, String category,
                        String draft, String approvedText, String replyId) {}
     public record Page(boolean available, String videoTitle, boolean published, String state,
                        String endsAt, String nextRunAt, List<Item> items, String nextBefore) {}
     public record Delivery(long videoId, long commentId, int attempts) {}
-    private record Video(long ownerId, String title, int status, boolean deleted) {
+    private record Video(long ownerId, String title, String description, int status, boolean deleted) {
         boolean published() { return status == 2 && !deleted; }
     }
     private record Plan(long ownerId, String state, LocalDateTime startedAt, LocalDateTime endsAt, LocalDateTime nextRunAt) {
         boolean active() { return state.equals("ACTIVE"); }
     }
+    record VideoContext(String title, String description) {}
     record Pending(long commentId, String content) {}
-    record ReviewBatch(LocalDateTime startedAt, LocalDateTime nextRunAt, List<Pending> items) {}
+    record ReviewBatch(LocalDateTime startedAt, LocalDateTime nextRunAt, VideoContext video, List<Pending> items) {}
     enum SuggestionType { REPLY, MANUAL }
     record Suggestion(SuggestionType type, String draft) {}
     private record Approval(String state, String text, Long replyId, int attempts) {}
@@ -153,7 +157,7 @@ public class CommentWatch {
         if (plan == null || !plan.active() || now().isBefore(plan.nextRunAt())) return null;
         Video video = video(videoId, "");
         if (video == null || !video.published() || video.ownerId() != plan.ownerId()) return null;
-        return new ReviewBatch(plan.startedAt(), plan.nextRunAt(), pending(videoId, BATCH_SIZE));
+        return new ReviewBatch(plan.startedAt(), plan.nextRunAt(), new VideoContext(video.title(), video.description()), pending(videoId, BATCH_SIZE));
     }
 
     @Transactional
@@ -181,6 +185,7 @@ public class CommentWatch {
             for (Pending item : reviewed.items()) reviewedContent.put(item.commentId(), item.content());
         }
         boolean remaining = batch.size() > BATCH_SIZE;
+        List<Object[]> updates = new ArrayList<>();
         for (Pending item : batch.subList(0, Math.min(batch.size(), BATCH_SIZE))) {
             if (item.content() == null) {
                 inbox.commentDeleted(videoId, item.commentId());
@@ -197,13 +202,15 @@ public class CommentWatch {
                 category = suggestion.type() == SuggestionType.REPLY ? "SUGGESTED" : "MANUAL";
                 draft = suggestion.draft();
             } else {
-                String normalized = item.content().strip().toLowerCase(Locale.ROOT).replaceAll("[\\p{P}\\p{Z}]+$", "");
+                String normalized = TRAILING_PUNCT.matcher(item.content().strip().toLowerCase(Locale.ROOT)).replaceAll("");
                 boolean thanks = THANKS.contains(normalized);
                 category = thanks ? "THANKS" : "MANUAL";
                 draft = thanks ? THANKS_DRAFT : null;
             }
-            db.update("UPDATE comment_watch_item SET state='REVIEW',category=?,draft=? WHERE comment_id=?",
-                category, draft, item.commentId());
+            updates.add(new Object[]{category, draft, item.commentId()});
+        }
+        if (!updates.isEmpty()) {
+            db.batchUpdate("UPDATE comment_watch_item SET state='REVIEW',category=?,draft=? WHERE comment_id=?", updates);
         }
         if (remaining) {
             // Leave this video due but let earlier videos make progress too.
@@ -285,8 +292,8 @@ public class CommentWatch {
     }
 
     private Video video(long videoId, String lockClause) {
-        return db.query("SELECT user_id,title,status,is_delete FROM video WHERE video_id=?" + lockClause,
-            (r, n) -> new Video(r.getLong(1), r.getString(2), r.getInt(3), r.getInt(4) != 0),
+        return db.query("SELECT user_id,title,description,status,is_delete FROM video WHERE video_id=?" + lockClause,
+            (r, n) -> new Video(r.getLong(1), r.getString(2), r.getString(3), r.getInt(4), r.getInt(5) != 0),
             videoId).stream().findFirst().orElse(null);
     }
 
