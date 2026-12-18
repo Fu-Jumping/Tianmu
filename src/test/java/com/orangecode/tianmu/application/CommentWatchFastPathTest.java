@@ -48,11 +48,15 @@ class CommentWatchFastPathTest {
 
         CreatorFastConfig filterOn = new CreatorFastConfig(
             MODE_PHRASE_POOL, Set.of(), Set.of(), DEFAULT_REPLY_POOL, true, List.of());
-        for (String text : List.of("@小明 快看", "@小明 @小红 [doge]", "@阿强 👍")) {
+        for (String text : List.of("@小明 快看", "@小红 快来看这个！", "@小明 @小红 [doge]", "@阿强 👍")) {
             Decision decision = CommentWatchFastPath.evaluate(101L, text, filterOn);
             assertEquals(Action.AUTO_AT_CHAT, decision.action(), "Expected AUTO_AT_CHAT for: " + text);
             assertNull(decision.draft());
         }
+
+        Decision mixedAtNegative = CommentWatchFastPath.evaluate(101L, "@小明 快看这个翻车现场，笑死", filterOn);
+        assertEquals(Action.PASS_TO_MODEL, mixedAtNegative.action());
+        assertNull(mixedAtNegative.draft());
 
         Decision mixedQuestion = CommentWatchFastPath.evaluate(101L, "@小明 这参数对吗", filterOn);
         assertEquals(Action.PASS_TO_MODEL, mixedQuestion.action());

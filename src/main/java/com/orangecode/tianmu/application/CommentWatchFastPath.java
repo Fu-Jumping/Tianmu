@@ -79,7 +79,7 @@ public final class CommentWatchFastPath {
     );
 
     private static final Set<String> AT_CHAT_FILLERS = Set.of(
-        "快看", "来看", "来看这个", "看这个", "来看看", "来学",
+        "快看", "来看", "来看这个", "看这个", "快来看这个", "看这", "来看看", "来学",
         "快来看", "看下", "看看", "看", "蹲", "在吗"
     );
 
