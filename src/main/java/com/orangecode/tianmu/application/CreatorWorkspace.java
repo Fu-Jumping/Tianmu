@@ -26,14 +26,15 @@ public class CreatorWorkspace {
                             int watchPendingCount, int watchUrgentCount) {}
     public record FeedbackItem(String itemId, String videoId, String title, String content, String nickname,
                                String createdAt, Double positionSeconds, String authorReplyText,
-                               String watchState, String watchItemState, String watchCategory) {}
+                               String watchState, String watchItemState, String watchCategory,
+                               String watchPrimaryReason) {}
     public record Edit(String title,String description,String expectedTitle,String expectedDescription) {}
     private record RawVideo(long videoId, String title, String description, int status, String coverUrl, String updatedAt) {}
     private record WatchPlanMeta(String state, String endsAt) {}
     private record WatchCounts(int pending, int urgent) {}
     private record RawFeedback(long itemId, long videoId, int videoStatus, String title, String content,
                                String nickname, String createdAt, Double positionSeconds) {}
-    private record WatchItemMeta(String state, String category) {}
+    private record WatchItemMeta(String state, String category, String primaryReason) {}
     private static BusinessException missing() { return new BusinessException(ErrorCode.NOT_FOUND_ERROR); }
     private static int offset(int page) {
         if (page<1 || page>10000) throw new BusinessException(ErrorCode.PARAMS_ERROR);
@@ -221,7 +222,7 @@ public class CreatorWorkspace {
         if (!source.equals("COMMENT") || slice.isEmpty()) {
             List<FeedbackItem> items = slice.stream()
                 .map(r -> new FeedbackItem(Long.toString(r.itemId()), Long.toString(r.videoId()), r.title(),
-                    r.content(), r.nickname(), r.createdAt(), r.positionSeconds(), null, null, null, null))
+                    r.content(), r.nickname(), r.createdAt(), r.positionSeconds(), null, null, null, null, null))
                 .toList();
             return new Page<>(items, hasMore);
         }
@@ -254,9 +255,10 @@ public class CreatorWorkspace {
                 },
                 planArgs.toArray());
             db.query(
-                "SELECT comment_id,state,category FROM comment_watch_item WHERE comment_id IN (" + commentIn + ")",
+                "SELECT comment_id,state,category,primary_reason FROM comment_watch_item WHERE comment_id IN (" + commentIn + ")",
                 rs -> {
-                    watchItems.put(rs.getLong("comment_id"), new WatchItemMeta(rs.getString("state"), rs.getString("category")));
+                    watchItems.put(rs.getLong("comment_id"),
+                        new WatchItemMeta(rs.getString("state"), rs.getString("category"), rs.getString("primary_reason")));
                 },
                 commentIds.toArray());
         }
@@ -278,7 +280,8 @@ public class CreatorWorkspace {
                 authorReplies.get(r.itemId()),
                 watchState,
                 meta == null ? null : meta.state(),
-                meta == null ? null : meta.category()
+                meta == null ? null : meta.category(),
+                meta == null ? null : meta.primaryReason()
             ));
         }
         return new Page<>(List.copyOf(items), hasMore);

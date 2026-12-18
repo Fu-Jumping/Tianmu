@@ -27,7 +27,11 @@ public class CommentWatchController {
     public record Reply(String text) {}
     public record CommentReplyRequest(String videoId, String content) {}
     public record BatchApproveRequest(List<CommentWatch.BatchApproveInput> items) {}
-    public record BatchDismissRequest(List<String> commentIds) {}
+    public record BatchDismissRequest(List<String> commentIds, Boolean dismissChatAll) {
+        public BatchDismissRequest(List<String> commentIds) {
+            this(commentIds, null);
+        }
+    }
     public record BatchUndoRequest(List<String> commentIds, String opType) {}
 
     @GetMapping("/videos/{videoId}/comment-watch")
@@ -97,7 +101,7 @@ public class CommentWatchController {
             @RequestBody BatchDismissRequest request) {
         long actor = user.requireUserId();
         if (request == null) throw new BusinessException(ErrorCode.PARAMS_ERROR);
-        return ResultUtils.success(watch.batchDismiss(actor, videoId, request.commentIds()));
+        return ResultUtils.success(watch.batchDismiss(actor, videoId, request.commentIds(), request.dismissChatAll()));
     }
 
     @PostMapping("/videos/{videoId}/comment-watch/batch-undo")

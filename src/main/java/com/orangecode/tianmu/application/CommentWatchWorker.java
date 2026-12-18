@@ -37,15 +37,21 @@ public class CommentWatchWorker {
 
     void review() {
         try {
+            watch.autoEnableNewPublishedVideos();
+        } catch (RuntimeException e) {
+            log.warn("comment_watch_auto_enable_failed", e);
+        }
+        try {
             for (long video : watch.dueVideos()) {
                 try {
                     var batch = model.enabled() ? watch.reviewBatch(video) : null;
                     if (batch == null) {
                         watch.process(video);
                     } else {
-                        var suggestions = model.suggest(batch.video(), batch.items());
+                        var result = model.suggestWithUsage(batch.video(), batch.items());
                         if (Thread.currentThread().isInterrupted()) return;
-                        watch.process(video, batch, suggestions);
+                        watch.recordUsageLogs(video, batch.ownerId(), result.usageLogs());
+                        watch.process(video, batch, result.suggestions());
                     }
                 } catch (RuntimeException e) {
                     log.warn("comment_watch_batch_failed videoId={}", video, e);

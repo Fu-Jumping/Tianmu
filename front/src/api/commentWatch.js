@@ -209,13 +209,27 @@ export function batchApproveCommentWatch(videoId, items, options = {}) {
   });
 }
 
-export function batchDismissCommentWatch(videoId, commentIds, options = {}) {
+export function batchDismissCommentWatch(videoId, commentIdsOrOptions, options = {}) {
+  let data;
+  if (Array.isArray(commentIdsOrOptions)) {
+    data = {
+      commentIds: commentIdsOrOptions.map((id) => String(id)),
+    };
+  } else if (commentIdsOrOptions && typeof commentIdsOrOptions === "object") {
+    data = {};
+    if (Array.isArray(commentIdsOrOptions.commentIds)) {
+      data.commentIds = commentIdsOrOptions.commentIds.map((id) => String(id));
+    }
+    if (commentIdsOrOptions.dismissChatAll !== undefined) {
+      data.dismissChatAll = Boolean(commentIdsOrOptions.dismissChatAll);
+    }
+  } else {
+    data = { commentIds: [] };
+  }
   return request({
     url: `/creator/videos/${encodeId(videoId)}/comment-watch/batch-dismiss`,
     method: "POST",
-    data: {
-      commentIds: (commentIds || []).map((id) => String(id)),
-    },
+    data,
     ...reqOptions(options),
   });
 }

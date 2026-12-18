@@ -1,6 +1,6 @@
 <script setup>
 /* global defineProps */
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { useUserStore } from "@/store/user";
 import {
@@ -35,6 +35,7 @@ const HISTORY_FILTERS = [
   { id: "pending_send", label: "待发送" },
   { id: "sent", label: "已发送" },
   { id: "dismissed", label: "已忽略" },
+  { id: "auto_filtered", label: "自动过滤" },
   { id: "invalid", label: "已失效" },
 ];
 
@@ -57,6 +58,8 @@ const expandedReplyIds = reactive(new Set());
 
 const batchConfirmOpen = ref(false);
 const batchConfirmWrapRef = ref(null);
+const clearChatModalOpen = ref(false);
+const clearChatCancelBtnRef = ref(null);
 const stopModalOpen = ref(false);
 const queueBtnRefs = ref([]);
 
@@ -78,6 +81,7 @@ const counts = computed(() => ({
   draft: Number(data.value?.counts?.draft) || 0,
   history: Number(data.value?.counts?.history) || 0,
   pending: Number(data.value?.counts?.pending) || 0,
+  chat: Number(data.value?.counts?.chat) || 0,
 }));
 
 const totalPendingCount = computed(
@@ -92,6 +96,12 @@ const items = computed(() => (Array.isArray(data.value?.items) ? data.value.item
 
 const selectableManualItems = computed(() =>
   activeQueue.value === "manual" ? items.value.filter((it) => !it.playerReplied) : []
+);
+
+const clearChatPreviewItems = computed(() =>
+  activeQueue.value === "manual"
+    ? items.value.filter((it) => it.primaryReason === "CHAT" && !it.playerReplied)
+    : []
 );
 
 const selectableDraftItems = computed(() =>
@@ -230,12 +240,89 @@ function isDraftEdited(item) {
   return current !== original;
 }
 
+function mapReasonCodeToTag(code, isLong) {
+  if (code === "SAFETY") return { key: "SAFETY", cls: "tag-red", text: "安全拦截" };
+  if (code === "NEGATIVE") return { key: "NEGATIVE", cls: "tag-red", text: "负面争议" };
+  if (code === "QUESTION") return { key: "QUESTION", cls: "tag-amber", text: "含提问" };
+  if (code === "UNDECIDED") {
+    return {
+      key: isLong ? "LONG_600" : "UNDECIDED",
+      cls: "tag-gray",
+      text: isLong ? "超长评 (>600字)" : "系统未判定",
+    };
+  }
+  if (code === "CHAT") return { key: "CHAT", cls: "tag-gray", text: "闲聊" };
+  return null;
+}
+
+function manualReasonTags(item, forceManual = false) {
+  if (!item) return [];
+  const isManualCategory = item.category === "MANUAL" || (forceManual && !item.category);
+  if (!isManualCategory) return [];
+  if (item.primaryReason === "AUTO_AT_CHAT") return [];
+
+  const isLong = String(item.content || "").length > 600;
+  const tags = [];
+  const seenKeys = new Set();
+
+  const pushTag = (tag) => {
+    if (!tag || seenKeys.has(tag.key) || tags.length >= 2) return;
+    seenKeys.add(tag.key);
+    tags.push(tag);
+  };
+
+  if (item.primaryReason == null || item.primaryReason === "") {
+    pushTag({
+      key: "LEGACY_MANUAL",
+      cls: "tag-gray",
+      text: "历史人工",
+      title: "历史人工项（未细分原因）",
+    });
+  } else {
+    const pCode = String(item.primaryReason);
+    const sCode = item.secondaryReason ? String(item.secondaryReason) : "";
+    pushTag(mapReasonCodeToTag(pCode, isLong));
+    if (sCode && sCode !== pCode) {
+      pushTag(mapReasonCodeToTag(sCode, isLong));
+    }
+  }
+
+  if (isLong && !seenKeys.has("LONG_600") && tags.length < 2) {
+    pushTag({
+      key: "LONG_600",
+      cls: "tag-gray",
+      text: "超长评 (>600字)",
+    });
+  }
+
+  return tags.slice(0, 2);
+}
+
+function chatPreviewExcerpt(text) {
+  const raw = String(text ?? "").trim();
+  if (!raw) return "原评论已删除";
+  if (raw.length <= 100) return raw;
+  return `${raw.slice(0, 100)}…`;
+}
+
 function draftSourceLabel(item) {
+  if (item.primaryReason === "FAST_PRAISE_POOL") {
+    return { cls: "tag-green", text: "短语池 ¥0" };
+  }
   if (item.category === "THANKS") return { cls: "tag-green", text: "内置规则" };
   return { cls: "tag-gray", text: "AI 拟稿" };
 }
 
 function historySourceLabel(item) {
+  if (item.state === "DISMISSED" && item.primaryReason === "AUTO_AT_CHAT") {
+    return "AUTO_AT_CHAT · ¥0";
+  }
+  if (item.state === "DISMISSED" && item.primaryReason === "FAST_PRAISE_IGNORE") {
+    return "纯水赞直通 · ¥0";
+  }
+  if (item.primaryReason === "FAST_PRAISE_POOL") {
+    return "短语池 ¥0";
+  }
   if (item.category === "SUGGESTED") return "AI 拟稿";
   if (item.category === "THANKS") return "内置规则";
   if (item.category === "MANUAL") return "人工处理";
@@ -250,7 +337,15 @@ function historyStateBadge(item) {
       text: item.playerReplied ? "播放页已回" : "已发送",
     };
   }
-  if (item.state === "DISMISSED") return { cls: "tag-gray", text: "已忽略" };
+  if (item.state === "DISMISSED") {
+    if (item.primaryReason === "AUTO_AT_CHAT") {
+      return { cls: "tag-gray", text: "自动过滤 · 纯@好友" };
+    }
+    if (item.primaryReason === "FAST_PRAISE_IGNORE") {
+      return { cls: "tag-gray", text: "自动过滤 · 纯水赞" };
+    }
+    return { cls: "tag-gray", text: "已忽略" };
+  }
   if (item.state === "INVALID") return { cls: "tag-amber", text: "已失效" };
   return { cls: "tag-gray", text: item.state || "已处理" };
 }
@@ -282,6 +377,7 @@ function clearPageSelections() {
   selectedDraftIds.clear();
   uncheckOverrideIds.clear();
   batchConfirmOpen.value = false;
+  clearChatModalOpen.value = false;
 }
 
 function pushReceiptToast(text, kind = "receipt") {
@@ -509,6 +605,55 @@ async function enableOrResumeWatch() {
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
       error.value = typeof failure === "string" ? failure : "开启值守失败，请重试";
+    }
+  } finally {
+    if (session === current) saving.value = false;
+  }
+}
+
+async function openClearChatModal() {
+  if (counts.value.chat === 0 || saving.value) return;
+  clearChatModalOpen.value = true;
+  await nextTick();
+  if (clearChatCancelBtnRef.value && typeof clearChatCancelBtnRef.value.focus === "function") {
+    clearChatCancelBtnRef.value.focus();
+  }
+}
+
+function closeClearChatModal() {
+  if (saving.value) return;
+  clearChatModalOpen.value = false;
+}
+
+async function confirmClearChat() {
+  if (!session || saving.value) return;
+  const current = session;
+  saving.value = true;
+  error.value = "";
+  try {
+    const res = await batchDismissCommentWatch(
+      current.videoId,
+      { dismissChatAll: true },
+      {
+        signal: current.controller.signal,
+        authUserId: current.actor,
+      }
+    );
+    if (session !== current) return;
+    const dismissedIds = Array.isArray(res?.data?.dismissedIds)
+      ? res.data.dismissedIds.map(String)
+      : [];
+    const count = Number(res?.data?.dismissedCount) || dismissedIds.length;
+    selectedManualIds.clear();
+    clearChatModalOpen.value = false;
+    if (dismissedIds.length > 0) {
+      pushDismissUndoToast(dismissedIds, count);
+    }
+    notifyCommentWatchUpdated();
+    await load(current);
+  } catch (failure) {
+    if (!isAbortError(failure) && session === current) {
+      error.value = typeof failure === "string" ? failure : "清理闲聊失败，请重试";
     }
   } finally {
     if (session === current) saving.value = false;
@@ -812,6 +957,8 @@ function handleDocumentKeydown(event) {
   if (event.key === "Escape") {
     if (batchConfirmOpen.value) {
       batchConfirmOpen.value = false;
+    } else if (clearChatModalOpen.value && !saving.value) {
+      clearChatModalOpen.value = false;
     } else if (stopModalOpen.value && !saving.value) {
       stopModalOpen.value = false;
     }
@@ -832,6 +979,7 @@ watch(
     page.value = 1;
     hidePlayerReplied.value = false;
     historyFilter.value = "all";
+    clearChatModalOpen.value = false;
     stopModalOpen.value = false;
     clearPageSelections();
     expandedReplyIds.clear();
@@ -1004,6 +1152,14 @@ onBeforeUnmount(() => {
             @click="batchDismissSelected('manual')"
           >
             忽略 ({{ selectedManualCount }})
+          </button>
+          <button
+            type="button"
+            class="btn btn-amber-outline btn-sm"
+            :disabled="counts.chat === 0 || saving"
+            @click="openClearChatModal"
+          >
+            清闲聊 ({{ counts.chat }})
           </button>
           <span role="separator" aria-orientation="vertical" class="wb-toolbar-sep" />
           <button
@@ -1273,11 +1429,13 @@ onBeforeUnmount(() => {
               </div>
               <div class="comment-tags">
                 <span
-                  v-if="(item.content || '').length > 600"
-                  class="tag tag-gray"
-                >超长评 (&gt;600字)</span>
+                  v-for="rTag in manualReasonTags(item, true)"
+                  :key="rTag.key"
+                  class="tag"
+                  :class="rTag.cls"
+                  :title="rTag.title || undefined"
+                >{{ rTag.text }}</span>
                 <span v-if="item.playerReplied" class="tag tag-green">播放页已回</span>
-                <span v-else class="tag tag-amber">需人工处理</span>
               </div>
             </div>
 
@@ -1470,6 +1628,13 @@ onBeforeUnmount(() => {
                 <time class="comment-time">{{ formatWatchTime(item.createdAt) }}</time>
               </div>
               <div class="comment-tags">
+                <span
+                  v-for="rTag in manualReasonTags(item, false)"
+                  :key="rTag.key"
+                  class="tag"
+                  :class="rTag.cls"
+                  :title="rTag.title || undefined"
+                >{{ rTag.text }}</span>
                 <span v-if="historySourceLabel(item)" class="tag tag-gray">
                   {{ historySourceLabel(item) }}
                 </span>
@@ -1512,6 +1677,83 @@ onBeforeUnmount(() => {
           下一页
         </button>
       </footer>
+    </div>
+
+    <div
+      v-if="clearChatModalOpen"
+      class="modal-overlay clear-chat-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="clear-chat-modal-title"
+      @click.self="closeClearChatModal"
+    >
+      <div class="dialog-card">
+        <div class="dialog-head">
+          <div>
+            <h2 id="clear-chat-modal-title" class="dialog-title">
+              一键忽略这 {{ counts.chat }} 条纯闲聊？
+            </h2>
+            <div class="dialog-sub">
+              仅移入「已处理」归档，不会向观众公开发出回复
+            </div>
+          </div>
+          <button
+            type="button"
+            class="btn btn-icon"
+            aria-label="关闭窗口"
+            title="关闭"
+            :disabled="saving"
+            @click="closeClearChatModal"
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+        <div class="dialog-body clear-chat-dialog-body">
+          <div class="dialog-notice-box">
+            以下评论均被系统判定为无提问、无批评的纯闲聊，忽略后 <strong>10 秒内可通过右下角按钮一键撤销还原</strong>。
+          </div>
+          <ul v-if="clearChatPreviewItems.length > 0" class="dialog-preview-list">
+            <li
+              v-for="chatItem in clearChatPreviewItems"
+              :key="chatItem.commentId"
+              class="dialog-preview-item"
+            >
+              <span class="tag tag-gray">闲聊</span>
+              <span class="dialog-preview-text">
+                <strong>{{ chatItem.authorNickname || "用户" }}：</strong>{{ chatPreviewExcerpt(chatItem.content) }}
+              </span>
+            </li>
+          </ul>
+          <div v-if="counts.chat > clearChatPreviewItems.length" class="dialog-preview-more">
+            {{
+              clearChatPreviewItems.length > 0
+                ? `另有 ${counts.chat - clearChatPreviewItems.length} 条纯闲聊位于其他分页，确认后将一并移入「已处理」。`
+                : `共 ${counts.chat} 条纯闲聊位于其他分页，确认后将一并移入「已处理」。`
+            }}
+          </div>
+        </div>
+        <div class="dialog-footer">
+          <button
+            ref="clearChatCancelBtnRef"
+            type="button"
+            class="btn"
+            :disabled="saving"
+            @click="closeClearChatModal"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            class="btn btn-primary"
+            :disabled="saving || counts.chat === 0"
+            @click="confirmClearChat"
+          >
+            确认忽略这 {{ counts.chat }} 条
+          </button>
+        </div>
+      </div>
     </div>
 
     <div
@@ -2376,6 +2618,53 @@ onBeforeUnmount(() => {
 .btn-danger-outline:hover:not(:disabled) {
   background: var(--red-soft);
   border-color: #ef867c;
+}
+
+.btn-amber-outline {
+  background: var(--amber-soft);
+  border-color: #f5c26b;
+  color: var(--amber);
+}
+
+.btn-amber-outline:hover:not(:disabled) {
+  background: #fef3c7;
+  border-color: #eab308;
+}
+
+.clear-chat-dialog-body {
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+.dialog-preview-list {
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dialog-preview-item {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  padding: 7px 10px;
+  font-size: 12.5px;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.dialog-preview-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.dialog-preview-more {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-sub);
 }
 
 .empty-state-box {

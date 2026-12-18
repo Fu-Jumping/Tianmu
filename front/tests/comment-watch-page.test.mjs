@@ -280,9 +280,17 @@ test('commentWatch API client preserves 64-bit String IDs, AbortSignal, and maps
 
   assert.equal(api.formatDurationLabel(768), '12:48')
   assert.equal(api.formatRemainingHours('2026-12-19T12:00:00Z', Date.parse('2026-12-18T18:00:00Z')), '18h')
+
+  // Verify PR2 batchDismissCommentWatch object payload forms
+  await api.batchDismissCommentWatch(vid, { dismissChatAll: true }, opts)
+  assert.deepEqual(calls.at(-1).data, { dismissChatAll: true })
+  assert.equal('commentIds' in calls.at(-1).data, false)
+
+  await api.batchDismissCommentWatch(vid, { commentIds: [cid], dismissChatAll: false }, opts)
+  assert.deepEqual(calls.at(-1).data, { commentIds: [cid], dismissChatAll: false })
 })
 
-test('router config and PR1 strict boundary checks omit all PR2/PR3 elements', () => {
+test('router config and PR2 strict boundary checks omit all PR3 elements while allowing PR2 UI', () => {
   const routerSrc = fs.readFileSync(new URL('../src/router/index.js', import.meta.url), 'utf8')
   assert.match(routerSrc, /path:\s*'\/platform\/comment',\s*name:\s*'CommentManage',\s*component:\s*\(\)\s*=>\s*import\('@\/views\/platform\/children\/CommentManagePortal\.vue'\)/)
   assert.match(routerSrc, /path:\s*'\/platform\/comment-watch\/:videoId',\s*name:\s*'CommentWatch',\s*component:\s*\(\)\s*=>\s*import\('@\/views\/platform\/children\/CommentWatchPage\.vue'\),\s*props:\s*true/)
@@ -296,19 +304,27 @@ test('router config and PR1 strict boundary checks omit all PR2/PR3 elements', (
 
   const forbiddenTerms = [
     '值守设置',
+    '单视频微调',
     '微调',
-    '清闲聊',
-    '短语池',
-    'AUTO_AT_CHAT',
-    '自动过滤',
+    '触发词库',
+    '回复短语池',
+    '试跑 3 样例',
     '系统监控·AI',
   ]
 
   for (const rel of filesToCheck) {
     const content = fs.readFileSync(new URL(rel, import.meta.url), 'utf8')
     for (const term of forbiddenTerms) {
-      assert.equal(content.includes(term), false, `Forbidden PR2/PR3 term "${term}" found in ${rel}`)
+      assert.equal(content.includes(term), false, `Forbidden PR3 term "${term}" found in ${rel}`)
     }
+  }
+
+  const watchPageContent = fs.readFileSync(
+    new URL('../src/views/platform/children/CommentWatchPage.vue', import.meta.url),
+    'utf8'
+  )
+  for (const pr2Term of ['清闲聊', '自动过滤', 'AUTO_AT_CHAT', '短语池']) {
+    assert.equal(watchPageContent.includes(pr2Term), true, `Expected PR2 term "${pr2Term}" in CommentWatchPage.vue`)
   }
 })
 
@@ -1242,12 +1258,17 @@ test('CommentWatchPage covers 4 queues, keyboard nav, no batch-send in manual/fa
     await flushUi()
     assert.equal(root.querySelectorAll('.queue-btn')[1].getAttribute('aria-pressed'), 'true')
 
-    // Manual queue checks: NO batch-send, NO clear-chat, >600 char tag, playerReplied gray-out & >80 char collapse/expand
+    // Manual queue checks: NO batch-send, clear-chat disabled when chat=0, >600 char tag, legacy NULL tag, playerReplied gray-out & >80 char collapse/expand
     const manualCmdText = root.querySelector('.wb-command-bar').textContent
     assert.equal(manualCmdText.includes('批量发送'), false)
-    assert.equal(manualCmdText.includes('清闲聊'), false)
+    assert.match(manualCmdText, /清闲聊 \(0\)/)
+    const zeroClearChatBtn = Array.from(root.querySelectorAll('.wb-command-bar button')).find((b) =>
+      b.textContent.includes('清闲聊')
+    )
+    assert.ok(zeroClearChatBtn)
+    assert.equal(zeroClearChatBtn.disabled, true)
     assert.match(root.textContent, /超长评 \(>600字\)/)
-    assert.match(root.textContent, /需人工处理/)
+    assert.match(root.textContent, /历史人工/)
 
     const grayRow = root.querySelector('.comment-row.grayed-out')
     assert.ok(grayRow, 'playerReplied row must stay in-place grayed out')
@@ -1463,6 +1484,704 @@ test('CommentWatchPage covers 4 queues, keyboard nav, no batch-send in manual/fa
     await flushUi()
     assert.equal(router.currentRoute.value.path, '/platform/comment')
     assert.equal(router.currentRoute.value.query.tab, 'watch')
+  } finally {
+    if (app) app.unmount()
+    env.restore()
+  }
+})
+
+test('CommentManagePortal renders watchPrimaryReason badges for REVIEW/MANUAL and 自动过滤 for DISMISSED fast-path items', async () => {
+  const env = installDomEnv()
+  let app = null
+  try {
+    const portalRows = [
+      {
+        itemId: '9101',
+        videoId: '2001',
+        title: '测试视频 A',
+        content: '加我微信领取资料',
+        nickname: '用户1',
+        createdAt: '2026-12-18T08:00:00Z',
+        authorReplyText: null,
+        watchState: 'ACTIVE',
+        watchItemState: 'REVIEW',
+        watchCategory: 'MANUAL',
+        watchPrimaryReason: 'SAFETY',
+      },
+      {
+        itemId: '9102',
+        videoId: '2001',
+        title: '测试视频 A',
+        content: '价格是不是虚标了',
+        nickname: '用户2',
+        createdAt: '2026-12-18T08:01:00Z',
+        authorReplyText: null,
+        watchState: 'ACTIVE',
+        watchItemState: 'REVIEW',
+        watchCategory: 'MANUAL',
+        watchPrimaryReason: 'NEGATIVE',
+      },
+      {
+        itemId: '9103',
+        videoId: '2001',
+        title: '测试视频 A',
+        content: '请问续航几小时？',
+        nickname: '用户3',
+        createdAt: '2026-12-18T08:02:00Z',
+        authorReplyText: null,
+        watchState: 'ACTIVE',
+        watchItemState: 'REVIEW',
+        watchCategory: 'MANUAL',
+        watchPrimaryReason: 'QUESTION',
+      },
+      {
+        itemId: '9104',
+        videoId: '2001',
+        title: '测试视频 A',
+        content: '前排打卡留名',
+        nickname: '用户4',
+        createdAt: '2026-12-18T08:03:00Z',
+        authorReplyText: null,
+        watchState: 'ACTIVE',
+        watchItemState: 'REVIEW',
+        watchCategory: 'MANUAL',
+        watchPrimaryReason: 'CHAT',
+      },
+      {
+        itemId: '9105',
+        videoId: '2001',
+        title: '测试视频 A',
+        content: '模型超时未判定评论',
+        nickname: '用户5',
+        createdAt: '2026-12-18T08:04:00Z',
+        authorReplyText: null,
+        watchState: 'ACTIVE',
+        watchItemState: 'REVIEW',
+        watchCategory: 'MANUAL',
+        watchPrimaryReason: 'UNDECIDED',
+      },
+      {
+        itemId: '9106',
+        videoId: '2001',
+        title: '测试视频 A',
+        content: '@小明 快来看',
+        nickname: '用户6',
+        createdAt: '2026-12-18T08:05:00Z',
+        authorReplyText: null,
+        watchState: 'ACTIVE',
+        watchItemState: 'DISMISSED',
+        watchCategory: 'MANUAL',
+        watchPrimaryReason: 'AUTO_AT_CHAT',
+      },
+      {
+        itemId: '9107',
+        videoId: '2001',
+        title: '测试视频 A',
+        content: '已三连',
+        nickname: '用户7',
+        createdAt: '2026-12-18T08:06:00Z',
+        authorReplyText: null,
+        watchState: 'ACTIVE',
+        watchItemState: 'DISMISSED',
+        watchCategory: 'THANKS',
+        watchPrimaryReason: 'FAST_PRAISE_IGNORE',
+      },
+    ]
+
+    const api = loadApiModule((cfg) => {
+      if (cfg.url === '/creator/comment-watch/videos') {
+        return Promise.resolve({
+          code: 200,
+          data: {
+            available: true,
+            summary: {
+              activeVideoCount: 1,
+              totalPendingCount: 5,
+              totalFailedCount: 0,
+              totalManualCount: 5,
+              totalDraftCount: 0,
+            },
+            items: [],
+          },
+        })
+      }
+      if (cfg.url === '/creator/videos') {
+        return Promise.resolve({ code: 200, data: { items: [], hasMore: false } })
+      }
+      if (cfg.url === '/creator/feedback') {
+        return Promise.resolve({ code: 200, data: { items: portalRows, hasMore: false } })
+      }
+      return Promise.resolve({ code: 200, data: {} })
+    })
+
+    const userState = Vue.reactive({ isLogin: true, user: { userId: '101' } })
+    const CommentManagePortal = loadVueSfc('../src/views/platform/children/CommentManagePortal.vue', {
+      vue: Vue,
+      'vue-router': VueRouter,
+      'element-plus': { ElMessage: { success() {}, error() {} } },
+      '@/store/user': { useUserStore: () => userState },
+      '@/lib/media': { mediaUrl: (v) => v },
+      '@/api/commentWatch': api,
+    })
+
+    const router = VueRouter.createRouter({
+      history: VueRouter.createMemoryHistory(),
+      routes: [
+        { path: '/platform/comment', name: 'CommentManage', component: CommentManagePortal },
+        { path: '/platform/comment-watch/:videoId', name: 'CommentWatch', component: { render: () => Vue.h('div', 'wb') } },
+        { path: '/platform/manuscripts', component: { render: () => Vue.h('div', 'ms') } },
+      ],
+    })
+    await router.push('/platform/comment')
+    await router.isReady()
+
+    app = Vue.createApp({ render: () => Vue.h(VueRouter.RouterView) })
+    app.use(router)
+    const root = document.getElementById('root')
+    app.mount(root)
+    await flushUi()
+
+    const trList = Array.from(root.querySelectorAll('tbody tr'))
+    assert.equal(trList.length, 7)
+
+    const expectedBadges = [
+      ['tag-red', '安全拦截'],
+      ['tag-red', '负面争议'],
+      ['tag-amber', '含提问'],
+      ['tag-gray', '闲聊'],
+      ['tag-amber', '需人工'],
+      ['tag-gray', '自动过滤'],
+      ['tag-gray', '自动过滤'],
+    ]
+
+    expectedBadges.forEach(([cls, text], idx) => {
+      const badge = trList[idx].querySelector('.video-badge-row .tag')
+      assert.ok(badge, `Row ${idx} should render watch badge`)
+      assert.equal(badge.textContent.trim(), text)
+      assert.ok(badge.classList.contains(cls), `Row ${idx} badge expected class ${cls}`)
+    })
+  } finally {
+    if (app) app.unmount()
+    env.restore()
+  }
+})
+
+test('CommentWatchPage PR2: 5 short-reason dual-tags + P0 历史人工, 清闲聊 (N) modal with auto-focused 取消 & 10s batch-undo, 短语池 ¥0 draft source, and 已处理 6-filter 自动过滤 view', async () => {
+  const env = installDomEnv()
+  let app = null
+  try {
+    const calls = []
+    let watchUpdatedEvents = 0
+    window.addEventListener('echoframe:watch-updated', () => { watchUpdatedEvents += 1 })
+
+    let manualItems = [
+      {
+        commentId: '701',
+        content: '加我私信发低价链接，顺便问下续航多久？' + '长'.repeat(600),
+        state: 'REVIEW',
+        category: 'MANUAL',
+        primaryReason: 'SAFETY',
+        secondaryReason: 'QUESTION',
+        draft: null,
+        approvedText: null,
+        authorNickname: '广告提问者',
+        createdAt: '2026-12-18T07:00:00Z',
+        playerReplied: false,
+      },
+      {
+        commentId: '702',
+        content: '同芯片贵了一倍，是不是虚高？',
+        state: 'REVIEW',
+        category: 'MANUAL',
+        primaryReason: 'NEGATIVE',
+        secondaryReason: 'NEGATIVE',
+        draft: null,
+        approvedText: null,
+        authorNickname: '阿哲同学',
+        createdAt: '2026-12-18T06:50:00Z',
+        playerReplied: false,
+      },
+      {
+        commentId: '703',
+        content: '老哥能对比下去年一代的佩戴压头感吗？',
+        state: 'REVIEW',
+        category: 'MANUAL',
+        primaryReason: null,
+        secondaryReason: null,
+        draft: null,
+        approvedText: null,
+        authorNickname: '晓峰老观众',
+        createdAt: '2026-12-12T06:40:00Z',
+        playerReplied: false,
+      },
+      {
+        commentId: '704',
+        content: '短评但模型响应超时退回人工',
+        state: 'REVIEW',
+        category: 'MANUAL',
+        primaryReason: 'UNDECIDED',
+        secondaryReason: null,
+        draft: null,
+        approvedText: null,
+        authorNickname: '路人丁',
+        createdAt: '2026-12-18T06:30:00Z',
+        playerReplied: false,
+      },
+      {
+        commentId: '705',
+        content: '评'.repeat(610),
+        state: 'REVIEW',
+        category: 'MANUAL',
+        primaryReason: 'UNDECIDED',
+        secondaryReason: null,
+        draft: null,
+        approvedText: null,
+        authorNickname: '长评发烧友',
+        createdAt: '2026-12-18T06:20:00Z',
+        playerReplied: false,
+      },
+      {
+        commentId: '706',
+        content: '路过打个卡，前排占座～',
+        state: 'REVIEW',
+        category: 'MANUAL',
+        primaryReason: 'CHAT',
+        secondaryReason: null,
+        draft: null,
+        approvedText: null,
+        authorNickname: '摸鱼打卡人',
+        createdAt: '2026-12-18T06:10:00Z',
+        playerReplied: false,
+      },
+      {
+        commentId: '707',
+        content: '先插个眼，下班回家慢慢看。',
+        state: 'REVIEW',
+        category: 'MANUAL',
+        primaryReason: 'CHAT',
+        secondaryReason: null,
+        draft: null,
+        approvedText: null,
+        authorNickname: '深夜刷机党',
+        createdAt: '2026-12-18T06:05:00Z',
+        playerReplied: false,
+      },
+    ]
+    let totalChatCount = 3
+
+    const draftItems = [
+      {
+        commentId: '801',
+        content: '讲得真好！',
+        state: 'REVIEW',
+        category: 'THANKS',
+        primaryReason: 'FAST_PRAISE_POOL',
+        secondaryReason: null,
+        draft: '感谢观看和认可～',
+        approvedText: null,
+        authorNickname: '小陈',
+        createdAt: '2026-12-18T07:10:00Z',
+        playerReplied: false,
+      },
+      {
+        commentId: '802',
+        content: '谢谢分享',
+        state: 'REVIEW',
+        category: 'THANKS',
+        primaryReason: null,
+        secondaryReason: null,
+        draft: '谢谢支持！',
+        approvedText: null,
+        authorNickname: '小北',
+        createdAt: '2026-12-18T07:08:00Z',
+        playerReplied: false,
+      },
+      {
+        commentId: '803',
+        content: '这套地铁对比录音真的很有参考价值！',
+        state: 'REVIEW',
+        category: 'SUGGESTED',
+        primaryReason: null,
+        secondaryReason: null,
+        draft: '实测有帮到你就好，欢迎多交流！',
+        approvedText: null,
+        authorNickname: '周同学',
+        createdAt: '2026-12-18T07:06:00Z',
+        playerReplied: false,
+      },
+    ]
+
+    const allHistoryItems = [
+      {
+        commentId: '851',
+        content: '@小李 快来看这个评测',
+        state: 'DISMISSED',
+        category: 'MANUAL',
+        primaryReason: 'AUTO_AT_CHAT',
+        secondaryReason: null,
+        authorNickname: '热心老王',
+        createdAt: '2026-12-18T05:50:00Z',
+        playerReplied: false,
+      },
+      {
+        commentId: '852',
+        content: '已三连',
+        state: 'DISMISSED',
+        category: 'THANKS',
+        primaryReason: 'FAST_PRAISE_IGNORE',
+        secondaryReason: null,
+        authorNickname: '纯水赞观众',
+        createdAt: '2026-12-18T05:45:00Z',
+        playerReplied: false,
+      },
+      {
+        commentId: '853',
+        content: '收藏了！',
+        state: 'SENT',
+        category: 'THANKS',
+        primaryReason: 'FAST_PRAISE_POOL',
+        secondaryReason: null,
+        approvedText: '感谢点赞收藏！',
+        authorNickname: '短语池观众',
+        createdAt: '2026-12-18T05:40:00Z',
+        playerReplied: false,
+      },
+      {
+        commentId: '854',
+        content: '太贵了吧，到底值不值？',
+        state: 'DISMISSED',
+        category: 'MANUAL',
+        primaryReason: 'NEGATIVE',
+        secondaryReason: 'QUESTION',
+        authorNickname: '争议观众',
+        createdAt: '2026-12-18T05:35:00Z',
+        playerReplied: false,
+      },
+      {
+        commentId: '855',
+        content: '早期无细分原因人工归档',
+        state: 'DISMISSED',
+        category: 'MANUAL',
+        primaryReason: null,
+        secondaryReason: null,
+        authorNickname: '老观众',
+        createdAt: '2026-12-10T05:30:00Z',
+        playerReplied: false,
+      },
+    ]
+
+    let clearedChatStash = []
+
+    const api = loadApiModule((cfg) => {
+      calls.push(cfg)
+      if (cfg.url === '/creator/videos/9002/comment-watch' && cfg.method === 'GET') {
+        const reqTab = cfg.params.tab
+        const activeTab = reqTab === 'auto' ? 'manual' : reqTab
+        let list = []
+        if (activeTab === 'manual') {
+          list = manualItems
+        } else if (activeTab === 'draft') {
+          list = draftItems
+        } else if (activeTab === 'history') {
+          if (cfg.params.historyFilter === 'auto_filtered') {
+            list = allHistoryItems.filter(
+              (it) =>
+                it.state === 'DISMISSED' &&
+                (it.primaryReason === 'AUTO_AT_CHAT' || it.primaryReason === 'FAST_PRAISE_IGNORE')
+            )
+          } else {
+            list = allHistoryItems
+          }
+        }
+        return Promise.resolve({
+          code: 200,
+          data: {
+            available: true,
+            videoTitle: 'PR2 原因双标签与清闲聊验证视频',
+            published: true,
+            state: 'ACTIVE',
+            endsAt: new Date(Date.now() + 24 * 3600000).toISOString(),
+            activeTab,
+            counts: {
+              failed: 0,
+              manual: manualItems.length + Math.max(0, totalChatCount - manualItems.filter((x) => x.primaryReason === 'CHAT').length),
+              draft: draftItems.length,
+              history: allHistoryItems.length,
+              pending: manualItems.length + draftItems.length,
+              chat: totalChatCount,
+            },
+            activeBatches: [],
+            hasMore: totalChatCount > 2,
+            page: cfg.params.page || 1,
+            items: list,
+          },
+        })
+      }
+      if (cfg.url === '/creator/videos/9002/comment-watch/batch-dismiss' && cfg.method === 'POST') {
+        if (cfg.data.dismissChatAll === true) {
+          clearedChatStash = manualItems.filter((x) => x.primaryReason === 'CHAT')
+          manualItems = manualItems.filter((x) => x.primaryReason !== 'CHAT')
+          totalChatCount = 0
+          return Promise.resolve({
+            code: 200,
+            data: {
+              dismissedCount: 3,
+              dismissedIds: ['706', '707', '708'],
+            },
+          })
+        }
+        return Promise.resolve({ code: 200, data: { dismissedCount: 0, dismissedIds: [] } })
+      }
+      if (cfg.url === '/creator/videos/9002/comment-watch/batch-undo' && cfg.method === 'POST') {
+        if (cfg.data.opType === 'dismiss') {
+          manualItems = [...manualItems, ...clearedChatStash]
+          clearedChatStash = []
+          totalChatCount = 3
+          return Promise.resolve({
+            code: 200,
+            data: { revertedCount: cfg.data.commentIds.length, alreadySentCount: 0 },
+          })
+        }
+      }
+      return Promise.resolve({ code: 200, data: true })
+    })
+
+    const userState = Vue.reactive({ isLogin: true, user: { userId: '101' } })
+    const CommentWatchPage = loadVueSfc('../src/views/platform/children/CommentWatchPage.vue', {
+      vue: Vue,
+      'vue-router': VueRouter,
+      '@/store/user': { useUserStore: () => userState },
+      '@/api/commentWatch': api,
+    })
+
+    const router = VueRouter.createRouter({
+      history: VueRouter.createMemoryHistory(),
+      routes: [
+        { path: '/platform/comment-watch/:videoId', name: 'CommentWatch', component: CommentWatchPage, props: true },
+      ],
+    })
+    await router.push('/platform/comment-watch/9002')
+    await router.isReady()
+
+    app = Vue.createApp({ render: () => Vue.h(VueRouter.RouterView) })
+    app.use(router)
+    const root = document.getElementById('root')
+    app.mount(root)
+    await flushUi()
+
+    // 1. Verify 5 short-reason dual tags, deduplication, max-2 cap, and P0 NULL 历史人工 badge
+    const manualRows = Array.from(root.querySelectorAll('.comment-row'))
+    assert.equal(manualRows.length, 7)
+
+    // Row 0: SAFETY + QUESTION + >600 chars -> strictly capped at 2 tags: 安全拦截 (tag-red) & 含提问 (tag-amber)
+    const r0Tags = Array.from(manualRows[0].querySelectorAll('.comment-tags .tag'))
+    assert.equal(r0Tags.length, 2)
+    assert.equal(r0Tags[0].textContent.trim(), '安全拦截')
+    assert.ok(r0Tags[0].classList.contains('tag-red'))
+    assert.equal(r0Tags[1].textContent.trim(), '含提问')
+    assert.ok(r0Tags[1].classList.contains('tag-amber'))
+
+    // Row 1: NEGATIVE + duplicate NEGATIVE -> deduplicated to 1 tag: 负面争议 (tag-red)
+    const r1Tags = Array.from(manualRows[1].querySelectorAll('.comment-tags .tag'))
+    assert.equal(r1Tags.length, 1)
+    assert.equal(r1Tags[0].textContent.trim(), '负面争议')
+    assert.ok(r1Tags[0].classList.contains('tag-red'))
+
+    // Row 2: P0 NULL primaryReason -> 历史人工 (tag-gray) with title="历史人工项（未细分原因）"
+    const r2Tags = Array.from(manualRows[2].querySelectorAll('.comment-tags .tag'))
+    assert.equal(r2Tags.length, 1)
+    assert.equal(r2Tags[0].textContent.trim(), '历史人工')
+    assert.ok(r2Tags[0].classList.contains('tag-gray'))
+    assert.equal(r2Tags[0].getAttribute('title'), '历史人工项（未细分原因）')
+
+    // Row 3: UNDECIDED (<=600 chars) -> 系统未判定 (tag-gray)
+    const r3Tags = Array.from(manualRows[3].querySelectorAll('.comment-tags .tag'))
+    assert.equal(r3Tags.length, 1)
+    assert.equal(r3Tags[0].textContent.trim(), '系统未判定')
+    assert.ok(r3Tags[0].classList.contains('tag-gray'))
+
+    // Row 4: UNDECIDED (>600 chars) -> merged into single 超长评 (>600字) (tag-gray)
+    const r4Tags = Array.from(manualRows[4].querySelectorAll('.comment-tags .tag'))
+    assert.equal(r4Tags.length, 1)
+    assert.equal(r4Tags[0].textContent.trim(), '超长评 (>600字)')
+    assert.ok(r4Tags[0].classList.contains('tag-gray'))
+
+    // Row 5: CHAT -> 闲聊 (tag-gray)
+    const r5Tags = Array.from(manualRows[5].querySelectorAll('.comment-tags .tag'))
+    assert.equal(r5Tags.length, 1)
+    assert.equal(r5Tags[0].textContent.trim(), '闲聊')
+    assert.ok(r5Tags[0].classList.contains('tag-gray'))
+
+    // 2. Pre-select row 0, then test 清闲聊 (3) button & confirmation modal
+    const row0Checkbox = manualRows[0].querySelector('input[type="checkbox"]')
+    row0Checkbox.checked = true
+    row0Checkbox.dispatchEvent(new Event('change'))
+    await flushUi()
+    assert.match(root.querySelector('.wb-command-bar').textContent, /忽略 \(1\)/)
+
+    const clearChatBtn = Array.from(root.querySelectorAll('.wb-command-bar button')).find((b) =>
+      b.textContent.includes('清闲聊')
+    )
+    assert.ok(clearChatBtn)
+    assert.equal(clearChatBtn.textContent.trim(), '清闲聊 (3)')
+    assert.ok(clearChatBtn.classList.contains('btn-amber-outline'))
+    assert.equal(clearChatBtn.disabled, false)
+
+    // Open modal -> verify ARIA attributes, title, subtitle, notice, preview list, cross-page note, and safe focus on 取消
+    clearChatBtn.click()
+    await flushUi()
+
+    let chatModal = root.querySelector('.clear-chat-modal')
+    assert.ok(chatModal)
+    assert.equal(chatModal.getAttribute('role'), 'dialog')
+    assert.equal(chatModal.getAttribute('aria-modal'), 'true')
+    assert.equal(chatModal.getAttribute('aria-labelledby'), 'clear-chat-modal-title')
+    assert.equal(
+      chatModal.querySelector('#clear-chat-modal-title').textContent.trim(),
+      '一键忽略这 3 条纯闲聊？'
+    )
+    assert.match(chatModal.textContent, /仅移入「已处理」归档，不会向观众公开发出回复/)
+    assert.match(
+      chatModal.textContent,
+      /以下评论均被系统判定为无提问、无批评的纯闲聊，忽略后 10 秒内可通过右下角按钮一键撤销还原。/
+    )
+
+    const previewItems = Array.from(chatModal.querySelectorAll('.dialog-preview-item'))
+    assert.equal(previewItems.length, 2)
+    assert.match(previewItems[0].textContent, /闲聊/)
+    assert.match(previewItems[0].textContent, /摸鱼打卡人：路过打个卡，前排占座～/)
+    assert.match(previewItems[1].textContent, /深夜刷机党：先插个眼，下班回家慢慢看。/)
+    assert.match(chatModal.querySelector('.dialog-preview-more').textContent, /另有 1 条纯闲聊位于其他分页/)
+
+    // Default safe focus lands on 取消
+    assert.ok(document.activeElement)
+    assert.equal(document.activeElement.textContent.trim(), '取消')
+
+    // Escape closes modal
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushUi()
+    assert.equal(root.querySelector('.clear-chat-modal'), null)
+
+    // Re-open & click backdrop closes modal
+    clearChatBtn.click()
+    await flushUi()
+    chatModal = root.querySelector('.clear-chat-modal')
+    chatModal.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushUi()
+    assert.equal(root.querySelector('.clear-chat-modal'), null)
+
+    // Re-open & confirm clear-chat
+    clearChatBtn.click()
+    await flushUi()
+    chatModal = root.querySelector('.clear-chat-modal')
+    const confirmClearBtn = Array.from(chatModal.querySelectorAll('button')).find((b) =>
+      b.textContent.includes('确认忽略这 3 条')
+    )
+    assert.ok(confirmClearBtn)
+    const eventsBeforeClear = watchUpdatedEvents
+    confirmClearBtn.click()
+    await flushUi()
+
+    // Modal closed, API received { dismissChatAll: true }, selectedManualIds cleared, count now 0 (disabled)
+    assert.equal(root.querySelector('.clear-chat-modal'), null)
+    const clearCall = calls.find(
+      (c) => c.url === '/creator/videos/9002/comment-watch/batch-dismiss' && c.method === 'POST'
+    )
+    assert.ok(clearCall)
+    assert.deepEqual(clearCall.data, { dismissChatAll: true })
+    assert.match(root.querySelector('.wb-command-bar').textContent, /忽略 \(0\)/)
+    const afterClearBtn = Array.from(root.querySelectorAll('.wb-command-bar button')).find((b) =>
+      b.textContent.includes('清闲聊')
+    )
+    assert.equal(afterClearBtn.textContent.trim(), '清闲聊 (0)')
+    assert.equal(afterClearBtn.disabled, true)
+    assert.ok(watchUpdatedEvents > eventsBeforeClear)
+
+    // 10s undo toast restores all 3 chat items via batch-undo (opType='dismiss')
+    const undoToast = Array.from(root.querySelectorAll('.wb-toast-stack .toast-undo')).find((t) =>
+      t.textContent.includes('已忽略 3 条记录')
+    )
+    assert.ok(undoToast)
+    Array.from(undoToast.querySelectorAll('button'))
+      .find((b) => b.textContent.trim() === '撤销')
+      .click()
+    await flushUi()
+
+    const undoCall = calls.find(
+      (c) => c.url === '/creator/videos/9002/comment-watch/batch-undo' && c.method === 'POST'
+    )
+    assert.ok(undoCall)
+    assert.deepEqual(undoCall.data, {
+      commentIds: ['706', '707', '708'],
+      opType: 'dismiss',
+    })
+    const restoredClearBtn = Array.from(root.querySelectorAll('.wb-command-bar button')).find((b) =>
+      b.textContent.includes('清闲聊')
+    )
+    assert.equal(restoredClearBtn.textContent.trim(), '清闲聊 (3)')
+    assert.equal(restoredClearBtn.disabled, false)
+
+    // 3. Switch to AI 待确认 queue -> verify 短语池 ¥0 vs 内置规则 vs AI 拟稿
+    root.querySelectorAll('.queue-btn')[2].click()
+    await flushUi()
+    const dRows = Array.from(root.querySelectorAll('.comment-row'))
+    assert.equal(dRows.length, 3)
+    const d0Tag = dRows[0].querySelector('.comment-tags .tag')
+    assert.equal(d0Tag.textContent.trim(), '短语池 ¥0')
+    assert.ok(d0Tag.classList.contains('tag-green'))
+    const d1Tag = dRows[1].querySelector('.comment-tags .tag')
+    assert.equal(d1Tag.textContent.trim(), '内置规则')
+    assert.ok(d1Tag.classList.contains('tag-green'))
+    const d2Tag = dRows[2].querySelector('.comment-tags .tag')
+    assert.equal(d2Tag.textContent.trim(), 'AI 拟稿')
+    assert.ok(d2Tag.classList.contains('tag-gray'))
+
+    // 4. Switch to 已处理 queue -> verify 6-option filter bar + 自动过滤 filter & labels
+    root.querySelectorAll('.queue-btn')[3].click()
+    await flushUi()
+    const histFilterBtns = Array.from(root.querySelectorAll('.history-subfilter-bar .seg-btn'))
+    assert.deepEqual(
+      histFilterBtns.map((b) => b.textContent.trim()),
+      ['全部', '待发送', '已发送', '已忽略', '自动过滤', '已失效']
+    )
+
+    // Click 自动过滤
+    histFilterBtns[4].click()
+    await flushUi()
+    assert.equal(calls.at(-1).params.historyFilter, 'auto_filtered')
+    const autoFilteredRows = Array.from(root.querySelectorAll('.comment-row'))
+    assert.equal(autoFilteredRows.length, 2)
+
+    // AUTO_AT_CHAT row: source 'AUTO_AT_CHAT · ¥0' + state '自动过滤 · 纯@好友' (no extra reason tags)
+    const af0Tags = Array.from(autoFilteredRows[0].querySelectorAll('.comment-tags .tag'))
+    assert.deepEqual(
+      af0Tags.map((t) => t.textContent.trim()),
+      ['AUTO_AT_CHAT · ¥0', '自动过滤 · 纯@好友']
+    )
+
+    // FAST_PRAISE_IGNORE row: source '纯水赞直通 · ¥0' + state '自动过滤 · 纯水赞'
+    const af1Tags = Array.from(autoFilteredRows[1].querySelectorAll('.comment-tags .tag'))
+    assert.deepEqual(
+      af1Tags.map((t) => t.textContent.trim()),
+      ['纯水赞直通 · ¥0', '自动过滤 · 纯水赞']
+    )
+
+    // Click 全部 -> verify FAST_PRAISE_POOL source ('短语池 ¥0'), MANUAL dual reason tags, and legacy 历史人工 in history
+    histFilterBtns[0].click()
+    await flushUi()
+    const allHistRows = Array.from(root.querySelectorAll('.comment-row'))
+    assert.equal(allHistRows.length, 5)
+    assert.deepEqual(
+      Array.from(allHistRows[2].querySelectorAll('.comment-tags .tag')).map((t) => t.textContent.trim()),
+      ['短语池 ¥0', '已发送']
+    )
+    assert.deepEqual(
+      Array.from(allHistRows[3].querySelectorAll('.comment-tags .tag')).map((t) => t.textContent.trim()),
+      ['负面争议', '含提问', '人工处理', '已忽略']
+    )
+    const legacyHistTag = allHistRows[4].querySelector('.comment-tags .tag')
+    assert.equal(legacyHistTag.textContent.trim(), '历史人工')
+    assert.equal(legacyHistTag.getAttribute('title'), '历史人工项（未细分原因）')
   } finally {
     if (app) app.unmount()
     env.restore()

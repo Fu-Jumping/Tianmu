@@ -59,7 +59,11 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
         long commentId = snowflake.nextId();
         CommentResponse response = createAuthorComment(createCommentRequest, commentId);
         if (createCommentRequest.getParentCommentId() == null || createCommentRequest.getParentCommentId() == 0L) {
-            commentWatchInbox.capture(createCommentRequest.getVideoId(), commentId, createCommentRequest.getUserId());
+            commentWatchInbox.capture(
+                createCommentRequest.getVideoId(),
+                commentId,
+                createCommentRequest.getUserId(),
+                createCommentRequest.getContent());
         }
         return response;
     }

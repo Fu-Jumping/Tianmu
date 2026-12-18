@@ -1,0 +1,334 @@
+package com.orangecode.tianmu.application;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/**
+ * Stateless rule-based fast path evaluated on comment capture before model triage.
+ */
+public final class CommentWatchFastPath {
+    public static final String MODE_PHRASE_POOL = "PHRASE_POOL";
+    public static final String MODE_IGNORE = "IGNORE";
+    public static final String MODE_MODEL = "MODEL";
+
+    public enum Action {
+        PASS_TO_MODEL,
+        AUTO_AT_CHAT,
+        FAST_PRAISE_IGNORE,
+        FAST_PRAISE_POOL
+    }
+
+    public record CreatorFastConfig(
+            String fastPraiseMode,
+            Set<String> disabledBuiltinWords,
+            Set<String> customPraiseWords,
+            List<String> replyPool,
+            boolean autoFilterAtChat,
+            List<String> customBanWords) {
+        public CreatorFastConfig {
+            fastPraiseMode = normalizeMode(fastPraiseMode);
+            disabledBuiltinWords = copyNonNullSet(disabledBuiltinWords);
+            customPraiseWords = copyNonNullSet(customPraiseWords);
+            replyPool = copyNonNullList(replyPool);
+            customBanWords = copyNonNullList(customBanWords);
+        }
+
+        public static CreatorFastConfig defaults() {
+            return new CreatorFastConfig(
+                MODE_PHRASE_POOL,
+                Set.of(),
+                Set.of(),
+                DEFAULT_REPLY_POOL,
+                false,
+                List.of());
+        }
+    }
+
+    public record Decision(Action action, String draft) {}
+
+    public static final Set<String> BUILTIN_PRAISE_WORDS = Set.of(
+        "讲得真好", "讲得好", "讲得太好了", "太好了", "收藏了",
+        "已收藏", "三连了", "已三连", "支持", "支持up",
+        "支持一下", "感谢分享", "谢谢分享", "谢谢up", "学到了",
+        "太强了", "好厉害", "赞", "点赞", "好棒",
+        "辛苦了", "干货满满", "催更", "快更新", "已关注"
+    );
+
+    public static final List<String> DEFAULT_REPLY_POOL = List.of(
+        "谢谢支持！",
+        "感谢观看和认可～",
+        "收到，后面继续加油！",
+        "感谢点赞收藏！",
+        "哈哈谢谢鼓励！"
+    );
+
+    private static final List<String> QUESTION_WORDS = List.of(
+        "吗", "么", "呢", "怎么", "怎样", "多少", "哪", "谁",
+        "为什么", "啥", "求问", "请问", "能不能", "可以吗", "行吗"
+    );
+
+    private static final List<String> NEGATIVE_WORDS = List.of(
+        "不", "别", "没", "差", "假", "坑", "贵", "智商税",
+        "踩雷", "翻车", "避雷", "恰饭", "广告", "退钱", "退款",
+        "呵呵", "真行", "服了", "笑死我了才怪"
+    );
+
+    private static final Set<String> AT_CHAT_FILLERS = Set.of(
+        "快看", "来看", "来看这个", "看这个", "来看看", "来学",
+        "快来看", "看下", "看看", "看", "蹲", "在吗"
+    );
+
+    private static final Pattern AT_MENTION_PATTERN =
+        Pattern.compile("@[^\\s@，,。.！!？?：:；;、~～()（）【】]+");
+    private static final Pattern BRACKET_EMOTE_PATTERN =
+        Pattern.compile("\\[[^\\[\\]\\r\\n]+\\]");
+    private static final Pattern PUNCTUATION_AND_SPACE =
+        Pattern.compile("[\\s\\p{Z}\\p{P}~～]+");
+
+    private static final String PRAISE_STRIP_CHARS = "~～!！.。…·,，、/（）()";
+
+    private CommentWatchFastPath() {
+    }
+
+    public static Decision evaluate(long commentId, String content, CreatorFastConfig config) {
+        return evaluate(commentId, content, config, List.of());
+    }
+
+    public static Decision evaluate(long commentId, String content, CreatorFastConfig config,
+                                    Collection<String> videoBanWords) {
+        CreatorFastConfig effective = config == null ? CreatorFastConfig.defaults() : config;
+        List<String> mergedBanWords = mergeBanWords(effective.customBanWords(), videoBanWords);
+
+        if (hasNegativeSafetyLock(content, mergedBanWords)) {
+            return new Decision(Action.PASS_TO_MODEL, null);
+        }
+
+        if (effective.autoFilterAtChat() && isPureAtChat(content)) {
+            return new Decision(Action.AUTO_AT_CHAT, null);
+        }
+
+        String mode = normalizeMode(effective.fastPraiseMode());
+        if (MODE_MODEL.equals(mode)) {
+            return new Decision(Action.PASS_TO_MODEL, null);
+        }
+
+        String cleaned = cleanForPraiseMatch(content);
+        if (cleaned.isEmpty()) {
+            return new Decision(Action.PASS_TO_MODEL, null);
+        }
+
+        Set<String> effectiveWords = effectivePraiseWords(effective);
+        if (!effectiveWords.contains(cleaned)) {
+            return new Decision(Action.PASS_TO_MODEL, null);
+        }
+
+        if (MODE_IGNORE.equals(mode)) {
+            return new Decision(Action.FAST_PRAISE_IGNORE, null);
+        }
+
+        List<String> pool = selectReplyPool(effective.replyPool());
+        String phrase = pool.get(Math.floorMod(commentId, pool.size()));
+        if (phrase.isEmpty() || phrase.length() > 100
+                || CommentWatchGuard.hasUnsafeDraft(phrase, mergedBanWords)) {
+            return new Decision(Action.PASS_TO_MODEL, null);
+        }
+        return new Decision(Action.FAST_PRAISE_POOL, phrase);
+    }
+
+    public static boolean hasNegativeSafetyLock(String content, Collection<String> banWords) {
+        if (content == null || content.isBlank() || content.length() > 600) {
+            return true;
+        }
+        if (content.indexOf('?') >= 0 || content.indexOf('？') >= 0) {
+            return true;
+        }
+        for (String word : QUESTION_WORDS) {
+            if (content.contains(word)) {
+                return true;
+            }
+        }
+        for (String word : NEGATIVE_WORDS) {
+            if (content.contains(word)) {
+                return true;
+            }
+        }
+        return CommentWatchGuard.isPromptInjectionAttempt(content)
+            || CommentWatchGuard.hasUnsafeDraft(content)
+            || CommentWatchGuard.containsBanWord(content, banWords);
+    }
+
+    public static String cleanForPraiseMatch(String content) {
+        if (content == null || content.isEmpty()) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder(content.length());
+        int i = 0;
+        while (i < content.length()) {
+            int cp = content.codePointAt(i);
+            i += Character.charCount(cp);
+            if (Character.isWhitespace(cp) || Character.isSpaceChar(cp)) {
+                continue;
+            }
+            if (isEmojiOrJoiner(cp)) {
+                continue;
+            }
+            if (cp < 0x10000 && PRAISE_STRIP_CHARS.indexOf((char) cp) >= 0) {
+                continue;
+            }
+            if (cp >= 'A' && cp <= 'Z') {
+                out.append((char) (cp + ('a' - 'A')));
+            } else {
+                out.appendCodePoint(cp);
+            }
+        }
+        return out.toString();
+    }
+
+    private static boolean isPureAtChat(String content) {
+        if (!AT_MENTION_PATTERN.matcher(content).find()) {
+            return false;
+        }
+        String stripped = AT_MENTION_PATTERN.matcher(content).replaceAll("");
+        stripped = BRACKET_EMOTE_PATTERN.matcher(stripped).replaceAll("");
+        stripped = stripEmojiAndJoiners(stripped);
+        stripped = PUNCTUATION_AND_SPACE.matcher(stripped).replaceAll("");
+        return stripped.isEmpty() || AT_CHAT_FILLERS.contains(stripped);
+    }
+
+    private static String stripEmojiAndJoiners(String text) {
+        StringBuilder out = new StringBuilder(text.length());
+        int i = 0;
+        while (i < text.length()) {
+            int cp = text.codePointAt(i);
+            i += Character.charCount(cp);
+            if (!isEmojiOrJoiner(cp)) {
+                out.appendCodePoint(cp);
+            }
+        }
+        return out.toString();
+    }
+
+    private static boolean isEmojiOrJoiner(int cp) {
+        if (cp == 0x200D || cp == 0x200C || cp == 0xFE0E || cp == 0xFE0F || cp == 0x20E3) {
+            return true;
+        }
+        if ((cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0xE0100 && cp <= 0xE01EF)) {
+            return true;
+        }
+        if ((cp >= 0x1F000 && cp <= 0x1FAFF)
+                || (cp >= 0x2600 && cp <= 0x27BF)
+                || (cp >= 0x2300 && cp <= 0x23FF)
+                || (cp >= 0x2B00 && cp <= 0x2BFF)) {
+            return true;
+        }
+        int type = Character.getType(cp);
+        return type == Character.OTHER_SYMBOL || type == Character.MODIFIER_SYMBOL;
+    }
+
+    private static Set<String> effectivePraiseWords(CreatorFastConfig config) {
+        Set<String> disabled = new LinkedHashSet<>();
+        for (String word : config.disabledBuiltinWords()) {
+            String normalized = cleanForPraiseMatch(word);
+            if (!normalized.isEmpty()) {
+                disabled.add(normalized);
+            }
+        }
+        Set<String> effective = new LinkedHashSet<>();
+        for (String builtin : BUILTIN_PRAISE_WORDS) {
+            String normalized = cleanForPraiseMatch(builtin);
+            if (!normalized.isEmpty() && !disabled.contains(normalized)) {
+                effective.add(normalized);
+            }
+        }
+        for (String custom : config.customPraiseWords()) {
+            String normalized = cleanForPraiseMatch(custom);
+            if (!normalized.isEmpty()) {
+                effective.add(normalized);
+            }
+        }
+        return effective;
+    }
+
+    private static List<String> selectReplyPool(List<String> customPool) {
+        if (customPool != null && !customPool.isEmpty()) {
+            Set<String> cleaned = new LinkedHashSet<>();
+            for (String item : customPool) {
+                if (item == null) {
+                    continue;
+                }
+                String trimmed = item.strip();
+                if (!trimmed.isEmpty()) {
+                    cleaned.add(trimmed);
+                }
+            }
+            if (cleaned.size() >= 3) {
+                return List.copyOf(cleaned);
+            }
+        }
+        return DEFAULT_REPLY_POOL;
+    }
+
+    private static List<String> mergeBanWords(List<String> first, Collection<String> second) {
+        if ((first == null || first.isEmpty()) && (second == null || second.isEmpty())) {
+            return List.of();
+        }
+        Set<String> merged = new LinkedHashSet<>();
+        if (first != null) {
+            for (String w : first) {
+                if (w != null && !w.isBlank()) {
+                    merged.add(w.strip());
+                }
+            }
+        }
+        if (second != null) {
+            for (String w : second) {
+                if (w != null && !w.isBlank()) {
+                    merged.add(w.strip());
+                }
+            }
+        }
+        return List.copyOf(merged);
+    }
+
+    private static String normalizeMode(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return MODE_PHRASE_POOL;
+        }
+        String normalized = raw.strip().toUpperCase(Locale.ROOT);
+        if (MODE_MODEL.equals(normalized) || MODE_IGNORE.equals(normalized) || MODE_PHRASE_POOL.equals(normalized)) {
+            return normalized;
+        }
+        return MODE_PHRASE_POOL;
+    }
+
+    private static Set<String> copyNonNullSet(Set<String> input) {
+        if (input == null || input.isEmpty()) {
+            return Set.of();
+        }
+        Set<String> copy = new LinkedHashSet<>();
+        for (String s : input) {
+            if (s != null) {
+                copy.add(s);
+            }
+        }
+        return Set.copyOf(copy);
+    }
+
+    private static List<String> copyNonNullList(List<String> input) {
+        if (input == null || input.isEmpty()) {
+            return List.of();
+        }
+        List<String> copy = new ArrayList<>(input.size());
+        for (String s : input) {
+            if (s != null) {
+                copy.add(s);
+            }
+        }
+        return List.copyOf(copy);
+    }
+}

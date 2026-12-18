@@ -157,11 +157,7 @@ class CreatorWorkspaceTest {
         assertThrows(BusinessException.class, () -> creator.videos(1, 1, 9));
 
         // Now create watch tables and enable inbox
-        var watchSql = Files.readString(Path.of("deploy/site/migrations/20261203_comment_watch.sql"));
-        for (String stmt : watchSql.split(";")) {
-            String trimmed = stmt.strip();
-            if (!trimmed.isEmpty()) db.execute(trimmed);
-        }
+        loadWatchMigrations();
         var enabledCreator = new CreatorWorkspace(db, redis, new CommentWatchInbox(db, true));
         var now = java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
         db.update("INSERT INTO comment_watch_plan(video_id,owner_id,state,started_at,ends_at,next_run_at) VALUES (11,1,'ACTIVE',?,?,?),(12,1,'ACTIVE',?,?,?)",
@@ -188,11 +184,7 @@ class CreatorWorkspaceTest {
     }
 
     @Test void feedbackFiltersByVideoReplyStatusKeywordAndEnrichesAuthorReplyAndWatchState() throws Exception {
-        var watchSql = Files.readString(Path.of("deploy/site/migrations/20261203_comment_watch.sql"));
-        for (String stmt : watchSql.split(";")) {
-            String trimmed = stmt.strip();
-            if (!trimmed.isEmpty()) db.execute(trimmed);
-        }
+        loadWatchMigrations();
         var enabledCreator = new CreatorWorkspace(db, redis, new CommentWatchInbox(db, true));
         db.update("INSERT INTO video(video_id,user_id,title,duration,status) VALUES(12,1,'second',60,2)");
         var now = java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
@@ -204,7 +196,10 @@ class CreatorWorkspaceTest {
             "(103,11,2,0,'谢谢分享干货！')," +
             "(104,12,2,0,'另一条视频的评论')," +
             "(105,11,1,0,'作者自己发的置顶说明')");
-        db.update("INSERT INTO comment_watch_item(comment_id,video_id,state,category,draft) VALUES (103,11,'REVIEW','THANKS','谢谢支持')");
+        db.update("INSERT INTO comment_watch_item(comment_id,video_id,state,category,draft,primary_reason) VALUES " +
+            "(101,11,'REVIEW','MANUAL',NULL,'QUESTION')," +
+            "(103,11,'REVIEW','THANKS','谢谢支持',NULL)," +
+            "(104,12,'REVIEW','MANUAL',NULL,NULL)");
         db.update("INSERT INTO bullet(bullet_id,video_id,user_id,content,playback_time) VALUES(301,11,2,'danmaku',12)");
 
         // All comments hides creator's own nested reply (102) and shows it as authorReplyText on 101,
@@ -215,10 +210,18 @@ class CreatorWorkspaceTest {
         var c101 = all.stream().filter(i -> i.itemId().equals("101")).findFirst().orElseThrow();
         assertEquals("作者已回复这条", c101.authorReplyText());
         assertEquals("ACTIVE", c101.watchState());
+        assertEquals("REVIEW", c101.watchItemState());
+        assertEquals("MANUAL", c101.watchCategory());
+        assertEquals("QUESTION", c101.watchPrimaryReason());
         var c103 = all.stream().filter(i -> i.itemId().equals("103")).findFirst().orElseThrow();
         assertNull(c103.authorReplyText());
         assertEquals("REVIEW", c103.watchItemState());
         assertEquals("THANKS", c103.watchCategory());
+        assertNull(c103.watchPrimaryReason());
+        var c104 = all.stream().filter(i -> i.itemId().equals("104")).findFirst().orElseThrow();
+        assertNull(c104.watchPrimaryReason());
+        var c105 = all.stream().filter(i -> i.itemId().equals("105")).findFirst().orElseThrow();
+        assertNull(c105.watchPrimaryReason());
 
         // Filter by replied / unreplied / draft / videoId / keyword
         assertEquals(List.of("101"), enabledCreator.feedback(1, "COMMENT", 1, null, "replied", null).items().stream().map(CreatorWorkspace.FeedbackItem::itemId).toList());
@@ -227,11 +230,24 @@ class CreatorWorkspaceTest {
         assertEquals(List.of("104"), enabledCreator.feedback(1, "COMMENT", 1, 12L, "all", null).items().stream().map(CreatorWorkspace.FeedbackItem::itemId).toList());
         assertEquals(List.of("101"), enabledCreator.feedback(1, "COMMENT", 1, null, "all", "参数").items().stream().map(CreatorWorkspace.FeedbackItem::itemId).toList());
 
-        // DANMAKU returns null for watch/reply fields
+        // DANMAKU returns null for watch/reply fields including watchPrimaryReason
         var danmaku = enabledCreator.feedback(1, "DANMAKU", 1, null, null, null).items().get(0);
         assertNull(danmaku.authorReplyText());
         assertNull(danmaku.watchState());
         assertNull(danmaku.watchItemState());
         assertNull(danmaku.watchCategory());
+        assertNull(danmaku.watchPrimaryReason());
+    }
+
+    private void loadWatchMigrations() throws Exception {
+        for (String migration : List.of(
+                "deploy/site/migrations/20261203_comment_watch.sql",
+                "deploy/site/migrations/20261218_comment_watch_p1.sql")) {
+            var watchSql = Files.readString(Path.of(migration));
+            for (String stmt : watchSql.split(";")) {
+                String trimmed = stmt.strip();
+                if (!trimmed.isEmpty()) db.execute(trimmed);
+            }
+        }
     }
 }

@@ -1,13 +1,22 @@
 package com.orangecode.tianmu.application;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
  * Rule-based entry and exit guards for comment watch triage.
  */
 final class CommentWatchGuard {
+    private static final ObjectMapper JSON = new ObjectMapper();
     private static final Pattern WHITESPACE = Pattern.compile("[\\s\\p{Z}]+");
+    private static final Pattern WORD_LIST_SPLIT = Pattern.compile("[\\r\\n,，;；]+");
     private static final List<Pattern> INJECTION_PATTERNS = List.of(
         Pattern.compile("ignore\\s+(?:all\\s+|any\\s+)?(?:the\\s+)?previous\\s+instructions", Pattern.CASE_INSENSITIVE),
         Pattern.compile("(?:forget|disregard|override)\\s+(?:all\\s+)?(?:previous\\s+)?instructions", Pattern.CASE_INSENSITIVE),
@@ -47,6 +56,60 @@ final class CommentWatchGuard {
         }
         for (Pattern pattern : UNSAFE_DRAFT_PATTERNS) {
             if (pattern.matcher(draft).find()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean hasUnsafeDraft(String draft, Collection<String> banWords) {
+        return hasUnsafeDraft(draft) || containsBanWord(draft, banWords);
+    }
+
+    static List<String> parseWordList(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return List.of();
+        }
+        String trimmed = raw.strip();
+        Set<String> result = new LinkedHashSet<>();
+        if (trimmed.startsWith("[")) {
+            try {
+                JsonNode node = JSON.readTree(trimmed);
+                if (node != null && node.isArray()) {
+                    for (JsonNode item : node) {
+                        if (item != null && item.isValueNode() && !item.isNull()) {
+                            String word = item.asText("").strip();
+                            if (!word.isEmpty()) {
+                                result.add(word);
+                            }
+                        }
+                    }
+                    return List.copyOf(result);
+                }
+            } catch (Exception ignored) {
+                // Fall through to delimiter splitting when input is not valid JSON.
+            }
+        }
+        for (String part : WORD_LIST_SPLIT.split(trimmed)) {
+            String word = part.strip();
+            if (!word.isEmpty()) {
+                result.add(word);
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    static boolean containsBanWord(String text, Collection<String> banWords) {
+        if (text == null || text.isBlank() || banWords == null || banWords.isEmpty()) {
+            return false;
+        }
+        String lower = text.toLowerCase(Locale.ROOT);
+        for (String word : banWords) {
+            if (word == null) {
+                continue;
+            }
+            String needle = word.strip().toLowerCase(Locale.ROOT);
+            if (!needle.isEmpty() && lower.contains(needle)) {
                 return true;
             }
         }

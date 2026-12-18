@@ -147,6 +147,18 @@ function commentWatchBadge(row) {
     return { cls: "tag-red", text: "发送失败" };
   }
   if (row.watchItemState === "REVIEW" && row.watchCategory === "MANUAL") {
+    if (row.watchPrimaryReason === "SAFETY") {
+      return { cls: "tag-red", text: "安全拦截" };
+    }
+    if (row.watchPrimaryReason === "NEGATIVE") {
+      return { cls: "tag-red", text: "负面争议" };
+    }
+    if (row.watchPrimaryReason === "QUESTION") {
+      return { cls: "tag-amber", text: "含提问" };
+    }
+    if (row.watchPrimaryReason === "CHAT") {
+      return { cls: "tag-gray", text: "闲聊" };
+    }
     return { cls: "tag-amber", text: "需人工" };
   }
   if (
@@ -157,6 +169,13 @@ function commentWatchBadge(row) {
   }
   if (row.authorReplyText || row.watchItemState === "SENT") {
     return { cls: "tag-gray", text: "已回复" };
+  }
+  if (
+    row.watchItemState === "DISMISSED" &&
+    (row.watchPrimaryReason === "AUTO_AT_CHAT" ||
+      row.watchPrimaryReason === "FAST_PRAISE_IGNORE")
+  ) {
+    return { cls: "tag-gray", text: "自动过滤" };
   }
   if (row.watchState === "ACTIVE") {
     return { cls: "tag-brand", text: "值守中" };
