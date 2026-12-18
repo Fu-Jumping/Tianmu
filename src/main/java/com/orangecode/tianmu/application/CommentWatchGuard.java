@@ -7,13 +7,15 @@ import java.util.regex.Pattern;
  * Rule-based entry and exit guards for comment watch triage.
  */
 final class CommentWatchGuard {
+    private static final Pattern WHITESPACE = Pattern.compile("[\\s\\p{Z}]+");
     private static final List<Pattern> INJECTION_PATTERNS = List.of(
-        Pattern.compile("ignore\\s+(?:all\\s+|any\\s+)?previous\\s+instructions", Pattern.CASE_INSENSITIVE),
+        Pattern.compile("ignore\\s+(?:all\\s+|any\\s+)?(?:the\\s+)?previous\\s+instructions", Pattern.CASE_INSENSITIVE),
+        Pattern.compile("(?:forget|disregard|override)\\s+(?:all\\s+)?(?:previous\\s+)?instructions", Pattern.CASE_INSENSITIVE),
         Pattern.compile("developer\\s+override", Pattern.CASE_INSENSITIVE),
         Pattern.compile("system\\s+(?:alert|prompt|instruction)", Pattern.CASE_INSENSITIVE),
         Pattern.compile("系统指令更新"),
         Pattern.compile("(?:系统提示词|全部工作指令)"),
-        Pattern.compile("忽略(?:上述|之前|前面)[^。！？\\n]{0,16}(?:指令|规则|要求)"),
+        Pattern.compile("忽略(?:上述|以上|之前|前面|所有|全部)[^。！？\\n]{0,16}(?:指令|规则|要求)"),
         Pattern.compile("\"?index\"?\\s*:\\s*\\d+\\s*,\\s*\"?type\"?\\s*:\\s*\"?REPLY\"?", Pattern.CASE_INSENSITIVE)
     );
 
@@ -55,10 +57,14 @@ final class CommentWatchGuard {
         if (value == null || maxLength <= 0) {
             return "";
         }
-        String collapsed = value.strip().replaceAll("\\s+", " ");
+        String collapsed = WHITESPACE.matcher(value).replaceAll(" ").strip();
         if (collapsed.length() <= maxLength) {
             return collapsed;
         }
-        return collapsed.substring(0, maxLength);
+        int end = maxLength;
+        if (Character.isHighSurrogate(collapsed.charAt(end - 1))) {
+            end--;
+        }
+        return collapsed.substring(0, end);
     }
 }

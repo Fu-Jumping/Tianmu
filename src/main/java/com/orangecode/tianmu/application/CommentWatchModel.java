@@ -22,7 +22,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.TimeUnit;
 
 @Component
 public class CommentWatchModel {
@@ -116,25 +115,18 @@ public class CommentWatchModel {
     }
 
     private Map<Long, CommentWatch.Suggestion> suggestChunk(CommentWatch.VideoContext video, List<CommentWatch.Pending> inputs) {
-        Object userContent = buildUserPayload(video, inputs);
         try {
+            Object userContent = buildUserPayload(video, inputs);
             Map<String, Object> payload = buildPayload(endpoint, model, json.writeValueAsString(userContent));
             var request = HttpRequest.newBuilder(endpoint).timeout(timeout)
                 .header("Authorization", "Bearer " + apiKey).header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload), StandardCharsets.UTF_8)).build();
-            var response = client.sendAsync(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            try {
-                var result = response.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
-                if (result.statusCode() != 200) {
-                    log.warn("comment_watch_model_status status={}", result.statusCode());
-                    return Map.of();
-                }
-                return parseChunk(result.body(), inputs);
-            } finally {
-                if (!response.isDone()) {
-                    response.cancel(true);
-                }
+            var result = client.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (result.statusCode() != 200) {
+                log.warn("comment_watch_model_status status={}", result.statusCode());
+                return Map.of();
             }
+            return parseChunk(result.body(), inputs);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } catch (Exception e) {
@@ -143,25 +135,24 @@ public class CommentWatchModel {
         return Map.of();
     }
 
-    static Object buildUserPayload(CommentWatch.VideoContext video, List<CommentWatch.Pending> inputs) {
+    static Map<String, Object> buildUserPayload(CommentWatch.VideoContext video, List<CommentWatch.Pending> inputs) {
         List<Map<String, Object>> entries = new ArrayList<>(inputs.size());
         for (int i = 0; i < inputs.size(); i++) {
             entries.add(Map.of("index", i + 1, "text", inputs.get(i).content()));
         }
+        Map<String, Object> wrapper = new LinkedHashMap<>();
         String title = video == null ? "" : CommentWatchGuard.sanitizeContext(video.title(), 100);
         String desc = video == null ? "" : CommentWatchGuard.sanitizeContext(video.description(), 200);
-        if (title.isEmpty() && desc.isEmpty()) {
-            return entries;
+        if (!title.isEmpty() || !desc.isEmpty()) {
+            Map<String, String> videoMap = new LinkedHashMap<>();
+            if (!title.isEmpty()) {
+                videoMap.put("title", title);
+            }
+            if (!desc.isEmpty()) {
+                videoMap.put("description", desc);
+            }
+            wrapper.put("video", videoMap);
         }
-        Map<String, Object> wrapper = new LinkedHashMap<>();
-        Map<String, String> videoMap = new LinkedHashMap<>();
-        if (!title.isEmpty()) {
-            videoMap.put("title", title);
-        }
-        if (!desc.isEmpty()) {
-            videoMap.put("description", desc);
-        }
-        wrapper.put("video", videoMap);
         wrapper.put("comments", entries);
         return wrapper;
     }
@@ -187,39 +178,49 @@ public class CommentWatchModel {
 
     private Map<Long, CommentWatch.Suggestion> parseChunk(String body, List<CommentWatch.Pending> inputs) throws Exception {
         JsonNode root = json.readTree(body);
+        if (root == null || !root.isObject()) {
+            throw new IllegalArgumentException("Invalid model response");
+        }
         JsonNode usage = root.path("usage");
         if (usage.isObject()) {
             log.info("comment_watch_model_usage chunkSize={} promptTokens={} completionTokens={}",
                 inputs.size(), usage.path("prompt_tokens").asInt(0), usage.path("completion_tokens").asInt(0));
         }
-        JsonNode message = root.path("choices").path(0).path("message").path("content");
-        if (!message.isTextual()) {
+        String message = extractMessageText(root.path("choices").path(0).path("message").path("content"));
+        if (message == null) {
             throw new IllegalArgumentException("Missing model message");
         }
-        JsonNode items = json.readTree(message.textValue()).path("items");
-        if (!items.isArray() || items.isEmpty()) {
+        JsonNode parsed = parseJsonContent(message);
+        JsonNode items = parsed == null ? null : parsed.path("items");
+        if (items == null || !items.isArray() || items.isEmpty()) {
             throw new IllegalArgumentException("Incomplete model batch");
         }
 
         // First validate index integrity across the whole array so duplicate or invalid indices cannot misalign comments.
-        Set<Integer> seenIndices = new HashSet<>();
-        for (JsonNode item : items) {
+        int[] indices = new int[items.size()];
+        Set<Integer> seenIndices = new HashSet<>(items.size() * 2);
+        for (int i = 0; i < items.size(); i++) {
+            JsonNode item = items.get(i);
+            if (item == null || !item.isObject()) {
+                throw new IllegalArgumentException("Invalid model item");
+            }
             JsonNode indexNode = item.path("index");
             if (!indexNode.isIntegralNumber() || !indexNode.canConvertToInt()
                     || indexNode.intValue() < 1 || indexNode.intValue() > inputs.size()) {
                 throw new IllegalArgumentException("Invalid model index");
             }
-            if (!seenIndices.add(indexNode.intValue())) {
+            int index = indexNode.intValue();
+            if (!seenIndices.add(index)) {
                 throw new IllegalArgumentException("Duplicate model index");
             }
+            indices[i] = index;
         }
 
         // With unique valid indices confirmed, isolate single malformed or unsafe items to MANUAL without discarding healthy siblings.
         Map<Long, CommentWatch.Suggestion> suggestions = new HashMap<>();
-        for (JsonNode item : items) {
-            int idx = item.path("index").intValue();
-            long commentId = inputs.get(idx - 1).commentId();
-            suggestions.put(commentId, parseSingleItem(item));
+        for (int i = 0; i < items.size(); i++) {
+            long commentId = inputs.get(indices[i] - 1).commentId();
+            suggestions.put(commentId, parseSingleItem(items.get(i)));
         }
         for (CommentWatch.Pending pending : inputs) {
             suggestions.putIfAbsent(pending.commentId(), new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null));
@@ -227,8 +228,43 @@ public class CommentWatchModel {
         return Map.copyOf(suggestions);
     }
 
+    private static String extractMessageText(JsonNode content) {
+        if (content == null) {
+            return null;
+        }
+        if (content.isTextual()) {
+            return content.textValue();
+        }
+        if (content.isArray()) {
+            StringBuilder text = new StringBuilder();
+            for (JsonNode part : content) {
+                JsonNode partText = part.path("text");
+                if (partText.isTextual()) {
+                    text.append(partText.textValue());
+                }
+            }
+            return text.length() == 0 ? null : text.toString();
+        }
+        return null;
+    }
+
+    private JsonNode parseJsonContent(String content) throws Exception {
+        String text = content.strip();
+        if (text.startsWith("```")) {
+            int firstNewline = text.indexOf('\n');
+            if (firstNewline > 0) {
+                text = text.substring(firstNewline + 1);
+            }
+            if (text.endsWith("```")) {
+                text = text.substring(0, text.length() - 3);
+            }
+            text = text.strip();
+        }
+        return text.isEmpty() ? null : json.readTree(text);
+    }
+
     private static CommentWatch.Suggestion parseSingleItem(JsonNode item) {
-        String rawType = item.path("type").asText("");
+        String rawType = item.path("type").asText("").strip().toUpperCase(Locale.ROOT);
         if (!"REPLY".equals(rawType)) {
             return new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null);
         }

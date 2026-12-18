@@ -13,12 +13,14 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 @Service
 public class CommentWatch {
@@ -29,6 +31,7 @@ public class CommentWatch {
         "谢谢", "谢谢分享", "感谢分享", "感谢", "谢谢up", "感谢up",
         "太棒了", "讲得真好", "辛苦了", "thanks", "thank you");
     private static final String THANKS_DRAFT = "谢谢你的支持，很高兴这期视频对你有帮助！";
+    private static final Pattern TRAILING_PUNCT = Pattern.compile("[\\p{P}\\p{Z}]+$");
 
     public record Item(String commentId, String content, String state, String category,
                        String draft, String approvedText, String replyId) {}
@@ -182,6 +185,7 @@ public class CommentWatch {
             for (Pending item : reviewed.items()) reviewedContent.put(item.commentId(), item.content());
         }
         boolean remaining = batch.size() > BATCH_SIZE;
+        List<Object[]> updates = new ArrayList<>();
         for (Pending item : batch.subList(0, Math.min(batch.size(), BATCH_SIZE))) {
             if (item.content() == null) {
                 inbox.commentDeleted(videoId, item.commentId());
@@ -198,13 +202,15 @@ public class CommentWatch {
                 category = suggestion.type() == SuggestionType.REPLY ? "SUGGESTED" : "MANUAL";
                 draft = suggestion.draft();
             } else {
-                String normalized = item.content().strip().toLowerCase(Locale.ROOT).replaceAll("[\\p{P}\\p{Z}]+$", "");
+                String normalized = TRAILING_PUNCT.matcher(item.content().strip().toLowerCase(Locale.ROOT)).replaceAll("");
                 boolean thanks = THANKS.contains(normalized);
                 category = thanks ? "THANKS" : "MANUAL";
                 draft = thanks ? THANKS_DRAFT : null;
             }
-            db.update("UPDATE comment_watch_item SET state='REVIEW',category=?,draft=? WHERE comment_id=?",
-                category, draft, item.commentId());
+            updates.add(new Object[]{category, draft, item.commentId()});
+        }
+        if (!updates.isEmpty()) {
+            db.batchUpdate("UPDATE comment_watch_item SET state='REVIEW',category=?,draft=? WHERE comment_id=?", updates);
         }
         if (remaining) {
             // Leave this video due but let earlier videos make progress too.
