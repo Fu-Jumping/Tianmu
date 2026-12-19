@@ -29,7 +29,6 @@ public class AgentRuntime {
     @org.springframework.beans.factory.annotation.Autowired(required=false) private ToolBatchExecutor toolBatches;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private ToolBatchLedger batchLedger;
     private static final Logger log = LoggerFactory.getLogger(AgentRuntime.class);
-    private static final Set<String> RETRYABLE = Set.of("TOOL_CALL_TIMEOUT", "TOOL_TEMPORARY_ERROR");
     private final String finalizeDirective;
     private final ModelPort model;
     private final ToolDispatcher tools;
@@ -44,11 +43,54 @@ public class AgentRuntime {
         String failingTool;
         int consecutiveFailures;
         int argumentCorrections;
-        void success(ToolCall call) { successfulCalls.add(new ToolCall(call.name(),call.arguments())); failingTool = null; consecutiveFailures = 0; }
-        int failure(String name) {
-            consecutiveFailures = name.equals(failingTool) ? consecutiveFailures + 1 : 1;
-            failingTool = name;
-            return consecutiveFailures;
+
+        private static boolean skipped(ToolResult result) {
+            return "TOOL_FAILURE_LIMIT".equals(result.data().get("error_code"))
+                    && Boolean.FALSE.equals(result.data().get("handler_executed"));
+        }
+
+        int nextAttempt(String name) {
+            return name.equals(failingTool) ? consecutiveFailures + 1 : 1;
+        }
+
+        // Apply the same ordered facts to a live run and a restored continuation.
+        void record(ToolCall call, ToolResult result) {
+            var data = result.data();
+            if (data.get("batch_validation") instanceof Map<?, ?> validation) {
+                // One correction for the group, zero executed handlers.
+                if (validation.get("correction") instanceof Number n)
+                    argumentCorrections = Math.max(argumentCorrections, n.intValue());
+                return;
+            }
+            if (!data.containsKey("error_code")) {
+                successfulCalls.add(new ToolCall(call.name(), call.arguments()));
+                failingTool = null;
+                consecutiveFailures = 0;
+                return;
+            }
+            if (skipped(result)) return;
+            if (data.containsKey("input_validation")) argumentCorrections++;
+            consecutiveFailures = nextAttempt(call.name());
+            failingTool = call.name();
+        }
+
+        // End a parallel slice at the earliest possible stop. A success can only move
+        // that boundary later. Different tool names start a new streak.
+        int dispatchEnd(List<ToolCall> calls, int start, int limit) {
+            String previous = failingTool;
+            int streak = consecutiveFailures;
+            for (int i = start; i < calls.size(); i++) {
+                String name = calls.get(i).name();
+                streak = name.equals(previous) ? streak + 1 : 1;
+                if (streak >= limit) return i + 1;
+                previous = name;
+            }
+            return calls.size();
+        }
+
+        void checkLimit(int limit) {
+            if (consecutiveFailures >= limit)
+                throw new AgentException("TOOL_FAILURE_LIMIT", "Consecutive tool failures reached the limit");
         }
     }
     public AgentRuntime(ModelPort model,ToolDispatcher tools,RuntimeHarness harness,PromptCatalog prompts,
@@ -90,7 +132,7 @@ public class AgentRuntime {
         var allowed = tools.definitions(run).stream().filter(t -> t.name().equals(tools.clarificationCall(question).name())).toList();
         var context = new ModelContext(run.query(), run.businessDate, run.owner, Set.of(), List.of(), allowed,
                 0, false, "", run.preparedRequest(), null, run.memory());
-        executeTool(run, context, tools.clarificationCall(question), new Progress(), false, false)
+        executeSingle(run, context, tools.clarificationCall(question), new Progress(), false)
                 .ifPresent(result -> settle(run, AgentLoop.Proposal.fromTools(List.of(result))));
     }
     private void runLoop(RunState run, String message) {
@@ -146,16 +188,10 @@ public class AgentRuntime {
         @Override
         public AgentLoop.TurnBudget begin() {
             run.emit("PROGRESS", Map.of("stage", "harness"));
+            int limit = harness.policy(run).consecutiveToolFailures();
             for (var exchange : run.execution().exchanges()) {
-                var data = exchange.result().data();
-                if (!data.containsKey("error_code")) {
-                    progress.success(exchange.call());
-                    continue;
-                }
-                progress.failure(exchange.call().name());
-                if (data.containsKey("input_validation")) progress.argumentCorrections++;
-                if (data.get("batch_validation") instanceof Map<?, ?> validation && validation.get("correction") instanceof Number count)
-                    progress.argumentCorrections = Math.max(progress.argumentCorrections, count.intValue());
+                progress.record(exchange.call(), exchange.result());
+                progress.checkLimit(limit);
             }
             int maximum = maxTurns(run);
             return new AgentLoop.TurnBudget(run.snapshot().steps(), maximum);
@@ -197,7 +233,7 @@ public class AgentRuntime {
                     @Override
                     public boolean executeTools(List<ToolCall> calls, Predicate<List<ToolResult>> settle) {
                         if (calls.size() > 1) return executeBatch(run, context, calls, progress, settle);
-                        return executeTool(run, context, calls.get(0), progress, true, false)
+                        return executeSingle(run, context, calls.get(0), progress, true)
                                 .map(result -> settle.test(List.of(result))).orElse(false);
                     }
 
@@ -310,7 +346,7 @@ public class AgentRuntime {
                     toolStopped(run.id.toString(),tool,phase,"TOOL_FAILURE_LIMIT",progress.argumentCorrections);
                     throw new AgentException("TOOL_FAILURE_LIMIT","Tool correction limit reached");
                 }
-                int correction=++progress.argumentCorrections;
+                int correction = progress.argumentCorrections + 1;
                 toolCorrected(run.id.toString(),tool,phase,correction);
                 var feedbacks=new ArrayList<ToolResult>();
                 for(var call:requested) {
@@ -320,7 +356,10 @@ public class AgentRuntime {
                     feedbacks.add(harness.transform(run,TransformPoint.TOOL_RESULT,feedback));
                 }
                 run.checkpoint();
-                for(int i=0;i<requested.size();i++)run.execution().observe(requested.get(i),feedbacks.get(i));
+                for (int i = 0; i < requested.size(); i++) {
+                    run.execution().observe(requested.get(i), feedbacks.get(i));
+                    progress.record(requested.get(i), feedbacks.get(i));
+                }
                 for(var call:requested) {
                     run.emit("PROGRESS",Map.of("stage","tool_failed","tool",call.name(),"code",rejected.code()));
                 }
@@ -343,36 +382,85 @@ public class AgentRuntime {
             if(batchLedger!=null)batchLedger.prepare(run,calls,parallel);
             String batchId=ToolBatchLedger.id(run);
             TraceAttributes.apply(io.opentelemetry.api.trace.Span.current(),Map.of("tool.batch_id",batchId));
-            int settlementStart=run.execution().exchanges().size();
-            if(parallel){
-                var results=toolBatches.execute(run,calls,tools);
-                int callIndex=0;
-                for(var item:results){
-                    var result=harness.transform(run,TransformPoint.TOOL_RESULT,item.result());
-                    item.branch().validate(result);if(item.success())item.branch().commit(result);
-                    harness.toolHook(run,HookPoint.POST_TOOL,Map.of("tool.name",item.call().name(),"tool.success",item.success()));
-                    if(item.success())progress.success(item.call());
-                    if(batchLedger!=null)batchLedger.complete(run,callIndex,result,item.success());
-                    run.execution().observe(item.call(),result);
-                    run.emit("PROGRESS",Map.of("stage",item.success()?"tool_completed":"tool_failed","tool",item.call().name(),"batch_id",batchId,"call_id",item.call().providerCallId()==null?"native-"+callIndex:item.call().providerCallId(),"call_index",callIndex++));
-                }
-            } else {
-                for(int index=0;index<calls.size();index++){
-                    var call=calls.get(index);
-                    executeTool(run,context,call,progress,false,true);
-                    var exchanges=run.execution().exchanges();
-                    if(batchLedger!=null && run.snapshot().status()==Status.RUNNING && !exchanges.isEmpty()){
-                        var exchange=exchanges.get(exchanges.size()-1);
-                        if(exchange.call().equals(call))batchLedger.complete(run,index,exchange.result(),!exchange.result().data().containsKey("error_code"));
+            int limit = harness.policy(run).consecutiveToolFailures();
+            List<ToolResult> results = new ArrayList<>(calls.size());
+            while (results.size() < calls.size()) {
+                int start = results.size();
+                if (progress.consecutiveFailures >= limit) {
+                    // The native batch was already admitted. Pair its unstarted tail without
+                    // running handlers, fabricating successes or incrementing the streak.
+                    for (var call : calls.subList(start, calls.size())) {
+                        var skipped = new ToolResult(call.name(), Map.of("error_code", "TOOL_FAILURE_LIMIT",
+                                "retryable", false, "handler_executed", false), null);
+                        recordResult(run, progress, call, skipped, results.size());
+                        results.add(skipped);
                     }
+                    break;
+                }
+                if (!parallel) {
+                    var item = invokeTool(run, context, calls.get(start), progress, false, true);
+                    recordResult(run, progress, item.call(), item.result(), start);
+                    results.add(item.result());
+                    continue;
+                }
+                int end = progress.dispatchEnd(calls, start, limit);
+                for (var item : toolBatches.execute(run, calls.subList(start, end), tools, start)) {
+                    var result = item.result();
+                    if (!item.success()) result = withAttempt(result, progress.nextAttempt(item.call().name()));
+                    result = harness.transform(run, TransformPoint.TOOL_RESULT, result);
+                    item.branch().validate(result);
+                    if (item.success()) item.branch().commit(result);
+                    harness.toolHook(run, HookPoint.POST_TOOL, Map.of("tool.name", item.call().name(), "tool.success", item.success()));
+                    recordResult(run, progress, item.call(), result, results.size());
+                    results.add(result);
                 }
             }
-            var exchanges = run.execution().exchanges();
-            return settle.test(exchanges.subList(settlementStart, exchanges.size()).stream().map(ToolExchange::result).toList());
+            progress.checkLimit(limit);
+            return settle.test(List.copyOf(results));
         });
     }
-    private Optional<ToolResult> executeTool(RunState run, ModelContext context, ToolCall call, Progress progress,
-            boolean allowCorrection, boolean prepared) {
+
+    private static ToolResult withAttempt(ToolResult result, int attempt) {
+        var data = new HashMap<>(result.data());
+        data.put("attempt", attempt);
+        return result.withData(data);
+    }
+
+    private void recordResult(RunState run, Progress progress, ToolCall call, ToolResult result, int index) {
+        boolean success = !result.data().containsKey("error_code");
+        if (index >= 0 && batchLedger != null) batchLedger.complete(run, index, result, success);
+        run.execution().observe(call, result);
+        progress.record(call, result);
+
+        var event = new HashMap<String, Object>();
+        event.put("stage", success ? "tool_completed" : "tool_failed");
+        event.put("tool", call.name());
+        if (!success) {
+            event.put("code", result.data().get("error_code"));
+            if (result.data().containsKey("attempt")) event.put("attempt", result.data().get("attempt"));
+            if (Boolean.FALSE.equals(result.data().get("handler_executed"))) event.put("handler_executed", false);
+        }
+        if (index >= 0) {
+            event.put("batch_id", ToolBatchLedger.id(run));
+            event.put("call_id", Objects.requireNonNullElse(call.providerCallId(), "native-" + index));
+            event.put("call_index", index);
+        }
+        run.emit("PROGRESS", event);
+    }
+
+    private Optional<ToolResult> executeSingle(RunState run, ModelContext context, ToolCall call, Progress progress,
+                                               boolean allowCorrection) {
+        var item = invokeTool(run, context, call, progress, allowCorrection, false);
+        recordResult(run, progress, item.call(), item.result(), -1);
+        if (item.result().data().containsKey("error_code") && item.result().terminalClarification() == null) {
+            progress.checkLimit(harness.policy(run).consecutiveToolFailures());
+            return Optional.empty();
+        }
+        return Optional.of(item.result());
+    }
+
+    private ToolExchange invokeTool(RunState run, ModelContext context, ToolCall call, Progress progress,
+                                    boolean allowCorrection, boolean prepared) {
         if (call == null) throw new AgentException("INVALID_DECISION", "Missing tool call");
         if (context.availableTools().stream().noneMatch(tool -> tool.name().equals(call.name())))
             throw new AgentException("TOOL_NOT_AVAILABLE", "Tool is not exposed in the current model context");
@@ -380,9 +468,8 @@ public class AgentRuntime {
         run.emit("PROGRESS", Map.of("stage", "tool", "tool", name));
         ToolResult result;
         var executed = new java.util.concurrent.atomic.AtomicReference<ToolCall>(call);
-        var inputRejected = new java.util.concurrent.atomic.AtomicBoolean();
         try {
-            int attempt = name.equals(progress.failingTool) ? progress.consecutiveFailures + 1 : 1;
+            int attempt = progress.nextAttempt(name);
             result = harness.stage(run, "agent.tool", prepared?null:HookPoint.PRE_TOOL, HookPoint.POST_TOOL,
                     Map.of("tool.name", name, "execution.attempt", attempt, "execution.retry_count", attempt - 1), () -> {
                 TraceDetails.input(call);
@@ -408,49 +495,34 @@ public class AgentRuntime {
                 ToolResult raw;
                 if(dispatched instanceof ToolDispatcher.ValidationRejected rejected) {
                     run.checkpoint();
-                    int failure=progress.failure(name);
+                    int failure = progress.nextAttempt(actual.name());
                     if(progress.argumentCorrections>=2 || failure>=harness.policy(run).consecutiveToolFailures()) {
                         toolStopped(run.id.toString(),name,"","TOOL_FAILURE_LIMIT",progress.argumentCorrections);
                         throw new AgentException("TOOL_FAILURE_LIMIT","Tool argument correction limit reached");
                     }
-                    progress.argumentCorrections++;inputRejected.set(true);
-                    toolCorrected(run.id.toString(),name,"",progress.argumentCorrections);
+                    int correction = progress.argumentCorrections + 1;
+                    toolCorrected(run.id.toString(),name,"",correction);
                     TraceAttributes.apply(io.opentelemetry.api.trace.Span.current(),Map.of("tool.validation_issue_count",rejected.validation().issues().size(),
-                            "tool.argument_correction",progress.argumentCorrections));
-                    raw=new ToolResult(name,Map.of("error_code","INVALID_ARGUMENTS","retryable",true,"attempt",failure,
+                            "tool.argument_correction",correction));
+                    raw=new ToolResult(actual.name(),Map.of("error_code","INVALID_ARGUMENTS","retryable",true,"attempt",failure,
                             "input_validation",Map.of("phase","BEFORE_HANDLER","handler_executed",false,
                                     "issues",rejected.validation().issues().stream().map(issue->Map.of("path",issue.path(),"code",issue.code().name(),"hint",issue.code().hint())).toList(),
                                     "issues_truncated",rejected.validation().truncated())),null);
                 } else raw=((ToolDispatcher.Completed)dispatched).result();
-                ToolResult admitted = harness.transform(run, TransformPoint.TOOL_RESULT, raw);
-                if(!inputRejected.get())progress.success(actual);
-                return admitted;
+                return harness.transform(run, TransformPoint.TOOL_RESULT, raw);
             });
         } catch (AgentException e) {
             run.checkpoint();
-            if (!RETRYABLE.contains(e.code())) {
-                if ("INVALID_ARGUMENTS".equals(e.code()))
-                    toolStopped(run.id.toString(),name,"",e.code(),progress.argumentCorrections);
-                throw e;
-            }
-            int attempt = progress.failure(name);
-            if (attempt >= harness.policy(run).consecutiveToolFailures())
+            if ("INVALID_ARGUMENTS".equals(e.code()))
+                toolStopped(run.id.toString(), name, "", e.code(), progress.argumentCorrections);
+            var feedback = ToolDispatcher.failureFeedback(executed.get().name(), e, prepared);
+            int attempt = progress.nextAttempt(executed.get().name());
+            if (!prepared && attempt >= harness.policy(run).consecutiveToolFailures())
                 throw new AgentException("TOOL_FAILURE_LIMIT", "Consecutive tool failures reached the limit");
-            Map<String,Object> feedback = new HashMap<>(Map.of("error_code", e.code(), "retryable", true, "attempt", attempt));
-            result = harness.transform(run, TransformPoint.TOOL_RESULT, new ToolResult(name, feedback, null));
-            run.execution().observe(executed.get(),result);
-            run.emit("PROGRESS", Map.of("stage", "tool_failed", "tool", name, "code", e.code(), "attempt", attempt));
-            return Optional.empty();
+            result = harness.transform(run, TransformPoint.TOOL_RESULT, withAttempt(feedback, attempt));
         }
-        run.execution().observe(executed.get(),result);
-        if(inputRejected.get()) {
-            run.emit("PROGRESS",Map.of("stage","tool_failed","tool",name,"code","INVALID_ARGUMENTS","attempt",progress.consecutiveFailures));
-            return Optional.empty();
-        }
-        run.emit("PROGRESS", Map.of("stage", "tool_completed", "tool", name));
-        return Optional.of(result);
+        return new ToolExchange(executed.get(), result);
     }
-
     private boolean settle(RunState run, AgentLoop.Proposal proposal) {
         return complete(run, proposal.answer(), proposal.clarification(), proposal.reason(), null);
     }

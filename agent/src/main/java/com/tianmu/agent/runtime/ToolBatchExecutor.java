@@ -29,6 +29,9 @@ public final class ToolBatchExecutor {
     }
     public boolean accepts(List<ToolCall> calls,RunState run,ToolDispatcher tools){return enabled && parallelism>1 && calls.stream().allMatch(c->tools.parallelSafe(c,run));}
     public List<Result> execute(RunState run,List<ToolCall> calls,ToolDispatcher tools){
+        return execute(run, calls, tools, 0);
+    }
+    List<Result> execute(RunState run, List<ToolCall> calls, ToolDispatcher tools, int offset) {
         var branches=calls.stream().map(c->tools.branch(c,run)).toList();
         var done=new LinkedBlockingQueue<Integer>();var futures=new ArrayList<FutureTask<Result>>();var submitted=new ArrayList<Runnable>();
         var results=new Result[calls.size()];int next=0,active=0,completed=0;
@@ -36,21 +39,26 @@ public final class ToolBatchExecutor {
             while(completed<calls.size()){
                 run.checkpoint();
                 while(next<calls.size() && active<parallelism){
-                    int index=next++;var call=calls.get(index);var branch=branches.get(index);
+                    int index=next++;int callIndex=offset+index;var call=calls.get(index);var branch=branches.get(index);
                     var task=new FutureTask<Result>(()->{
                         var value=harness.stage(run,"agent.tool",null,null,
-                            Map.of("tool.name",call.name(),"tool.batch_index",index,"tool.execution_mode","PARALLEL","tool.call_id",call.providerCallId()==null?"batch-"+index:call.providerCallId(),"tool.native_group_id",Objects.toString(call.providerGroupId(),""),"tool.batch_id",ToolBatchLedger.id(run)),()->{
+                            Map.of("tool.name",call.name(),"tool.batch_index",callIndex,"tool.execution_mode","PARALLEL","tool.call_id",call.providerCallId()==null?"batch-"+callIndex:call.providerCallId(),"tool.native_group_id",Objects.toString(call.providerGroupId(),""),"tool.batch_id",ToolBatchLedger.id(run)),()->{
                         run.checkpoint();TraceDetails.input(call);
-                        try{
-                            var cached=ledger==null?null:ledger.replay(run,index);
-                            var result=cached==null?branch.execute():cached;branch.validate(result);
-                            TraceAttributes.apply(io.opentelemetry.api.trace.Span.current(),Map.of("tool.success",true,"tool.has_evidence",result.evidenceId()!=null,"tool.replay",cached!=null));
-                            TraceDetails.output(result);return result;
-                        }catch(AgentException e){
-                            if(fatal(e.code()))throw e;
-                            TraceAttributes.apply(io.opentelemetry.api.trace.Span.current(),Map.of("tool.success",false,"tool.error_code",e.code()));
-                            return new ToolResult(call.name(),Map.of("error_code",e.code(),"retryable",Set.of("TOOL_CALL_TIMEOUT","TOOL_TEMPORARY_ERROR").contains(e.code())),null);
+                        var cached = ledger == null ? null : ledger.replay(run, callIndex);
+                        ToolResult result;
+                        try {
+                            result = cached == null ? branch.execute() : cached;
+                        } catch (AgentException failure) {
+                            result = ToolDispatcher.failureFeedback(call.name(), failure, true);
                         }
+                        branch.validate(result);
+                        TraceAttributes.apply(io.opentelemetry.api.trace.Span.current(), Map.of(
+                                "tool.success", !result.data().containsKey("error_code"),
+                                "tool.has_evidence", result.evidenceId() != null, "tool.replay", cached != null));
+                        if (result.data().get("error_code") instanceof String code)
+                            TraceAttributes.apply(io.opentelemetry.api.trace.Span.current(), Map.of("tool.error_code", code));
+                        TraceDetails.output(result);
+                        return result;
                     });
                         return new Result(call,branch,value,!value.data().containsKey("error_code"));
                     });
@@ -70,5 +78,4 @@ public final class ToolBatchExecutor {
             for(int i=0;i<futures.size();i++)if(!futures.get(i).isDone()){futures.get(i).cancel(true);workers.getThreadPoolExecutor().remove(submitted.get(i));}
         }
     }
-    private static boolean fatal(String code){return Set.of("FORBIDDEN","VIDEO_NOT_FOUND","CANCELLED","RUN_TERMINATED","DEADLINE_EXCEEDED","MEMORY_CONTEXT_INVALIDATED","MEMORY_SOURCE_UNAVAILABLE","MODEL_CALL_BUDGET_EXCEEDED","TOKEN_BUDGET_EXCEEDED","TASK_CONSTRAINT_VIOLATION").contains(code);}
 }

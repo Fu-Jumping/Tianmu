@@ -175,6 +175,16 @@ public class ToolDispatcher {
                 : Optional.of(com.tianmu.agent.application.FeedbackMaterialEvidence.bindScreening(run,store,videoId,screened));
     }
 
+    /** Only explicit recoverable handler failures can be returned to the model.
+     * Authorization, cancellation, storage and unexpected errors must still abort the run. */
+    public static ToolResult failureFeedback(String tool, AgentException failure, boolean batch) {
+        String code = failure.code();
+        boolean retryable = "TOOL_CALL_TIMEOUT".equals(code) || "TOOL_TEMPORARY_ERROR".equals(code);
+        if (!retryable && !(batch && com.tianmu.agent.core.FeedbackAnalysis.VisionFallbackReason.fromCode(code) != null))
+            throw failure;
+        return new ToolResult(tool, Map.of("error_code", code, "retryable", retryable), null);
+    }
+
     public boolean parallelSafe(ToolCall call,RunState run){
         var tool=registry.admit(call.name(),run.execution().activeSkills(),snapshotTools(run));
         if(!tool.parallelSafe() && !tool.parallelSubmission())return false;
@@ -225,8 +235,8 @@ public class ToolDispatcher {
                     return task != null && com.tianmu.agent.application.FeedbackVisionFallback.permitted(task.specification());
                 }
                 public Optional<ToolResult> screenReportBeforeVision(long videoId){return ToolDispatcher.this.screenReportBeforeVision(run,videoId,delta);}
-                public <T>T query(Function<CallControl,T> operation){return harness.toolCall(run,operation);}
-                public <T>T videoQuery(Function<CallControl,T> operation){return harness.videoToolCall(run,operation);}
+                public <T>T query(Function<CallControl,T> operation){return harness.toolCall(run,true,operation);}
+                public <T>T videoQuery(Function<CallControl,T> operation){return harness.videoToolCall(run,true,operation);}
                 public ToolResult prepareFeedbackMaterials(){
                     if(!tool.parallelSubmission() || !tool.name().equals("prepare_feedback_materials") || preparation==null)
                         throw new AgentException("TOOL_CAPABILITY_DENIED","Parallel material submission unavailable");
@@ -577,8 +587,8 @@ public class ToolDispatcher {
         }
         public void checkQuery(MetricQuery query) { business.checkQuery(run, query); }
         public Evidence registerEvidence(MetricData data) { return business.registerEvidence(run, data); }
-        public <T> T query(Function<CallControl, T> operation) { return harness.toolCall(run, operation); }
-        public <T> T videoQuery(Function<CallControl, T> operation) { return harness.videoToolCall(run, operation); }
+        public <T> T query(Function<CallControl, T> operation) { return harness.toolCall(run, false, operation); }
+        public <T> T videoQuery(Function<CallControl, T> operation) { return harness.videoToolCall(run, false, operation); }
         public boolean permitsFeedbackVisionFallback() {
             return run.task() != null && com.tianmu.agent.application.FeedbackVisionFallback.permitted(run.task().specification());
         }

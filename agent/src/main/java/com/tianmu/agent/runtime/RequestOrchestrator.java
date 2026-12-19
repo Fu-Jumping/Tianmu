@@ -99,7 +99,8 @@ public class RequestOrchestrator {
             try{harness.execute(run,()->delivery.clarification(run,guidance));return;}
             catch(AgentException blocked){run.failWithMessage(code,message);return;}
         }
-        if(report && !java.util.Set.of("DEADLINE_EXCEEDED","RUN_TERMINATED","CANCELLED","MEMORY_CONTEXT_INVALIDATED","AUTH_CONTEXT_EXPIRED","UNAUTHORIZED").contains(code)){
+        // Match asynchronous preparation failures: invalid evidence cannot produce an answer.
+        if(report && !java.util.Set.of("INVALID_EVIDENCE","DEADLINE_EXCEEDED","RUN_TERMINATED","CANCELLED","MEMORY_CONTEXT_INVALIDATED","AUTH_CONTEXT_EXPIRED","UNAUTHORIZED").contains(code)){
             org.slf4j.LoggerFactory.getLogger(getClass()).warn("report_request_failed run={} reason={}",run.id,code);
             String advice=code.equals("REPORT_NO_TOPICS")?com.tianmu.agent.feedback.FeedbackChatSummary.NO_TOPICS
                     :"这次没能完成报告。请稍后重试；如果仍然无法完成，可以换一个较短的时间段再试。";
