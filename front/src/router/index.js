@@ -17,10 +17,27 @@ const routes = [
     redirect: '/platform/home',
     component: () => import('@/views/platform/PlatformView.vue'),
     children: [
-      { path: '/platform/manuscripts', component: () => import('@/views/platform/children/PlatformManage.vue'), props: { kind: 'videos' }, meta: { requestAuth: true } },
-      { path: '/platform/comment', name: 'CommentManage', component: () => import('@/views/platform/children/CommentManagePortal.vue'), meta: { requestAuth: true } },
-      { path: '/platform/comment-watch/:videoId', name: 'CommentWatch', component: () => import('@/views/platform/children/CommentWatchPage.vue'), props: true, meta: { requestAuth: true } },
-      { path: '/platform/danmu', component: () => import('@/views/platform/children/PlatformManage.vue'), props: { kind: 'DANMAKU' }, meta: { requestAuth: true } },
+      { path: '/platform/manuscripts', component: () => import('@/views/platform/children/PlatformManage.vue'), props: { kind: 'videos' }, meta: { requestAuth: true, title: '稿件管理 - EchoFrame' } },
+      { path: '/platform/comment', name: 'CommentManage', component: () => import('@/views/platform/children/CommentManagePortal.vue'), meta: { requestAuth: true, title: '评论管理 - EchoFrame' } },
+      { path: '/platform/comment-watch/settings', name: 'CommentWatchSettings', component: () => import('@/views/platform/children/CommentWatchSettingsPage.vue'), meta: { requestAuth: true, title: 'AI 值守设置 - EchoFrame' } },
+      { path: '/platform/admin/comment-watch', name: 'CommentWatchAdmin', component: () => import('@/views/platform/children/CommentWatchAdminPage.vue'), meta: { requestAuth: true, title: '系统监控 · AI 值守 - EchoFrame' } },
+      {
+        path: '/platform/comment-watch/:videoId',
+        name: 'CommentWatch',
+        component: () => import('@/views/platform/children/CommentWatchPage.vue'),
+        props: true,
+        meta: { requestAuth: true, title: 'AI 值守工作台 - EchoFrame' },
+        beforeEnter: (to) => {
+          const raw = String(to.params?.videoId || '').trim();
+          const valid = /^[1-9]\d{0,18}$/.test(raw) && (raw.length < 19 || raw <= '9223372036854775807');
+          if (!valid) {
+            ElMessage.warning('视频参数无效');
+            return { path: '/platform/comment', query: { tab: 'watch' } };
+          }
+          return true;
+        },
+      },
+      { path: '/platform/danmu', component: () => import('@/views/platform/children/PlatformManage.vue'), props: { kind: 'DANMAKU' }, meta: { requestAuth: true, title: '弹幕管理 - EchoFrame' } },
       { path: '/platform/home', redirect: '/platform/manuscripts', meta: { requestAuth: true } },
       {
         path: '/platform/upload',
@@ -71,9 +88,28 @@ router.beforeEach(async (to, from, next) => {
   return next();
 });
 router.afterEach((to) => {
-  document.documentElement.classList.toggle('creator-workspace-page', to.name === 'CommentWatch' || to.name === 'CommentManage' || ['/history', '/platform/home', '/platform/manuscripts', '/platform/comment', '/platform/danmu'].includes(to.path))
+  document.documentElement.classList.toggle(
+    'creator-workspace-page',
+    ['CommentWatch', 'CommentManage', 'CommentWatchSettings', 'CommentWatchAdmin'].includes(to.name) ||
+      [
+        '/history',
+        '/platform/home',
+        '/platform/manuscripts',
+        '/platform/comment',
+        '/platform/comment-watch/settings',
+        '/platform/admin/comment-watch',
+        '/platform/danmu',
+      ].includes(to.path)
+  )
   document.documentElement.classList.toggle('home-page', to.name === 'Index')
   document.documentElement.classList.toggle('agent-workspace-page', to.name === 'AgentWorkspace')
   document.documentElement.classList.toggle('trace-workspace-page', to.name === 'TraceWorkspace')
+  if (typeof document !== 'undefined') {
+    if (to.meta?.title) {
+      document.title = String(to.meta.title)
+    } else if (to.name !== 'TraceWorkspace') {
+      document.title = 'EchoFrame'
+    }
+  }
 })
 export default router

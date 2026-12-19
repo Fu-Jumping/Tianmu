@@ -75,18 +75,25 @@ public final class CommentWatchFastPath {
     private static final List<String> NEGATIVE_WORDS = List.of(
         "不", "别", "没", "差", "假", "坑", "贵", "智商税",
         "踩雷", "翻车", "避雷", "恰饭", "广告", "退钱", "退款",
-        "呵呵", "真行", "服了", "笑死我了才怪"
+        "呵呵", "真行", "服了", "笑死我了才怪",
+        "失望", "抄袭", "垃圾", "太水", "有误"
     );
 
     private static final Set<String> AT_CHAT_FILLERS = Set.of(
         "快看", "来看", "来看这个", "看这个", "快来看这个", "看这", "来看看", "来学",
-        "快来看", "看下", "看看", "看", "蹲", "在吗"
+        "快来看", "看下", "看看", "看", "蹲"
+    );
+
+    private static final Set<String> NEGATIVE_BRACKET_EMOTES = Set.of(
+        "吐", "呕", "无语", "问号", "黑人问号", "差评", "踩", "怒", "生气",
+        "翻白眼", "白眼", "裂开", "尴尬", "鄙视", "呵呵", "汗", "流汗", "抓狂",
+        "再见", "微笑"
     );
 
     private static final Pattern AT_MENTION_PATTERN =
-        Pattern.compile("@[^\\s@，,。.！!？?：:；;、~～()（）【】]+");
+        Pattern.compile("(?:^|(?<=[\\s\\p{Z}，,。.！!？?：:；;、~～()（）【】]))@[^\\s@，,。.！!？?：:；;、~～()（）【】\\[\\]]{1,16}");
     private static final Pattern BRACKET_EMOTE_PATTERN =
-        Pattern.compile("\\[[^\\[\\]\\r\\n]+\\]");
+        Pattern.compile("\\[([^\\[\\]\\r\\n\\s，,。.！!？?：:；;]{1,8})\\]");
     private static final Pattern PUNCTUATION_AND_SPACE =
         Pattern.compile("[\\s\\p{Z}\\p{P}~～]+");
 
@@ -141,19 +148,21 @@ public final class CommentWatchFastPath {
     }
 
     public static boolean hasNegativeSafetyLock(String content, Collection<String> banWords) {
-        if (content == null || content.isBlank() || content.length() > 600) {
+        if (content == null || CommentWatchGuard.isInvisibleOrBlank(content) || content.length() > 600) {
             return true;
         }
-        if (content.indexOf('?') >= 0 || content.indexOf('？') >= 0) {
+        if (CommentWatchGuard.containsHostileOrQuestionEmoji(content)) {
             return true;
         }
+        String canonical = CommentWatchGuard.canonicalizeForSafety(content);
+        String praiseCleaned = cleanForPraiseMatch(content);
         for (String word : QUESTION_WORDS) {
-            if (content.contains(word)) {
+            if (canonical.contains(word) || praiseCleaned.contains(word)) {
                 return true;
             }
         }
         for (String word : NEGATIVE_WORDS) {
-            if (content.contains(word)) {
+            if (canonical.contains(word) || praiseCleaned.contains(word)) {
                 return true;
             }
         }
@@ -166,10 +175,11 @@ public final class CommentWatchFastPath {
         if (content == null || content.isEmpty()) {
             return "";
         }
-        StringBuilder out = new StringBuilder(content.length());
+        String canonical = CommentWatchGuard.canonicalizeForSafety(content);
+        StringBuilder out = new StringBuilder(canonical.length());
         int i = 0;
-        while (i < content.length()) {
-            int cp = content.codePointAt(i);
+        while (i < canonical.length()) {
+            int cp = canonical.codePointAt(i);
             i += Character.charCount(cp);
             if (Character.isWhitespace(cp) || Character.isSpaceChar(cp)) {
                 continue;
@@ -180,23 +190,48 @@ public final class CommentWatchFastPath {
             if (cp < 0x10000 && PRAISE_STRIP_CHARS.indexOf((char) cp) >= 0) {
                 continue;
             }
-            if (cp >= 'A' && cp <= 'Z') {
-                out.append((char) (cp + ('a' - 'A')));
-            } else {
-                out.appendCodePoint(cp);
-            }
+            out.append(new String(Character.toChars(cp)).toLowerCase(Locale.ROOT));
         }
         return out.toString();
     }
 
     private static boolean isPureAtChat(String content) {
-        if (!AT_MENTION_PATTERN.matcher(content).find()) {
+        var matcher = AT_MENTION_PATTERN.matcher(content);
+        int mentionCount = 0;
+        String firstMention = null;
+        while (matcher.find()) {
+            mentionCount++;
+            if (mentionCount == 1) {
+                firstMention = matcher.group();
+            }
+        }
+        if (mentionCount == 0) {
             return false;
         }
-        String stripped = AT_MENTION_PATTERN.matcher(content).replaceAll("");
-        stripped = BRACKET_EMOTE_PATTERN.matcher(stripped).replaceAll("");
-        stripped = stripEmojiAndJoiners(stripped);
+        String withoutMentions = AT_MENTION_PATTERN.matcher(content).replaceAll("");
+        var emoteMatcher = BRACKET_EMOTE_PATTERN.matcher(withoutMentions);
+        StringBuilder sb = new StringBuilder();
+        while (emoteMatcher.find()) {
+            String emoteName = emoteMatcher.group(1).strip();
+            if (NEGATIVE_BRACKET_EMOTES.contains(emoteName)
+                    || emoteName.contains("求")
+                    || emoteName.contains("问")
+                    || emoteName.contains("错")
+                    || emoteName.contains("误")
+                    || emoteName.contains("坑")
+                    || emoteName.matches(".*\\d{4,}.*")) {
+                return false;
+            }
+            emoteMatcher.appendReplacement(sb, "");
+        }
+        emoteMatcher.appendTail(sb);
+        String stripped = stripEmojiAndJoiners(sb.toString());
         stripped = PUNCTUATION_AND_SPACE.matcher(stripped).replaceAll("");
+        // Reject a single long unspaced @mention that likely fuses handle + sentence (e.g. "@小明这视频抄袭了").
+        if (mentionCount == 1 && stripped.isEmpty() && firstMention != null
+                && firstMention.length() > 8 && !withoutMentions.contains("[")) {
+            return false;
+        }
         return stripped.isEmpty() || AT_CHAT_FILLERS.contains(stripped);
     }
 

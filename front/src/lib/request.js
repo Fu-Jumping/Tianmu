@@ -25,7 +25,7 @@ request.interceptors.request.use((config) => {
 // 设置响应拦截器
 request.interceptors.response.use((response) => {
     // 如果登录信息已过期，提示重新登录，清除本地的用户信息
-    if ([401, 40100, 50005, 50004].includes(response.data.code)) {
+    if ([401, 40100, 50005, 50004].includes(response.data?.code)) {
         const userStore = useUserStore()
         const expired = userStore.expireSession(response.config?.headers?.Authorization)
         return Promise.reject(expired ? response.data.message : '登录信息已更新，请重试本次操作')

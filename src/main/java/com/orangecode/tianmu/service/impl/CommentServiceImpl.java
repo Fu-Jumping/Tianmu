@@ -97,8 +97,10 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
             ThrowUtils.throwIf(parentComment==null,ErrorCode.PARENT_COMMENT_NOT_EXISTS);
             comment.setParentCommentId(createCommentRequest.getParentCommentId());
             User parentUser = userService.lambdaQuery().eq(User::getUserId, parentComment.getUserId()).one();
-            commentResponse.setToUserId(parentUser.getUserId());
-            commentResponse.setToNickname(parentUser.getNickname());
+            if (parentUser != null) {
+                commentResponse.setToUserId(parentUser.getUserId());
+                commentResponse.setToNickname(parentUser.getNickname());
+            }
         }
 
         // 保存评论
@@ -117,8 +119,10 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
         commentResponse.setCreateTime(commentCreate.getCreateTime());
         // 获取评论的用户信息
         User user = userService.lambdaQuery().eq(User::getUserId, comment.getUserId()).one();
-        commentResponse.setNickname(user.getNickname());
-        commentResponse.setAvatar(user.getAvatar());
+        if (user != null) {
+            commentResponse.setNickname(user.getNickname());
+            commentResponse.setAvatar(user.getAvatar());
+        }
         return commentResponse;
     }
 

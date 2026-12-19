@@ -239,6 +239,52 @@ class CreatorWorkspaceTest {
         assertNull(danmaku.watchPrimaryReason());
     }
 
+    @Test void enabledWatchInvalidatesOnVideoMutationsAndExcludesRepliedOrUnpublishedFromDraftFilter() throws Exception {
+        loadWatchMigrations();
+        var enabledCreator = new CreatorWorkspace(db, redis, new CommentWatchInbox(db, true));
+        var now = java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        db.update("INSERT INTO video(video_id,user_id,title,duration,status) VALUES(12,1,'unpub',60,0)");
+        db.update("INSERT INTO comment_watch_plan(video_id,owner_id,state,started_at,ends_at,next_run_at) VALUES (11,1,'ACTIVE',?,?,?),(12,1,'ACTIVE',?,?,?)",
+            now, now.plusHours(72), now.plusMinutes(5), now, now.plusHours(72), now.plusMinutes(5));
+        db.update("INSERT INTO comment(comment_id,video_id,user_id,parent_comment_id,content) VALUES " +
+            "(601,11,2,0,'已回草稿'),(602,11,1,601,'作者先回了'),(603,11,2,0,'未回草稿'),(604,12,2,0,'未发布草稿')");
+        db.update("INSERT INTO comment_watch_item(comment_id,video_id,state,category,draft) VALUES " +
+            "(601,11,'REVIEW','THANKS','d1'),(603,11,'REVIEW','SUGGESTED','d3'),(604,12,'REVIEW','THANKS','d4')");
+
+        // Draft filter excludes already-replied (601) and unpublished video (604)
+        assertEquals(List.of("603"),
+            enabledCreator.feedback(1, "COMMENT", 1, null, "draft", null).items().stream()
+                .map(CreatorWorkspace.FeedbackItem::itemId).toList());
+        // Unpublished video feedback hides watchItemState
+        var unpubFb = enabledCreator.feedback(1, "COMMENT", 1, 12L, "all", null).items().get(0);
+        assertEquals("NONE", unpubFb.watchState());
+        assertNull(unpubFb.watchItemState());
+
+        // videos() excludes owner-replied 601 from pending count
+        var v11 = enabledCreator.videos(1, 1, 2).items().get(0);
+        assertEquals(1, v11.watchPendingCount());
+
+        // Edit published video invalidates plan & pending items (run inside transaction like @Transactional proxy)
+        new org.springframework.transaction.support.TransactionTemplate(
+            new org.springframework.jdbc.datasource.DataSourceTransactionManager(db.getDataSource()))
+            .executeWithoutResult(status ->
+                enabledCreator.edit(1, 11, new CreatorWorkspace.Edit("new_title", "desc", "first", "")));
+        assertEquals("STOPPED", db.queryForObject("SELECT state FROM comment_watch_plan WHERE video_id=11", String.class));
+        assertEquals(0, db.queryForObject("SELECT COUNT(*) FROM comment_watch_item WHERE video_id=11 AND state='REVIEW'", Integer.class));
+
+        // StatusChange controller rejects omitted/null expectedStatus or status
+        var ctrl = new com.orangecode.tianmu.controller.CreatorWorkspaceController(enabledCreator, mock(CurrentUser.class));
+        assertThrows(BusinessException.class,
+            () -> ctrl.status(11L, new com.orangecode.tianmu.controller.CreatorWorkspaceController.StatusChange(2, null)));
+        assertThrows(BusinessException.class,
+            () -> ctrl.status(11L, new com.orangecode.tianmu.controller.CreatorWorkspaceController.StatusChange(null, 0)));
+
+        // GlobalExceptionHandler returns 40000 for unreadable JSON / type mismatch
+        var handler = new com.orangecode.tianmu.exception.GlobalExceptionHandler();
+        var badResp = handler.handleBadRequestInput(new org.springframework.http.converter.HttpMessageNotReadableException("bad", (org.springframework.http.HttpInputMessage) null));
+        assertEquals(com.orangecode.tianmu.common.ErrorCode.PARAMS_ERROR.getCode(), badResp.getCode());
+    }
+
     private void loadWatchMigrations() throws Exception {
         for (String migration : List.of(
                 "deploy/site/migrations/20261203_comment_watch.sql",

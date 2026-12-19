@@ -1,11 +1,75 @@
 import request from "@/lib/request";
 
 export const WATCH_UPDATED_EVENT = "echoframe:watch-updated";
+const WATCH_UPDATED_CHANNEL = "echoframe:comment-watch";
+const WATCH_UPDATED_STORAGE_KEY = "echoframe:comment-watch-updated";
+const TAB_INSTANCE_ID = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+const GENERIC_AXIOS_ERROR_RE = /^(Network Error|Request failed with status code \d+|timeout of \d+ms exceeded|\[object [^\]]+\])$/i;
 
 export function notifyCommentWatchUpdated() {
   if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
     window.dispatchEvent(new CustomEvent(WATCH_UPDATED_EVENT));
   }
+  let broadcastSent = false;
+  if (typeof BroadcastChannel !== "undefined") {
+    try {
+      const ch = new BroadcastChannel(WATCH_UPDATED_CHANNEL);
+      ch.postMessage({ ts: Date.now(), senderId: TAB_INSTANCE_ID });
+      ch.close();
+      broadcastSent = true;
+    } catch {
+      // fall through to localStorage fallback
+    }
+  }
+  if (!broadcastSent && typeof localStorage !== "undefined") {
+    try {
+      localStorage.setItem(WATCH_UPDATED_STORAGE_KEY, String(Date.now()));
+    } catch {
+      // ignore storage quota/privacy restrictions
+    }
+  }
+}
+
+export function subscribeCommentWatchUpdates(handler) {
+  if (typeof handler !== "function") return () => {};
+  const onEvent = () => handler();
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener(WATCH_UPDATED_EVENT, onEvent);
+  }
+  let channel = null;
+  if (typeof BroadcastChannel !== "undefined") {
+    try {
+      channel = new BroadcastChannel(WATCH_UPDATED_CHANNEL);
+      channel.onmessage = (event) => {
+        if (event?.data?.senderId === TAB_INSTANCE_ID) return;
+        handler();
+      };
+    } catch {
+      channel = null;
+    }
+  }
+  const onStorage = (event) => {
+    if (event && event.key === WATCH_UPDATED_STORAGE_KEY) {
+      handler();
+    }
+  };
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("storage", onStorage);
+  }
+  return () => {
+    if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+      window.removeEventListener(WATCH_UPDATED_EVENT, onEvent);
+      window.removeEventListener("storage", onStorage);
+    }
+    if (channel) {
+      try {
+        channel.close();
+      } catch {
+        // ignore close error
+      }
+      channel = null;
+    }
+  };
 }
 
 export function isAbortError(error) {
@@ -17,9 +81,132 @@ export function isAbortError(error) {
   );
 }
 
+export function extractRequestError(error, fallback = "操作失败，请重试") {
+  if (typeof error === "string" && error.trim()) {
+    return error.trim();
+  }
+  const responseMsg = error?.response?.data?.message;
+  if (typeof responseMsg === "string") {
+    const trimmed = responseMsg.trim();
+    if (trimmed && !GENERIC_AXIOS_ERROR_RE.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  const rawMsg = typeof error?.message === "string" ? error.message.trim() : "";
+  if (rawMsg && !GENERIC_AXIOS_ERROR_RE.test(rawMsg)) {
+    return rawMsg;
+  }
+  return fallback;
+}
+
+export function formatGuardBlockerLabel(blockedBy) {
+  const raw = typeof blockedBy === "string" ? blockedBy.trim() : "";
+  if (!raw) return "";
+  if (raw.startsWith("BAN_WORD:")) {
+    const word = raw.slice(9).trim();
+    return word ? `禁答词「${word}」` : "禁答词规则";
+  }
+  if (raw === "SYSTEM_GUARD") return "外链/联系方式/越权承诺规则";
+  if (raw === "PROMPT_INJECTION") return "提示词注入规则";
+  if (raw === "MODEL_SAFETY") return "模型安全判别";
+  if (raw === "MODEL_RULE") return "模型安全规则";
+  if (raw === "MODEL_FALLBACK" || raw === "INVALID_DRAFT") return "系统安全保守转人工";
+  return raw;
+}
+
+export function isImeComposing(event) {
+  return Boolean(event && (event.isComposing || event.keyCode === 229));
+}
+
+function isDisallowedControlCode(code) {
+  return (code >= 0 && code <= 8) || code === 11 || code === 12 || (code >= 14 && code <= 31) || code === 127;
+}
+
+export function hasControlChars(value) {
+  const text = String(value || "");
+  for (let i = 0; i < text.length; i += 1) {
+    if (isDisallowedControlCode(text.charCodeAt(i))) return true;
+  }
+  return false;
+}
+
+export function stripControlChars(value) {
+  const text = String(value || "");
+  let out = "";
+  for (let i = 0; i < text.length; i += 1) {
+    if (!isDisallowedControlCode(text.charCodeAt(i))) {
+      out += text[i];
+    }
+  }
+  return out;
+}
+
+export function stripControlCharsToSpace(value) {
+  const text = String(value || "");
+  let out = "";
+  for (let i = 0; i < text.length; i += 1) {
+    out += isDisallowedControlCode(text.charCodeAt(i)) ? " " : text[i];
+  }
+  return out;
+}
+
+export function trapDialogTabKey(container, event) {
+  if (!event || event.key !== "Tab" || !container || typeof container.querySelectorAll !== "function") {
+    return false;
+  }
+  const candidates = Array.from(
+    container.querySelectorAll(
+      'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )
+  ).filter((el) => {
+    if (!el || el.getAttribute("aria-hidden") === "true") return false;
+    if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+      try {
+        const style = window.getComputedStyle(el);
+        if (style && (style.display === "none" || style.visibility === "hidden")) return false;
+      } catch {
+        // ignore in mock DOM environments
+      }
+    }
+    return true;
+  });
+  if (candidates.length === 0) {
+    event.preventDefault();
+    container.focus?.();
+    return true;
+  }
+  const first = candidates[0];
+  const last = candidates[candidates.length - 1];
+  const active = typeof document !== "undefined" ? document.activeElement : null;
+  if (event.shiftKey) {
+    if (!active || active === first || !container.contains(active)) {
+      event.preventDefault();
+      last.focus?.();
+      return true;
+    }
+  } else if (!active || active === last || !container.contains(active)) {
+    event.preventDefault();
+    first.focus?.();
+    return true;
+  }
+  return false;
+}
+
+export function parseWatchDateMs(value) {
+  if (value === null || value === undefined || value === "") return NaN;
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === "number") return Number.isFinite(value) ? value : NaN;
+  const raw = String(value).trim();
+  if (!raw) return NaN;
+  const normalized = /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(raw)
+    ? raw.replace(/^(\d{4}-\d{2}-\d{2})\s+/, "$1T")
+    : raw;
+  return Date.parse(normalized);
+}
+
 export function formatRemainingHours(endsAt, nowMs = Date.now()) {
-  if (!endsAt) return "72h";
-  const endMs = Date.parse(endsAt);
+  if (endsAt === null || endsAt === undefined || endsAt === "") return "72h";
+  const endMs = parseWatchDateMs(endsAt);
   if (Number.isNaN(endMs)) return "72h";
   const hours = Math.max(0, Math.ceil((endMs - nowMs) / 3600000));
   return `${hours}h`;
@@ -40,14 +227,16 @@ export function formatDurationLabel(seconds) {
 
 export function formatWatchTime(value) {
   if (!value) return "";
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return String(value);
+  const ms = parseWatchDateMs(value);
+  if (Number.isNaN(ms)) return String(value);
+  const parsed = new Date(ms);
   return parsed.toLocaleString("zh-CN", {
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
+    hourCycle: "h23",
   });
 }
 
@@ -149,17 +338,24 @@ export function fetchCommentWatchVideos(options = {}) {
 
 export function fetchVideoCommentWatch(
   videoId,
-  { before = null, tab = "auto", page = 1, hidePlayerReplied = false, historyFilter = "all" } = {},
+  query = {},
   options = {}
 ) {
+  const q = query || {};
+  const hasBefore = q.before !== null && q.before !== undefined && q.before !== "";
+  const hasExplicitTab = q.tab !== undefined && q.tab !== null && q.tab !== "";
+  const hasExplicitPage = q.page !== undefined && q.page !== null;
   const params = {
-    tab,
-    page,
-    hidePlayerReplied: Boolean(hidePlayerReplied),
-    historyFilter: historyFilter || "all",
+    hidePlayerReplied: Boolean(q.hidePlayerReplied),
+    historyFilter: q.historyFilter || "all",
   };
-  if (before !== null && before !== undefined && before !== "") {
-    params.before = String(before);
+  if (hasBefore) {
+    params.before = String(q.before);
+    if (hasExplicitTab) params.tab = q.tab;
+    if (hasExplicitPage) params.page = q.page;
+  } else {
+    params.tab = hasExplicitTab ? q.tab : "auto";
+    params.page = hasExplicitPage ? q.page : 1;
   }
   return request({
     url: `/creator/videos/${encodeId(videoId)}/comment-watch`,
@@ -267,6 +463,64 @@ export function retryCommentWatchItem(videoId, commentId, text, options = {}) {
     url: `/creator/videos/${encodeId(videoId)}/comment-watch/items/${encodeId(commentId)}/retry`,
     method: "POST",
     data: { text: String(text ?? "") },
+    ...reqOptions(options),
+  });
+}
+
+export function fetchCommentWatchConfig(options = {}) {
+  return request({
+    url: "/creator/comment-watch/config",
+    method: "GET",
+    ...reqOptions(options),
+  });
+}
+
+export function saveCommentWatchConfig(data, options = {}) {
+  return request({
+    url: "/creator/comment-watch/config",
+    method: "PUT",
+    data: data || {},
+    ...reqOptions(options),
+  });
+}
+
+export function fetchVideoCommentWatchConfig(videoId, options = {}) {
+  return request({
+    url: `/creator/videos/${encodeId(videoId)}/comment-watch/config`,
+    method: "GET",
+    ...reqOptions(options),
+  });
+}
+
+export function saveVideoCommentWatchConfig(videoId, data, options = {}) {
+  return request({
+    url: `/creator/videos/${encodeId(videoId)}/comment-watch/config`,
+    method: "PUT",
+    data: data || {},
+    ...reqOptions(options),
+  });
+}
+
+export function previewCommentWatchConfig(data, options = {}) {
+  return request({
+    url: "/creator/comment-watch/preview",
+    method: "POST",
+    data: data || {},
+    ...reqOptions(options),
+  });
+}
+
+export function fetchAdminCommentWatchMonitor(
+  { range = "7d", groupBy = "video" } = {},
+  options = {}
+) {
+  return request({
+    url: "/admin/comment-watch/monitor",
+    method: "GET",
+    params: {
+      range: range || "7d",
+      groupBy: groupBy || "video",
+    },
     ...reqOptions(options),
   });
 }

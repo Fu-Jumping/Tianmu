@@ -290,7 +290,7 @@ export default {
                   return true;
                 } else {
                   // 根评论数量+子评论数量——删除的评论数量
-                  delCount = item.children?.length + 1;
+                  delCount = (item.children?.length || 0) + 1;
                 }
               });
               this.delOneComment(delCount);
@@ -338,8 +338,8 @@ export default {
 
     // 新插入评论的回调
     addComment(comment) {
-      // 只要有parentCommentId就是子评论（后代评论），否则是根评论
-      if (comment.parentCommentId) {
+      // 只要有非 "0" 的 parentCommentId 就是子评论（后代评论），否则是根评论
+      if (comment.parentCommentId && String(comment.parentCommentId) !== "0") {
         // 回复评论尾插
         let rootItem = this.getRootComment(this.commentList, comment);
 

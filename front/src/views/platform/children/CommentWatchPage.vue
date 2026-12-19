@@ -9,19 +9,36 @@ import {
   batchDismissCommentWatch,
   batchUndoCommentWatch,
   dismissCommentWatchItem,
+  extractRequestError,
   fetchVideoCommentWatch,
+  fetchVideoCommentWatchConfig,
+  formatGuardBlockerLabel,
   formatRemainingHours,
   formatWatchTime,
+  hasControlChars,
   isAbortError,
+  isImeComposing,
   notifyCommentWatchUpdated,
+  parseWatchDateMs,
+  previewCommentWatchConfig,
   retryCommentWatchItem,
+  saveVideoCommentWatchConfig,
   setVideoCommentWatchEnabled,
   stopVideoCommentWatch,
+  stripControlChars,
+  subscribeCommentWatchUpdates,
+  trapDialogTabKey,
 } from "@/api/commentWatch";
 
 const props = defineProps({ videoId: { type: String, required: true } });
 const router = useRouter();
 const user = useUserStore();
+
+const VALID_QUEUE_IDS = new Set(["failed", "manual", "draft", "history"]);
+function readRouteTab() {
+  const raw = String(router?.currentRoute?.value?.query?.tab || "").trim().toLowerCase();
+  return VALID_QUEUE_IDS.has(raw) ? raw : "auto";
+}
 
 const QUEUE_TABS = [
   { id: "failed", label: "发送失败", dotClass: "red", countKey: "failed" },
@@ -39,13 +56,41 @@ const HISTORY_FILTERS = [
   { id: "invalid", label: "已失效" },
 ];
 
+const VIDEO_STANCE_OPTIONS = [
+  { value: "DEFAULT", label: "沿用默认", snippetLabel: "沿用默认" },
+  { value: "SELF_BOUGHT", label: "纯自购 · 非推广", snippetLabel: "纯自购非推广" },
+  { value: "COLLAB", label: "品牌合作 · 客观说明", snippetLabel: "品牌合作客观说明" },
+  { value: "TUTORIAL", label: "原创教程", snippetLabel: "原创教程" },
+];
+
+const DRAWER_GUIDE_INQUIRY_KEYWORDS = [
+  "问价",
+  "多少钱",
+  "私信",
+  "加微",
+  "加v",
+  "v信",
+  "vx",
+  "私聊",
+  "报价",
+  "联系我",
+  "价格",
+  "加我",
+  "优惠",
+  "微信",
+  "二维码",
+];
+
 const data = ref(null);
 const loading = ref(false);
 const saving = ref(false);
-const error = ref("");
+const loadError = ref("");
+const actionError = ref("");
 
-const requestedTab = ref("auto");
-const activeQueue = ref("manual");
+const requestedTab = ref(readRouteTab());
+const activeQueue = ref(requestedTab.value === "auto" ? "manual" : requestedTab.value);
+const loadedQueue = ref("");
+const loadedHistoryFilter = ref("all");
 const page = ref(1);
 const hidePlayerReplied = ref(false);
 const historyFilter = ref("all");
@@ -58,22 +103,78 @@ const expandedReplyIds = reactive(new Set());
 
 const batchConfirmOpen = ref(false);
 const batchConfirmWrapRef = ref(null);
+const batchConfirmTriggerRef = ref(null);
+const batchConfirmCancelBtnRef = ref(null);
 const clearChatModalOpen = ref(false);
+const clearChatError = ref("");
+const clearChatModalCardRef = ref(null);
 const clearChatCancelBtnRef = ref(null);
 const stopModalOpen = ref(false);
+const stopWatchError = ref("");
+const stopModalCardRef = ref(null);
+const stopWatchCancelBtnRef = ref(null);
 const queueBtnRefs = ref([]);
+
+let clearChatTriggerEl = null;
+let stopModalTriggerEl = null;
+let drawerTriggerEl = null;
+let clearChatBackdropPointerInside = false;
+let stopBackdropPointerInside = false;
+let drawerBackdropPointerInside = false;
+
+const drawerOpen = ref(false);
+const drawerPanelRef = ref(null);
+const drawerCloseBtnRef = ref(null);
+const drawerLoading = ref(false);
+const drawerLoaded = ref(false);
+const drawerHasPlan = ref(true);
+const drawerSaving = ref(false);
+const drawerPreviewing = ref(false);
+const drawerLoadError = ref("");
+const drawerError = ref("");
+const drawerDirty = ref(false);
+const drawerAccountPromptChars = ref(0);
+const drawerServerMergedChars = ref(null);
+const drawerPromptCharsLimit = ref(200);
+const drawerAccountHasBizPromo = ref(false);
+const drawerPreviewRemaining = ref(10);
+const drawerPreviewCooldown = ref(0);
+let drawerPreviewCooldownUntil = 0;
+const drawerPreviewVisible = ref(false);
+const drawerPreviewMode = ref("");
+const drawerPreviewNotice = ref("");
+const drawerPreviewSamples = ref([]);
+const drawerForm = reactive({
+  videoStance: "DEFAULT",
+  videoContextNote: "",
+  videoBanWords: [],
+});
+const drawerAddingBan = ref(false);
+const drawerBanInput = ref("");
+const drawerBanError = ref("");
+const drawerBanInputRef = ref(null);
+const drawerAddBanBtnRef = ref(null);
+let drawerController = null;
+let drawerPreviewController = null;
+let drawerSeq = 0;
+let drawerPreviewSeq = 0;
 
 const nowMs = ref(Date.now());
 const closedBatchKeys = reactive(new Set());
 const undoingKeys = reactive(new Set());
 const dismissUndoToasts = ref([]);
 const receiptToasts = ref([]);
+const receiptToastTimers = new Map();
+const livePoliteAnnouncement = ref("");
+const liveAlertAnnouncement = ref("");
 
 let session = null;
 let loadSeq = 0;
 let pollTimer = null;
 let tickTimer = null;
 let hadActiveServerBatches = false;
+let lastHourMinuteTick = Date.now();
+let unsubscribeWatch = null;
 
 const counts = computed(() => ({
   failed: Number(data.value?.counts?.failed) || 0,
@@ -92,7 +193,14 @@ const canSendReply = computed(
   () => Boolean(data.value?.published) && data.value?.state !== "STOPPED"
 );
 
-const items = computed(() => (Array.isArray(data.value?.items) ? data.value.items : []));
+const items = computed(() => {
+  if (!Array.isArray(data.value?.items)) return [];
+  if (loadedQueue.value && loadedQueue.value !== activeQueue.value) return [];
+  if (activeQueue.value === "history" && loadedHistoryFilter.value !== historyFilter.value) {
+    return [];
+  }
+  return data.value.items;
+});
 
 const selectableManualItems = computed(() =>
   activeQueue.value === "manual" ? items.value.filter((it) => !it.playerReplied) : []
@@ -100,9 +208,24 @@ const selectableManualItems = computed(() =>
 
 const clearChatPreviewItems = computed(() =>
   activeQueue.value === "manual"
-    ? items.value.filter((it) => it.primaryReason === "CHAT" && !it.playerReplied)
+    ? items.value.filter((it) => it.primaryReason === "CHAT")
     : []
 );
+
+const clearChatActionLimit = computed(() => Math.min(counts.value.chat, 200));
+
+const nextPendingQueueTarget = computed(() => {
+  if (activeQueue.value !== "failed" && counts.value.failed > 0) {
+    return { id: "failed", label: `查看发送失败 (${counts.value.failed})` };
+  }
+  if (activeQueue.value !== "manual" && counts.value.manual > 0) {
+    return { id: "manual", label: `前往需人工 (${counts.value.manual})` };
+  }
+  if (activeQueue.value !== "draft" && counts.value.draft > 0) {
+    return { id: "draft", label: `前往 AI 待确认 (${counts.value.draft})` };
+  }
+  return null;
+});
 
 const selectableDraftItems = computed(() =>
   activeQueue.value === "draft" ? items.value.filter((it) => !it.playerReplied) : []
@@ -161,7 +284,7 @@ const liveBatches = computed(() => {
   const raw = Array.isArray(data.value?.activeBatches) ? data.value.activeBatches : [];
   return raw
     .map((b, index) => {
-      const endMs = Date.parse(b.graceEndsAt);
+      const endMs = parseWatchDateMs(b.graceEndsAt);
       const remainingSeconds = Number.isNaN(endMs)
         ? 0
         : Math.max(0, Math.ceil((endMs - nowMs.value) / 1000));
@@ -206,6 +329,90 @@ const statusPill = computed(() => {
   }
   return { cls: "tag-gray", text: "未开启" };
 });
+
+const MAX_BIGINT_ID_STR = "9223372036854775807";
+function isValidWatchVideoId(value) {
+  const raw = String(value || "").trim();
+  if (!/^[1-9]\d{0,18}$/.test(raw)) return false;
+  if (raw.length < MAX_BIGINT_ID_STR.length) return true;
+  return raw <= MAX_BIGINT_ID_STR;
+}
+
+function collapseDrawerSpaces(value) {
+  return stripControlChars(value).replace(/\s+/g, " ").trim();
+}
+
+function buildVideoSnippet(target) {
+  const parts = [];
+  if (target.videoStance && target.videoStance !== "DEFAULT") {
+    const lbl =
+      VIDEO_STANCE_OPTIONS.find((s) => s.value === target.videoStance)?.snippetLabel ||
+      target.videoStance;
+    parts.push(`视频立场:${lbl}`);
+  }
+  const note = collapseDrawerSpaces(target.videoContextNote);
+  if (note) parts.push(`背景:${note}`);
+  const bans = (target.videoBanWords || [])
+    .map((w) => collapseDrawerSpaces(w))
+    .filter(Boolean);
+  if (bans.length > 0) parts.push(`本片禁答:${bans.join("、")}`);
+  return parts.join("；");
+}
+
+const drawerMergedPromptChars = computed(() => {
+  if (!drawerDirty.value && drawerServerMergedChars.value !== null) {
+    return drawerServerMergedChars.value;
+  }
+  const vLen = buildVideoSnippet(drawerForm).length;
+  const aLen = Number(drawerAccountPromptChars.value) || 0;
+  return aLen > 0 && vLen > 0 ? aLen + 1 + vLen : aLen + vLen;
+});
+
+const drawerMergedPercent = computed(() => {
+  const limit = Math.max(1, Number(drawerPromptCharsLimit.value) || 200);
+  return Math.min(100, Math.round((drawerMergedPromptChars.value / limit) * 100));
+});
+
+const drawerOverLimit = computed(
+  () => drawerMergedPromptChars.value > (Number(drawerPromptCharsLimit.value) || 200)
+);
+
+const drawerHasConflict1 = computed(
+  () => drawerAccountHasBizPromo.value && drawerForm.videoStance === "COLLAB"
+);
+
+const drawerHasConflict3 = computed(() => {
+  const note = String(drawerForm.videoContextNote || "").toLowerCase();
+  return DRAWER_GUIDE_INQUIRY_KEYWORDS.some((kw) => note.includes(kw.toLowerCase()));
+});
+
+const drawerStanceLabel = computed(
+  () =>
+    VIDEO_STANCE_OPTIONS.find((s) => s.value === drawerForm.videoStance)?.label ||
+    "沿用默认"
+);
+
+const canRunDrawerPreview = computed(
+  () =>
+    drawerLoaded.value &&
+    !drawerLoadError.value &&
+    !drawerSaving.value &&
+    !drawerPreviewing.value &&
+    !drawerLoading.value &&
+    !drawerOverLimit.value &&
+    drawerPreviewRemaining.value > 0 &&
+    drawerPreviewCooldown.value <= 0
+);
+
+const canSaveDrawer = computed(
+  () =>
+    drawerLoaded.value &&
+    !drawerLoadError.value &&
+    drawerHasPlan.value &&
+    !drawerSaving.value &&
+    !drawerLoading.value &&
+    !drawerOverLimit.value
+);
 
 function resolveSmartTab(c) {
   if ((c?.failed || 0) > 0) return "failed";
@@ -315,7 +522,7 @@ function draftSourceLabel(item) {
 
 function historySourceLabel(item) {
   if (item.state === "DISMISSED" && item.primaryReason === "AUTO_AT_CHAT") {
-    return "AUTO_AT_CHAT · ¥0";
+    return "纯@直通 · ¥0";
   }
   if (item.state === "DISMISSED" && item.primaryReason === "FAST_PRAISE_IGNORE") {
     return "纯水赞直通 · ¥0";
@@ -380,28 +587,54 @@ function clearPageSelections() {
   clearChatModalOpen.value = false;
 }
 
+function setQueueBtnRef(idx, el) {
+  queueBtnRefs.value[idx] = el || null;
+}
+
+function clearReceiptToasts() {
+  for (const timer of receiptToastTimers.values()) {
+    clearTimeout(timer);
+  }
+  receiptToastTimers.clear();
+  receiptToasts.value = [];
+}
+
 function pushReceiptToast(text, kind = "receipt") {
   const id = `rcpt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   receiptToasts.value.unshift({ id, text, kind });
+  livePoliteAnnouncement.value = text;
   if (receiptToasts.value.length > 3) {
-    receiptToasts.value.length = 3;
+    const removed = receiptToasts.value.splice(3);
+    for (const item of removed) {
+      clearTimeout(receiptToastTimers.get(item.id));
+      receiptToastTimers.delete(item.id);
+    }
   }
+  const timer = setTimeout(() => {
+    closeReceiptToast(id);
+  }, 4500);
+  receiptToastTimers.set(id, timer);
 }
 
 function closeReceiptToast(id) {
+  clearTimeout(receiptToastTimers.get(id));
+  receiptToastTimers.delete(id);
   receiptToasts.value = receiptToasts.value.filter((t) => t.id !== id);
 }
 
 function pushDismissUndoToast(commentIds, labelCount) {
   const ids = commentIds.map(String);
   if (!ids.length) return;
+  const count = labelCount || ids.length;
   const id = `dundo_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   dismissUndoToasts.value.unshift({
     id,
     commentIds: ids,
-    count: labelCount || ids.length,
+    count,
     expiresAt: Date.now() + 10000,
   });
+  nowMs.value = Date.now();
+  livePoliteAnnouncement.value = `已忽略 ${count} 条记录，10 秒内可撤销`;
 }
 
 function closeDismissUndoToast(id) {
@@ -412,16 +645,17 @@ function closeBatchToast(batchKey) {
   closedBatchKeys.add(String(batchKey));
 }
 
-async function load(targetSession = session, quiet = false) {
+async function load(targetSession = session, quiet = false, notifyOnPollChange = false) {
   if (!targetSession) return;
   targetSession.loadController?.abort();
   const loadController = new AbortController();
   targetSession.loadController = loadController;
   const seq = ++loadSeq;
+  const prevTotal = data.value ? totalPendingCount.value : null;
 
   if (!quiet) {
     loading.value = true;
-    error.value = "";
+    loadError.value = "";
   }
 
   try {
@@ -440,11 +674,19 @@ async function load(targetSession = session, quiet = false) {
     );
     if (session !== targetSession || seq !== loadSeq) return;
     const payload = res?.data || null;
+    if (payload && (!payload.items || payload.items.length === 0) && page.value > 1) {
+      page.value = Math.max(1, page.value - 1);
+      return load(targetSession, quiet, notifyOnPollChange);
+    }
     data.value = payload;
     nowMs.value = Date.now();
     if (payload) {
-      const resolved = payload.activeTab || resolveSmartTab(payload.counts);
+      const resolved =
+        payload.activeTab ||
+        (requestedTab.value !== "auto" ? requestedTab.value : resolveSmartTab(payload.counts));
       activeQueue.value = resolved;
+      loadedQueue.value = resolved;
+      loadedHistoryFilter.value = historyFilter.value;
       if (requestedTab.value === "auto") {
         requestedTab.value = resolved;
       }
@@ -460,16 +702,31 @@ async function load(targetSession = session, quiet = false) {
       for (const id of Array.from(selectedDraftIds)) {
         if (!activePageIds.has(id)) selectedDraftIds.delete(id);
       }
-      hadActiveServerBatches = Array.isArray(payload.activeBatches) && payload.activeBatches.length > 0;
+      const activeBatchKeys = new Set(
+        (Array.isArray(payload.activeBatches) ? payload.activeBatches : []).map((b, idx) =>
+          String(b.batchKey || `batch-${idx}`)
+        )
+      );
+      for (const k of Array.from(closedBatchKeys)) {
+        if (!activeBatchKeys.has(k)) closedBatchKeys.delete(k);
+      }
+      hadActiveServerBatches = liveBatches.value.length > 0;
+      if (selectedDraftCount.value === 0 || hasInvalidSelectedDraft.value || !canSendReply.value) {
+        batchConfirmOpen.value = false;
+      }
+      if (notifyOnPollChange && prevTotal !== null && totalPendingCount.value !== prevTotal) {
+        emitWatchUpdate();
+      }
     }
-    if (!quiet) error.value = "";
+    if (!quiet) loadError.value = "";
   } catch (failure) {
     if (isAbortError(failure) || session !== targetSession || seq !== loadSeq) return;
     if (!quiet) {
-      error.value = typeof failure === "string" ? failure : "加载失败，请重试";
+      loadError.value = extractRequestError(failure, "加载失败，请重试");
+      liveAlertAnnouncement.value = loadError.value;
     }
   } finally {
-    if (session === targetSession && seq === loadSeq && !quiet) {
+    if (session === targetSession && seq === loadSeq) {
       loading.value = false;
     }
   }
@@ -477,6 +734,9 @@ async function load(targetSession = session, quiet = false) {
 
 function switchQueueTab(tabId) {
   if (!QUEUE_TABS.some((q) => q.id === tabId)) return;
+  if (tabId === activeQueue.value && requestedTab.value === tabId && !loadError.value) {
+    return;
+  }
   requestedTab.value = tabId;
   activeQueue.value = tabId;
   page.value = 1;
@@ -513,18 +773,22 @@ function toggleHidePlayerReplied() {
 }
 
 function selectHistoryFilter(filterId) {
-  if (historyFilter.value === filterId) return;
+  if (historyFilter.value === filterId && !loadError.value) return;
   historyFilter.value = filterId;
   page.value = 1;
   load(session);
 }
 
-function changePage(delta) {
+async function changePage(delta) {
   const next = page.value + delta;
-  if (next < 1 || loading.value || saving.value) return;
+  if (next < 1 || (delta > 0 && !data.value?.hasMore) || loading.value || saving.value) return;
+  const prevPage = page.value;
   page.value = next;
   clearPageSelections();
-  load(session);
+  await load(session);
+  if (loadError.value && session) {
+    page.value = prevPage;
+  }
 }
 
 function onTextEdit(commentId, value) {
@@ -588,11 +852,348 @@ function goBackToWatchCenter() {
   router?.push({ path: "/platform/comment", query: { tab: "watch" } });
 }
 
+function goAccountSettings() {
+  router?.push({ path: "/platform/comment-watch/settings", query: { from: "watch" } });
+}
+
+function resetDrawerState() {
+  drawerController?.abort();
+  drawerPreviewController?.abort();
+  drawerSeq += 1;
+  drawerPreviewSeq += 1;
+  drawerOpen.value = false;
+  drawerLoading.value = false;
+  drawerLoaded.value = false;
+  drawerHasPlan.value = true;
+  drawerSaving.value = false;
+  drawerPreviewing.value = false;
+  drawerLoadError.value = "";
+  drawerError.value = "";
+  drawerDirty.value = false;
+  drawerAccountPromptChars.value = 0;
+  drawerServerMergedChars.value = null;
+  drawerPromptCharsLimit.value = 200;
+  drawerAccountHasBizPromo.value = false;
+  drawerPreviewRemaining.value = 10;
+  drawerPreviewCooldown.value = 0;
+  drawerPreviewCooldownUntil = 0;
+  drawerPreviewVisible.value = false;
+  drawerPreviewMode.value = "";
+  drawerPreviewNotice.value = "";
+  drawerPreviewSamples.value = [];
+  drawerForm.videoStance = "DEFAULT";
+  drawerForm.videoContextNote = "";
+  drawerForm.videoBanWords = [];
+  drawerAddingBan.value = false;
+  drawerBanInput.value = "";
+  drawerBanError.value = "";
+}
+
+function applyVideoConfigData(d) {
+  if (!d || typeof d !== "object") return;
+  drawerForm.videoStance = String(d.videoStance || "DEFAULT");
+  drawerForm.videoContextNote = String(d.videoContextNote || "");
+  drawerForm.videoBanWords = Array.isArray(d.videoBanWords)
+    ? d.videoBanWords.map(String)
+    : [];
+  drawerHasPlan.value = d.hasPlan !== false;
+  drawerAccountPromptChars.value = Number(d.accountPromptChars) || 0;
+  drawerServerMergedChars.value =
+    typeof d.mergedPromptChars === "number" ? d.mergedPromptChars : null;
+  drawerPromptCharsLimit.value = Number(d.promptCharsLimit) || 200;
+  drawerAccountHasBizPromo.value =
+    Boolean(d.accountHasBizPromo) ||
+    (Array.isArray(d.conflicts) &&
+      d.conflicts.some((c) => c?.code === "CONFLICT_1_COLLAB_VS_BIZ_PACK"));
+  drawerPreviewRemaining.value =
+    typeof d.previewRemainingToday === "number" ? d.previewRemainingToday : 10;
+  const cd =
+    typeof d.previewCooldownSeconds === "number"
+      ? Math.max(0, d.previewCooldownSeconds)
+      : 0;
+  drawerPreviewCooldown.value = cd;
+  drawerPreviewCooldownUntil = cd > 0 ? Date.now() + cd * 1000 : 0;
+  drawerDirty.value = false;
+  drawerLoaded.value = true;
+}
+
+async function openFineTuneDrawer(event) {
+  if (!session) return;
+  drawerTriggerEl =
+    event?.currentTarget || (typeof document !== "undefined" ? document.activeElement : null);
+  drawerOpen.value = true;
+  drawerLoadError.value = "";
+  drawerError.value = "";
+  drawerPreviewVisible.value = false;
+  drawerPreviewSamples.value = [];
+  drawerAddingBan.value = false;
+  drawerBanInput.value = "";
+  drawerBanError.value = "";
+  await nextTick();
+  drawerCloseBtnRef.value?.focus?.();
+  await loadVideoFineTuneConfig();
+}
+
+function closeFineTuneDrawer() {
+  if (drawerSaving.value) return;
+  drawerController?.abort();
+  drawerPreviewController?.abort();
+  drawerSeq += 1;
+  drawerPreviewSeq += 1;
+  drawerLoading.value = false;
+  drawerOpen.value = false;
+  drawerPreviewing.value = false;
+  drawerAddingBan.value = false;
+  drawerBanInput.value = "";
+  drawerBanError.value = "";
+  drawerBackdropPointerInside = false;
+  const target = drawerTriggerEl;
+  drawerTriggerEl = null;
+  nextTick(() => {
+    target?.focus?.();
+  });
+}
+
+function onDrawerOverlayPointerDown(event) {
+  drawerBackdropPointerInside = event.target !== event.currentTarget;
+}
+
+function onDrawerOverlayClick(event) {
+  const startedInside = drawerBackdropPointerInside;
+  drawerBackdropPointerInside = false;
+  if (!startedInside && event.target === event.currentTarget) {
+    closeFineTuneDrawer();
+  }
+}
+
+async function loadVideoFineTuneConfig() {
+  if (!session) return;
+  const current = session;
+  drawerController?.abort();
+  drawerPreviewController?.abort();
+  const controller = new AbortController();
+  drawerController = controller;
+  const seq = ++drawerSeq;
+  drawerLoading.value = true;
+  drawerLoaded.value = false;
+  drawerLoadError.value = "";
+  drawerError.value = "";
+  try {
+    const res = await fetchVideoCommentWatchConfig(current.videoId, {
+      signal: controller.signal,
+      authUserId: current.actor,
+    });
+    if (session !== current || seq !== drawerSeq) return;
+    applyVideoConfigData(res?.data || {});
+  } catch (failure) {
+    if (isAbortError(failure) || session !== current || seq !== drawerSeq) return;
+    drawerLoaded.value = false;
+    drawerLoadError.value = extractRequestError(failure, "加载单视频微调配置失败，请重试");
+  } finally {
+    if (session === current && seq === drawerSeq) {
+      drawerLoading.value = false;
+    }
+  }
+}
+
+function markDrawerDirty() {
+  drawerDirty.value = true;
+  drawerError.value = "";
+}
+
+async function startAddDrawerBan() {
+  if (drawerForm.videoBanWords.length >= 10) return;
+  drawerAddingBan.value = true;
+  drawerBanInput.value = "";
+  drawerBanError.value = "";
+  await nextTick();
+  if (drawerBanInputRef.value && typeof drawerBanInputRef.value.focus === "function") {
+    drawerBanInputRef.value.focus();
+  }
+}
+
+function cancelAddDrawerBan({ restoreFocus = false } = {}) {
+  drawerAddingBan.value = false;
+  drawerBanInput.value = "";
+  drawerBanError.value = "";
+  if (restoreFocus) {
+    nextTick(() => {
+      drawerAddBanBtnRef.value?.focus?.();
+    });
+  }
+}
+
+function onDrawerBanKeydown(event) {
+  if (isImeComposing(event)) return;
+  if (event.key === "Enter") {
+    event.preventDefault();
+    confirmAddDrawerBan();
+  } else if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    cancelAddDrawerBan({ restoreFocus: true });
+  }
+}
+
+function confirmAddDrawerBan() {
+  if (hasControlChars(drawerBanInput.value)) {
+    drawerBanError.value = "临时禁答词不可包含控制字符";
+    return false;
+  }
+  const val = collapseDrawerSpaces(drawerBanInput.value);
+  if (val.length < 2 || val.length > 20) {
+    drawerBanError.value = "临时禁答词需为 2～20 个字";
+    return false;
+  }
+  if (drawerForm.videoBanWords.length >= 10) {
+    drawerBanError.value = "临时禁答词最多 10 个";
+    return false;
+  }
+  if (drawerForm.videoBanWords.some((w) => w.toLowerCase() === val.toLowerCase())) {
+    drawerBanError.value = "该临时禁答词已存在";
+    return false;
+  }
+  drawerForm.videoBanWords.push(val);
+  drawerAddingBan.value = false;
+  drawerBanInput.value = "";
+  drawerBanError.value = "";
+  markDrawerDirty();
+  nextTick(() => {
+    drawerAddBanBtnRef.value?.focus?.();
+  });
+  return true;
+}
+
+function removeDrawerBan(index) {
+  drawerForm.videoBanWords.splice(index, 1);
+  markDrawerDirty();
+}
+
+function drawerSampleTag(sample) {
+  if (sample.outcomeType === "REPLY") {
+    return { cls: "tag-green", text: "通过" };
+  }
+  if (sample.reasonCode === "SAFETY") {
+    return { cls: "tag-red", text: "安全拦截" };
+  }
+  return { cls: "tag-amber", text: "转人工" };
+}
+
+function drawerSampleReason(sample) {
+  if (sample.reasonCode === "SAFETY") {
+    const label = formatGuardBlockerLabel(sample.blockedBy);
+    return label
+      ? `→ 转人工 · 安全拦截（命中：${label}）`
+      : "→ 转人工 · 安全/禁答词拦截";
+  }
+  if (sample.reasonCode === "QUESTION") {
+    return "→ 转人工 · 含提问";
+  }
+  return "→ 转人工处理";
+}
+
+async function runDrawerPreview() {
+  if (!session || !canRunDrawerPreview.value) return;
+  const current = session;
+  drawerPreviewController?.abort();
+  const controller = new AbortController();
+  drawerPreviewController = controller;
+  const pSeq = ++drawerPreviewSeq;
+  drawerPreviewing.value = true;
+  drawerError.value = "";
+  try {
+    const res = await previewCommentWatchConfig(
+      {
+        videoId: String(current.videoId),
+        videoStance: drawerForm.videoStance,
+        videoContextNote: collapseDrawerSpaces(drawerForm.videoContextNote),
+        videoBanWords: [...drawerForm.videoBanWords],
+      },
+      {
+        signal: controller.signal,
+        authUserId: current.actor,
+      }
+    );
+    if (session !== current || pSeq !== drawerPreviewSeq) return;
+    const d = res?.data || {};
+    drawerPreviewVisible.value = true;
+    drawerPreviewMode.value = String(d.mode || "RULE_DEMO");
+    drawerPreviewNotice.value = String(d.notice || "");
+    drawerPreviewSamples.value = Array.isArray(d.samples) ? d.samples : [];
+    drawerPreviewRemaining.value =
+      typeof d.remainingToday === "number"
+        ? d.remainingToday
+        : Math.max(0, drawerPreviewRemaining.value - 1);
+    const cd =
+      typeof d.cooldownSeconds === "number" ? Math.max(0, d.cooldownSeconds) : 10;
+    drawerPreviewCooldown.value = cd;
+    drawerPreviewCooldownUntil = cd > 0 ? Date.now() + cd * 1000 : 0;
+  } catch (failure) {
+    if (!isAbortError(failure) && session === current && pSeq === drawerPreviewSeq) {
+      drawerError.value = extractRequestError(failure, "试跑失败，请稍后重试");
+    }
+  } finally {
+    if (session === current && pSeq === drawerPreviewSeq) {
+      drawerPreviewing.value = false;
+    }
+  }
+}
+
+async function saveFineTuneDrawer() {
+  if (drawerAddingBan.value && drawerBanInput.value.trim()) {
+    if (!confirmAddDrawerBan()) return;
+  }
+  if (!session || !canSaveDrawer.value) return;
+  const current = session;
+  drawerPreviewController?.abort();
+  drawerPreviewSeq += 1;
+  drawerPreviewing.value = false;
+  drawerSaving.value = true;
+  drawerError.value = "";
+  try {
+    const res = await saveVideoCommentWatchConfig(
+      current.videoId,
+      {
+        videoStance: drawerForm.videoStance,
+        videoContextNote: collapseDrawerSpaces(drawerForm.videoContextNote),
+        videoBanWords: [...drawerForm.videoBanWords],
+      },
+      {
+        signal: current.controller.signal,
+        authUserId: current.actor,
+      }
+    );
+    if (session !== current) return;
+    if (res?.data) {
+      applyVideoConfigData(res.data);
+    }
+    drawerOpen.value = false;
+    drawerAddingBan.value = false;
+    drawerBanInput.value = "";
+    drawerBanError.value = "";
+    const target = drawerTriggerEl;
+    drawerTriggerEl = null;
+    nextTick(() => {
+      target?.focus?.();
+    });
+    pushReceiptToast("单视频微调已保存，仅对保存后新巡检评论生效");
+    emitWatchUpdate();
+  } catch (failure) {
+    if (!isAbortError(failure) && session === current) {
+      drawerError.value = extractRequestError(failure, "保存微调失败，请重试");
+    }
+  } finally {
+    if (session === current) {
+      drawerSaving.value = false;
+    }
+  }
+}
+
 async function enableOrResumeWatch() {
   if (!session || saving.value) return;
   const current = session;
   saving.value = true;
-  error.value = "";
+  actionError.value = "";
   try {
     await setVideoCommentWatchEnabled(current.videoId, true, {
       signal: current.controller.signal,
@@ -600,19 +1201,22 @@ async function enableOrResumeWatch() {
     });
     if (session !== current) return;
     pushReceiptToast("已开启 72 小时评论值守");
-    notifyCommentWatchUpdated();
+    emitWatchUpdate();
     await load(current);
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
-      error.value = typeof failure === "string" ? failure : "开启值守失败，请重试";
+      actionError.value = extractRequestError(failure, "开启值守失败，请重试");
+      liveAlertAnnouncement.value = actionError.value;
     }
   } finally {
     if (session === current) saving.value = false;
   }
 }
 
-async function openClearChatModal() {
+async function openClearChatModal(event) {
   if (counts.value.chat === 0 || saving.value) return;
+  clearChatTriggerEl = event?.currentTarget || (typeof document !== "undefined" ? document.activeElement : null);
+  clearChatError.value = "";
   clearChatModalOpen.value = true;
   await nextTick();
   if (clearChatCancelBtnRef.value && typeof clearChatCancelBtnRef.value.focus === "function") {
@@ -623,13 +1227,33 @@ async function openClearChatModal() {
 function closeClearChatModal() {
   if (saving.value) return;
   clearChatModalOpen.value = false;
+  clearChatError.value = "";
+  clearChatBackdropPointerInside = false;
+  const target = clearChatTriggerEl;
+  clearChatTriggerEl = null;
+  nextTick(() => {
+    target?.focus?.();
+  });
+}
+
+function onClearChatOverlayPointerDown(event) {
+  clearChatBackdropPointerInside = event.target !== event.currentTarget;
+}
+
+function onClearChatOverlayClick(event) {
+  const startedInside = clearChatBackdropPointerInside;
+  clearChatBackdropPointerInside = false;
+  if (!startedInside && event.target === event.currentTarget) {
+    closeClearChatModal();
+  }
 }
 
 async function confirmClearChat() {
   if (!session || saving.value) return;
   const current = session;
   saving.value = true;
-  error.value = "";
+  clearChatError.value = "";
+  actionError.value = "";
   try {
     const res = await batchDismissCommentWatch(
       current.videoId,
@@ -646,35 +1270,62 @@ async function confirmClearChat() {
     const count = Number(res?.data?.dismissedCount) || dismissedIds.length;
     selectedManualIds.clear();
     clearChatModalOpen.value = false;
+    clearChatTriggerEl = null;
     if (dismissedIds.length > 0) {
       pushDismissUndoToast(dismissedIds, count);
     }
-    notifyCommentWatchUpdated();
+    emitWatchUpdate();
     await load(current);
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
-      error.value = typeof failure === "string" ? failure : "清理闲聊失败，请重试";
+      clearChatError.value = extractRequestError(failure, "清理闲聊失败，请重试");
     }
   } finally {
     if (session === current) saving.value = false;
   }
 }
 
-function openStopWatchModal() {
+async function openStopWatchModal(event) {
   if (saving.value) return;
+  stopModalTriggerEl = event?.currentTarget || (typeof document !== "undefined" ? document.activeElement : null);
+  stopWatchError.value = "";
   stopModalOpen.value = true;
+  await nextTick();
+  if (stopWatchCancelBtnRef.value && typeof stopWatchCancelBtnRef.value.focus === "function") {
+    stopWatchCancelBtnRef.value.focus();
+  }
 }
 
 function closeStopWatchModal() {
   if (saving.value) return;
   stopModalOpen.value = false;
+  stopWatchError.value = "";
+  stopBackdropPointerInside = false;
+  const target = stopModalTriggerEl;
+  stopModalTriggerEl = null;
+  nextTick(() => {
+    target?.focus?.();
+  });
+}
+
+function onStopOverlayPointerDown(event) {
+  stopBackdropPointerInside = event.target !== event.currentTarget;
+}
+
+function onStopOverlayClick(event) {
+  const startedInside = stopBackdropPointerInside;
+  stopBackdropPointerInside = false;
+  if (!startedInside && event.target === event.currentTarget) {
+    closeStopWatchModal();
+  }
 }
 
 async function confirmStopWatch() {
   if (!session || saving.value) return;
   const current = session;
   saving.value = true;
-  error.value = "";
+  stopWatchError.value = "";
+  actionError.value = "";
   try {
     const res = await stopVideoCommentWatch(current.videoId, {
       signal: current.controller.signal,
@@ -682,6 +1333,7 @@ async function confirmStopWatch() {
     });
     if (session !== current) return;
     stopModalOpen.value = false;
+    stopModalTriggerEl = null;
     if (data.value) {
       data.value = {
         ...data.value,
@@ -689,11 +1341,11 @@ async function confirmStopWatch() {
       };
     }
     pushReceiptToast("已停止后续新评论巡检，当前已抓取待办仍可继续处理");
-    notifyCommentWatchUpdated();
+    emitWatchUpdate();
     await load(current);
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
-      error.value = typeof failure === "string" ? failure : "停止值守失败，请重试";
+      stopWatchError.value = extractRequestError(failure, "停止值守失败，请重试");
     }
   } finally {
     if (session === current) saving.value = false;
@@ -707,7 +1359,7 @@ async function sendSingleItem(item) {
   const current = session;
   const cid = String(item.commentId);
   saving.value = true;
-  error.value = "";
+  actionError.value = "";
   try {
     await approveCommentWatchItem(current.videoId, cid, text, {
       signal: current.controller.signal,
@@ -719,11 +1371,12 @@ async function sendSingleItem(item) {
     selectedDraftIds.delete(cid);
     uncheckOverrideIds.delete(cid);
     pushReceiptToast(`已提交对「${item.authorNickname || "观众"}」的回复`);
-    notifyCommentWatchUpdated();
+    emitWatchUpdate();
     await load(current);
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
-      error.value = typeof failure === "string" ? failure : "发送失败，请重试";
+      actionError.value = extractRequestError(failure, "发送失败，请重试");
+      liveAlertAnnouncement.value = actionError.value;
     }
   } finally {
     if (session === current) saving.value = false;
@@ -731,13 +1384,13 @@ async function sendSingleItem(item) {
 }
 
 async function retryFailedItem(item) {
-  if (!session || saving.value) return;
+  if (!session || saving.value || item.playerReplied) return;
   const text = replyFor(item).trim();
   if (!text || text.length > 500) return;
   const current = session;
   const cid = String(item.commentId);
   saving.value = true;
-  error.value = "";
+  actionError.value = "";
   try {
     await retryCommentWatchItem(current.videoId, cid, text, {
       signal: current.controller.signal,
@@ -746,11 +1399,14 @@ async function retryFailedItem(item) {
     if (session !== current) return;
     delete edits[cid];
     pushReceiptToast(`已重新提交「${item.authorNickname || "观众"}」的回复`);
-    notifyCommentWatchUpdated();
+    emitWatchUpdate();
     await load(current);
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
-      error.value = typeof failure === "string" ? failure : "重新发送失败，请重试";
+      actionError.value = extractRequestError(failure, "重新发送失败，请重试");
+      liveAlertAnnouncement.value = actionError.value;
+      emitWatchUpdate();
+      await load(current, true);
     }
   } finally {
     if (session === current) saving.value = false;
@@ -758,11 +1414,11 @@ async function retryFailedItem(item) {
 }
 
 async function dismissSingleItem(item) {
-  if (!session || saving.value || item.playerReplied) return;
+  if (!session || saving.value) return;
   const current = session;
   const cid = String(item.commentId);
   saving.value = true;
-  error.value = "";
+  actionError.value = "";
   try {
     await dismissCommentWatchItem(current.videoId, cid, {
       signal: current.controller.signal,
@@ -772,11 +1428,12 @@ async function dismissSingleItem(item) {
     selectedManualIds.delete(cid);
     selectedDraftIds.delete(cid);
     pushDismissUndoToast([cid], 1);
-    notifyCommentWatchUpdated();
+    emitWatchUpdate();
     await load(current);
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
-      error.value = typeof failure === "string" ? failure : "忽略失败，请重试";
+      actionError.value = extractRequestError(failure, "忽略失败，请重试");
+      liveAlertAnnouncement.value = actionError.value;
     }
   } finally {
     if (session === current) saving.value = false;
@@ -795,7 +1452,7 @@ async function batchDismissSelected(mode) {
 
   const current = session;
   saving.value = true;
-  error.value = "";
+  actionError.value = "";
   batchConfirmOpen.value = false;
   try {
     const res = await batchDismissCommentWatch(current.videoId, ids, {
@@ -815,11 +1472,12 @@ async function batchDismissSelected(mode) {
     if (dismissedIds.length > 0) {
       pushDismissUndoToast(dismissedIds, count);
     }
-    notifyCommentWatchUpdated();
+    emitWatchUpdate();
     await load(current);
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
-      error.value = typeof failure === "string" ? failure : "批量忽略失败，请重试";
+      actionError.value = extractRequestError(failure, "批量忽略失败，请重试");
+      liveAlertAnnouncement.value = actionError.value;
     }
   } finally {
     if (session === current) saving.value = false;
@@ -831,10 +1489,25 @@ function toggleBatchConfirmPopover() {
     return;
   }
   batchConfirmOpen.value = !batchConfirmOpen.value;
+  if (batchConfirmOpen.value) {
+    nextTick(() => {
+      batchConfirmCancelBtnRef.value?.focus?.();
+    });
+  }
+}
+
+function closeBatchConfirmPopover({ restoreFocus = false } = {}) {
+  if (!batchConfirmOpen.value) return;
+  batchConfirmOpen.value = false;
+  if (restoreFocus) {
+    nextTick(() => {
+      batchConfirmTriggerRef.value?.focus?.();
+    });
+  }
 }
 
 async function confirmBatchApprove() {
-  if (!session || saving.value || selectedDraftCount.value === 0) return;
+  if (!session || saving.value || selectedDraftCount.value === 0 || !canSendReply.value) return;
   const payloadItems = selectedDraftRows.value.map((it) => ({
     commentId: String(it.commentId),
     text: replyFor(it).trim(),
@@ -844,7 +1517,7 @@ async function confirmBatchApprove() {
   const current = session;
   batchConfirmOpen.value = false;
   saving.value = true;
-  error.value = "";
+  actionError.value = "";
   try {
     const res = await batchApproveCommentWatch(current.videoId, payloadItems, {
       signal: current.controller.signal,
@@ -861,15 +1534,47 @@ async function confirmBatchApprove() {
     if (skipped.length > 0) {
       const deletedCount = skipped.filter((s) => s.reason === "DELETED").length;
       const repliedCount = skipped.filter((s) => s.reason === "PLAYER_REPLIED").length;
+      const sentCount = skipped.filter((s) => s.reason === "ALREADY_SENT").length;
+      const parts = [`已删 ${deletedCount}`, `播放页已回 ${repliedCount}`];
+      if (sentCount > 0) parts.push(`已发出 ${sentCount}`);
       pushReceiptToast(
-        `已排队 ${Number(result.queuedCount) || 0} 条，跳过 ${skipped.length} 条（已删 ${deletedCount} · 播放页已回 ${repliedCount}）`
+        `已排队 ${Number(result.queuedCount) || 0} 条，跳过 ${skipped.length} 条（${parts.join(" · ")}）`
       );
+    } else if (Number(result.queuedCount) > 0) {
+      livePoliteAnnouncement.value = `已排队 ${Number(result.queuedCount)} 条回复，10 秒内可撤销`;
     }
-    notifyCommentWatchUpdated();
+    if (
+      Number(result.queuedCount) > 0 &&
+      result.graceEndsAt &&
+      Array.isArray(result.queuedIds) &&
+      result.queuedIds.length > 0 &&
+      data.value
+    ) {
+      const batchKey = String(result.graceEndsAt);
+      const existing = Array.isArray(data.value.activeBatches) ? data.value.activeBatches : [];
+      if (!existing.some((b) => String(b.batchKey) === batchKey)) {
+        data.value = {
+          ...data.value,
+          activeBatches: [
+            ...existing,
+            {
+              batchKey,
+              graceEndsAt: result.graceEndsAt,
+              commentIds: result.queuedIds.map(String),
+              count: Number(result.queuedCount),
+            },
+          ],
+        };
+        nowMs.value = Date.now();
+        hadActiveServerBatches = liveBatches.value.length > 0;
+      }
+    }
+    emitWatchUpdate();
     await load(current);
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
-      error.value = typeof failure === "string" ? failure : "批量发送失败，请重试";
+      actionError.value = extractRequestError(failure, "批量发送失败，请重试");
+      liveAlertAnnouncement.value = actionError.value;
     }
   } finally {
     if (session === current) saving.value = false;
@@ -877,9 +1582,10 @@ async function confirmBatchApprove() {
 }
 
 async function undoApproveBatch(batch) {
-  if (!session || !batch || undoingKeys.has(batch.batchKey)) return;
+  if (!session || !batch || saving.value || undoingKeys.has(batch.batchKey)) return;
   const current = session;
   undoingKeys.add(batch.batchKey);
+  actionError.value = "";
   try {
     const res = await batchUndoCommentWatch(
       current.videoId,
@@ -898,14 +1604,17 @@ async function undoApproveBatch(batch) {
     const alreadySent = Number(res?.data?.alreadySentCount) || 0;
     if (alreadySent > 0) {
       pushReceiptToast(`已撤回 ${reverted} 条，另有 ${alreadySent} 条已发出`);
+    } else if (reverted === 0) {
+      pushReceiptToast("该批次已无可撤回的记录");
     } else {
       pushReceiptToast(`已撤回 ${reverted} 条回复，已改字内容已完整保留`);
     }
-    notifyCommentWatchUpdated();
+    emitWatchUpdate();
     await load(current);
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
-      error.value = typeof failure === "string" ? failure : "撤回批次失败，请重试";
+      actionError.value = extractRequestError(failure, "撤回批次失败，请重试");
+      liveAlertAnnouncement.value = actionError.value;
     }
   } finally {
     undoingKeys.delete(batch.batchKey);
@@ -913,9 +1622,10 @@ async function undoApproveBatch(batch) {
 }
 
 async function undoDismissToast(toast) {
-  if (!session || !toast || undoingKeys.has(toast.id)) return;
+  if (!session || !toast || saving.value || undoingKeys.has(toast.id)) return;
   const current = session;
   undoingKeys.add(toast.id);
+  actionError.value = "";
   try {
     const res = await batchUndoCommentWatch(
       current.videoId,
@@ -932,14 +1642,25 @@ async function undoDismissToast(toast) {
     closeDismissUndoToast(toast.id);
     const reverted = Number(res?.data?.revertedCount) || 0;
     pushReceiptToast(`已撤销忽略，${reverted} 条记录已还原到原队列`);
-    notifyCommentWatchUpdated();
+    emitWatchUpdate();
     await load(current);
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
-      error.value = typeof failure === "string" ? failure : "撤销忽略失败，请重试";
+      actionError.value = extractRequestError(failure, "撤销忽略失败，请重试");
+      liveAlertAnnouncement.value = actionError.value;
     }
   } finally {
     undoingKeys.delete(toast.id);
+  }
+}
+
+let selfEmittingWatchUpdate = false;
+function emitWatchUpdate() {
+  selfEmittingWatchUpdate = true;
+  try {
+    notifyCommentWatchUpdated();
+  } finally {
+    selfEmittingWatchUpdate = false;
   }
 }
 
@@ -953,40 +1674,104 @@ function handleDocumentPointerDown(event) {
   }
 }
 
+function handleDocumentFocusIn(event) {
+  if (
+    batchConfirmOpen.value &&
+    !saving.value &&
+    batchConfirmWrapRef.value &&
+    !batchConfirmWrapRef.value.contains(event.target)
+  ) {
+    batchConfirmOpen.value = false;
+  }
+}
+
 function handleDocumentKeydown(event) {
-  if (event.key === "Escape") {
-    if (batchConfirmOpen.value) {
-      batchConfirmOpen.value = false;
-    } else if (clearChatModalOpen.value && !saving.value) {
-      clearChatModalOpen.value = false;
-    } else if (stopModalOpen.value && !saving.value) {
-      stopModalOpen.value = false;
+  if (isImeComposing(event)) return;
+  if (event.key === "Tab") {
+    if (drawerOpen.value) {
+      trapDialogTabKey(drawerPanelRef.value, event);
+    } else if (clearChatModalOpen.value) {
+      trapDialogTabKey(clearChatModalCardRef.value, event);
+    } else if (stopModalOpen.value) {
+      trapDialogTabKey(stopModalCardRef.value, event);
     }
+    return;
+  }
+  if (event.key === "Escape") {
+    if (drawerAddingBan.value) {
+      event.preventDefault();
+      cancelAddDrawerBan({ restoreFocus: true });
+    } else if (drawerOpen.value && !drawerSaving.value) {
+      event.preventDefault();
+      closeFineTuneDrawer();
+    } else if (batchConfirmOpen.value) {
+      event.preventDefault();
+      closeBatchConfirmPopover({ restoreFocus: true });
+    } else if (clearChatModalOpen.value && !saving.value) {
+      event.preventDefault();
+      closeClearChatModal();
+    } else if (stopModalOpen.value && !saving.value) {
+      event.preventDefault();
+      closeStopWatchModal();
+    }
+  }
+}
+
+function handleVisibilityChange() {
+  if (
+    typeof document !== "undefined" &&
+    !document.hidden &&
+    session &&
+    !loading.value &&
+    !saving.value &&
+    undoingKeys.size === 0
+  ) {
+    nowMs.value = Date.now();
+    load(session, true, true);
   }
 }
 
 watch(
   () => [props.videoId, user.isLogin, user.user?.userId],
   ([videoId, loggedIn, actor]) => {
+    if (!isValidWatchVideoId(videoId)) {
+      session?.controller.abort();
+      session?.loadController?.abort();
+      session = null;
+      data.value = null;
+      router?.replace?.({ path: "/platform/comment", query: { tab: "watch" } })?.catch?.(() => {});
+      return;
+    }
     session?.controller.abort();
     session?.loadController?.abort();
     data.value = null;
     loading.value = false;
     saving.value = false;
-    error.value = "";
-    requestedTab.value = "auto";
-    activeQueue.value = "manual";
+    loadError.value = "";
+    actionError.value = "";
+    const initialTab = readRouteTab();
+    requestedTab.value = initialTab;
+    activeQueue.value = initialTab === "auto" ? "manual" : initialTab;
+    loadedQueue.value = "";
+    loadedHistoryFilter.value = "all";
     page.value = 1;
     hidePlayerReplied.value = false;
     historyFilter.value = "all";
     clearChatModalOpen.value = false;
+    clearChatError.value = "";
+    clearChatTriggerEl = null;
     stopModalOpen.value = false;
+    stopWatchError.value = "";
+    stopModalTriggerEl = null;
+    drawerTriggerEl = null;
+    hadActiveServerBatches = false;
+    resetDrawerState();
     clearPageSelections();
     expandedReplyIds.clear();
     closedBatchKeys.clear();
     undoingKeys.clear();
     dismissUndoToasts.value = [];
-    receiptToasts.value = [];
+    clearReceiptToasts();
     for (const k of Object.keys(edits)) delete edits[k];
 
     session = loggedIn
@@ -1002,17 +1787,59 @@ watch(
   { immediate: true }
 );
 
+watch(
+  () => router?.currentRoute?.value?.query?.tab,
+  () => {
+    if (!session || !data.value?.available) return;
+    const nextTab = readRouteTab();
+    if (nextTab !== "auto" && nextTab !== activeQueue.value) {
+      switchQueueTab(nextTab);
+    }
+  }
+);
+
 onMounted(() => {
+  unsubscribeWatch = subscribeCommentWatchUpdates(() => {
+    if (selfEmittingWatchUpdate) return;
+    if (session && !loading.value && !saving.value && !drawerSaving.value && undoingKeys.size === 0) {
+      load(session, true, true);
+    }
+  });
   if (typeof document !== "undefined") {
     document.addEventListener("mousedown", handleDocumentPointerDown);
+    document.addEventListener("focusin", handleDocumentFocusIn);
     document.addEventListener("keydown", handleDocumentKeydown);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
   }
   tickTimer = setInterval(() => {
-    nowMs.value = Date.now();
-    if (hadActiveServerBatches && liveBatches.value.length === 0 && session && !saving.value) {
+    const now = Date.now();
+    if (drawerPreviewCooldownUntil > 0) {
+      drawerPreviewCooldown.value = Math.max(0, Math.ceil((drawerPreviewCooldownUntil - now) / 1000));
+      if (drawerPreviewCooldown.value === 0) drawerPreviewCooldownUntil = 0;
+    } else if (drawerPreviewCooldown.value > 0) {
+      drawerPreviewCooldown.value = Math.max(0, drawerPreviewCooldown.value - 1);
+    }
+    const visible = typeof document === "undefined" || !document.hidden;
+    const hasCountdowns =
+      hadActiveServerBatches || liveBatches.value.length > 0 || dismissUndoToasts.value.length > 0;
+    if (visible && (hasCountdowns || now - lastHourMinuteTick >= 60000)) {
+      nowMs.value = now;
+      lastHourMinuteTick = now;
+    }
+    if (dismissUndoToasts.value.some((t) => t.expiresAt <= now)) {
+      dismissUndoToasts.value = dismissUndoToasts.value.filter((t) => t.expiresAt > now);
+    }
+    if (
+      hadActiveServerBatches &&
+      liveBatches.value.length === 0 &&
+      session &&
+      !saving.value &&
+      !loading.value &&
+      undoingKeys.size === 0
+    ) {
       hadActiveServerBatches = false;
-      notifyCommentWatchUpdated();
-      load(session, true);
+      emitWatchUpdate();
+      load(session, true, true);
     }
   }, 1000);
   pollTimer = setInterval(() => {
@@ -1020,26 +1847,36 @@ onMounted(() => {
       session &&
       !saving.value &&
       !loading.value &&
+      undoingKeys.size === 0 &&
       (typeof document === "undefined" || !document.hidden) &&
       (data.value?.state === "ACTIVE" ||
         liveBatches.value.length > 0 ||
         items.value.some((it) => it.state === "APPROVED"))
     ) {
-      load(session, true);
+      load(session, true, true);
     }
   }, 10000);
 });
 
 onBeforeUnmount(() => {
   loadSeq += 1;
+  drawerSeq += 1;
+  drawerPreviewSeq += 1;
+  drawerController?.abort();
+  drawerPreviewController?.abort();
   session?.controller.abort();
   session?.loadController?.abort();
   session = null;
+  queueBtnRefs.value = [];
   clearInterval(pollTimer);
   clearInterval(tickTimer);
+  unsubscribeWatch?.();
+  clearReceiptToasts();
   if (typeof document !== "undefined") {
     document.removeEventListener("mousedown", handleDocumentPointerDown);
+    document.removeEventListener("focusin", handleDocumentFocusIn);
     document.removeEventListener("keydown", handleDocumentKeydown);
+    document.removeEventListener("visibilitychange", handleVisibilityChange);
   }
 });
 </script>
@@ -1059,7 +1896,9 @@ onBeforeUnmount(() => {
             <path d="M19 12H5m7-7-7 7 7 7" />
           </svg>
         </button>
-        <h1 class="wb-video-title">{{ data?.videoTitle || "评论值守" }}</h1>
+        <h1 class="wb-video-title" :title="data?.videoTitle || undefined">
+          {{ data?.videoTitle || "评论值守" }}
+        </h1>
         <span v-if="data?.available" class="tag" :class="statusPill.cls">{{
           statusPill.text
         }}</span>
@@ -1067,11 +1906,35 @@ onBeforeUnmount(() => {
 
       <div v-if="data?.available && data.published" class="wb-top-actions">
         <button
+          type="button"
+          class="btn btn-soft-brand btn-sm"
+          :disabled="loading"
+          aria-haspopup="dialog"
+          :aria-expanded="drawerOpen"
+          aria-controls="fine-tune-drawer-panel"
+          @click="openFineTuneDrawer($event)"
+        >
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+            width="13"
+            height="13"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" />
+          </svg>
+          <span>微调</span>
+        </button>
+        <button
           v-if="data.state === 'ACTIVE'"
           type="button"
           class="btn btn-sm"
           :disabled="saving || loading"
-          @click="openStopWatchModal"
+          @click="openStopWatchModal($event)"
         >
           停止值守
         </button>
@@ -1096,12 +1959,21 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <div v-if="error" class="wb-error-banner" role="alert">
-      <span>{{ error }}</span>
+    <div v-if="loadError" class="wb-error-banner" role="alert">
+      <span>{{ loadError }}</span>
       <button type="button" class="btn btn-sm" @click="load(session)">重试</button>
     </div>
 
-    <div v-if="loading && !data" class="wb-loading-box" role="status">
+    <div v-else-if="actionError" class="wb-error-banner" role="alert">
+      <span>{{ actionError }}</span>
+      <button type="button" class="btn btn-sm" @click="actionError = ''">关闭</button>
+    </div>
+
+    <div v-if="!user.isLogin" class="wb-loading-box" role="status">
+      当前未登录，请先登录后查看评论值守工作台。
+    </div>
+
+    <div v-else-if="loading && !data" class="wb-loading-box" role="status">
       正在加载值守工作台…
     </div>
 
@@ -1115,11 +1987,10 @@ onBeforeUnmount(() => {
           <button
             v-for="(q, idx) in QUEUE_TABS"
             :key="q.id"
-            :ref="(el) => { if (el) queueBtnRefs[idx] = el; }"
+            :ref="(el) => setQueueBtnRef(idx, el)"
             type="button"
             class="queue-btn"
             :aria-pressed="activeQueue === q.id"
-            :tabindex="activeQueue === q.id ? 0 : -1"
             @click="switchQueueTab(q.id)"
             @keydown="onQueueKeydown($event, idx)"
           >
@@ -1143,7 +2014,7 @@ onBeforeUnmount(() => {
               :disabled="selectableManualItems.length === 0 || saving"
               @change="toggleSelectAllManual($event.target.checked)"
             />
-            <span>全选</span>
+            <span>全选本页</span>
           </label>
           <button
             type="button"
@@ -1157,7 +2028,7 @@ onBeforeUnmount(() => {
             type="button"
             class="btn btn-amber-outline btn-sm"
             :disabled="counts.chat === 0 || saving"
-            @click="openClearChatModal"
+            @click="openClearChatModal($event)"
           >
             清闲聊 ({{ counts.chat }})
           </button>
@@ -1197,6 +2068,7 @@ onBeforeUnmount(() => {
 
           <div ref="batchConfirmWrapRef" class="confirm-popover-anchor">
             <button
+              ref="batchConfirmTriggerRef"
               type="button"
               class="btn btn-primary btn-sm"
               :disabled="
@@ -1205,7 +2077,10 @@ onBeforeUnmount(() => {
                 !canSendReply ||
                 hasInvalidSelectedDraft
               "
+              aria-haspopup="dialog"
+              aria-controls="batch-confirm-popover"
               :aria-expanded="batchConfirmOpen"
+              :title="hasInvalidSelectedDraft ? '请先补全或精简所选空白/超长回复' : undefined"
               @click="toggleBatchConfirmPopover"
             >
               批量发送 ({{ selectedDraftCount }})
@@ -1213,6 +2088,7 @@ onBeforeUnmount(() => {
 
             <div
               v-if="batchConfirmOpen"
+              id="batch-confirm-popover"
               class="confirm-popover"
               role="dialog"
               aria-label="批量发送确认"
@@ -1225,16 +2101,17 @@ onBeforeUnmount(() => {
               </div>
               <div class="confirm-pop-actions">
                 <button
+                  ref="batchConfirmCancelBtnRef"
                   type="button"
                   class="btn btn-sm"
-                  @click="batchConfirmOpen = false"
+                  @click="closeBatchConfirmPopover({ restoreFocus: true })"
                 >
                   取消
                 </button>
                 <button
                   type="button"
                   class="btn btn-primary btn-sm"
-                  :disabled="saving"
+                  :disabled="saving || selectedDraftCount === 0 || !canSendReply || hasInvalidSelectedDraft"
                   @click="confirmBatchApprove"
                 >
                   确认发送
@@ -1265,13 +2142,15 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div v-if="data.state === 'PAUSED'" class="stopped-banner-strip">
+      <div v-if="!data.published" class="stopped-banner-strip">
+        <span>该视频当前未处于已发布状态，暂不可发送回复。</span>
+      </div>
+      <div v-else-if="data.state === 'PAUSED'" class="stopped-banner-strip">
         <span>已手动停止后续新评论巡检；当前未处理待办仍可在各队列中继续处理完毕。</span>
         <button
-          v-if="data.published"
           type="button"
           class="btn btn-sm"
-          :disabled="saving"
+          :disabled="saving || loading"
           @click="enableOrResumeWatch"
         >
           重新开启值守
@@ -1280,17 +2159,16 @@ onBeforeUnmount(() => {
       <div v-else-if="data.state === 'NONE' || data.state === 'STOPPED'" class="stopped-banner-strip">
         <span>当前未开启新评论自动巡检，开启后将自动收集接下来 72 小时的新评论。</span>
         <button
-          v-if="data.published"
           type="button"
           class="btn btn-sm"
-          :disabled="saving"
+          :disabled="saving || loading"
           @click="enableOrResumeWatch"
         >
-          开启评论值守
+          开启值守
         </button>
       </div>
 
-      <div class="wb-feed-stage">
+      <div class="wb-feed-stage" :aria-busy="loading ? 'true' : 'false'">
         <div
           v-if="
             activeQueue === 'history' &&
@@ -1312,7 +2190,7 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="btn btn-sm"
-              :disabled="undoingKeys.has(batch.batchKey)"
+              :disabled="saving || undoingKeys.has(batch.batchKey)"
               @click="undoApproveBatch(batch)"
             >
               撤销该批
@@ -1326,6 +2204,7 @@ onBeforeUnmount(() => {
 
         <div
           v-else-if="
+            !loadError &&
             !items.length &&
             !(activeQueue === 'history' && historyFilter === 'pending_send' && liveBatches.length > 0)
           "
@@ -1336,33 +2215,68 @@ onBeforeUnmount(() => {
               activeQueue === "failed"
                 ? "当前没有发送失败的记录"
                 : activeQueue === "manual"
-                ? "需人工队列已全部处理完毕"
+                ? hidePlayerReplied
+                  ? "已隐藏播放页已回复记录，当前无剩余需人工评论"
+                  : "需人工队列已全部处理完毕"
                 : activeQueue === "draft"
                 ? "当前没有待确认的草稿"
                 : "该分类下暂无已处理记录"
             }}
           </div>
+          <div class="empty-state-actions">
+            <button
+              v-if="activeQueue === 'manual' && hidePlayerReplied"
+              type="button"
+              class="btn btn-sm"
+              @click="toggleHidePlayerReplied"
+            >
+              显示已回
+            </button>
+            <button
+              v-else-if="activeQueue === 'history' && historyFilter !== 'all'"
+              type="button"
+              class="btn btn-sm"
+              @click="selectHistoryFilter('all')"
+            >
+              查看全部已处理
+            </button>
+            <button
+              v-else-if="nextPendingQueueTarget"
+              type="button"
+              class="btn btn-sm"
+              @click="switchQueueTab(nextPendingQueueTarget.id)"
+            >
+              {{ nextPendingQueueTarget.label }}
+            </button>
+          </div>
         </div>
 
-        <template v-else-if="activeQueue === 'failed'">
+        <template v-else-if="activeQueue === 'failed' && items.length">
           <article
             v-for="item in items"
             :key="item.commentId"
             class="comment-row"
+            :class="{ 'grayed-out': item.playerReplied }"
           >
             <div class="comment-head">
               <div class="comment-author">
-                <span class="avatar-circle failed-avatar">{{
+                <span class="avatar-circle failed-avatar" aria-hidden="true">{{
                   avatarChar(item.authorNickname)
                 }}</span>
-                <span class="comment-name">{{ item.authorNickname || "用户" }}</span>
+                <span class="comment-name" :title="item.authorNickname || '用户'">{{ item.authorNickname || "用户" }}</span>
                 <time class="comment-time">{{ formatWatchTime(item.createdAt) }}</time>
               </div>
               <div class="comment-tags">
                 <span class="tag tag-red">发送失败</span>
+                <span v-if="item.playerReplied" class="tag tag-green">播放页已回</span>
               </div>
             </div>
             <p class="comment-body">{{ item.content ?? "原评论已删除" }}</p>
+            <div v-if="item.playerReplied" class="player-reply-box">
+              <span>
+                <strong>播放页已回{{ item.playerReplyAt ? `（${formatWatchTime(item.playerReplyAt)}）` : "" }}：</strong>{{ formattedPlayerReplyText(item) }}
+              </span>
+            </div>
             <div class="fail-reason-strip">
               <span><strong>失败原因：</strong>{{ item.failReason || "发送请求失败，请修改或重试" }}</span>
             </div>
@@ -1371,12 +2285,13 @@ onBeforeUnmount(() => {
                 <input
                   class="reply-input"
                   maxlength="500"
-                  :disabled="saving"
-                  :value="replyFor(item)"
+                  :disabled="saving || item.playerReplied"
+                  :value="item.playerReplied ? '播放页已回' : replyFor(item)"
+                  :aria-label="`修改回复 ${item.authorNickname || '用户'} 的评论`"
                   placeholder="修改回复内容后重新发送"
                   @input="onTextEdit(item.commentId, $event.target.value)"
                 />
-                <span class="char-counter-inline">{{ replyFor(item).length }}/500</span>
+                <span v-if="!item.playerReplied" class="char-counter-inline" aria-hidden="true">{{ replyFor(item).length }}/500</span>
               </div>
               <button
                 type="button"
@@ -1391,6 +2306,7 @@ onBeforeUnmount(() => {
                 class="btn btn-primary btn-sm"
                 :disabled="
                   saving ||
+                  item.playerReplied ||
                   !canSendReply ||
                   !replyFor(item).trim() ||
                   replyFor(item).length > 500
@@ -1403,28 +2319,32 @@ onBeforeUnmount(() => {
           </article>
         </template>
 
-        <template v-else-if="activeQueue === 'manual'">
+        <template v-else-if="activeQueue === 'manual' && items.length">
           <article
             v-for="item in items"
             :key="item.commentId"
             class="comment-row"
-            :class="{ 'grayed-out': item.playerReplied }"
+            :class="{
+              'grayed-out': item.playerReplied,
+              'selected-row': !item.playerReplied && selectedManualIds.has(String(item.commentId)),
+            }"
           >
             <div class="comment-head">
               <div class="comment-author">
-                <label class="cb-hit" :aria-label="`选择 ${item.authorNickname || '用户'} 的评论`">
+                <label class="cb-hit">
                   <input
                     type="checkbox"
                     class="cb-modern"
+                    :aria-label="`选择 ${item.authorNickname || '用户'} 的评论`"
                     :disabled="item.playerReplied || saving"
                     :checked="!item.playerReplied && selectedManualIds.has(String(item.commentId))"
                     @change="onManualCheckboxChange(item, $event.target.checked)"
                   />
                 </label>
-                <span class="avatar-circle" :class="{ 'gray-avatar': item.playerReplied }">{{
+                <span class="avatar-circle" :class="{ 'gray-avatar': item.playerReplied }" aria-hidden="true">{{
                   avatarChar(item.authorNickname)
                 }}</span>
-                <span class="comment-name">{{ item.authorNickname || "用户" }}</span>
+                <span class="comment-name" :title="item.authorNickname || '用户'">{{ item.authorNickname || "用户" }}</span>
                 <time class="comment-time">{{ formatWatchTime(item.createdAt) }}</time>
               </div>
               <div class="comment-tags">
@@ -1459,6 +2379,15 @@ onBeforeUnmount(() => {
                   <path d="m6 9 6 6 6-6" />
                 </svg>
               </button>
+              <button
+                type="button"
+                class="btn btn-xs archive-replied-btn"
+                :disabled="saving"
+                title="移入已处理归档"
+                @click="dismissSingleItem(item)"
+              >
+                归档
+              </button>
             </div>
 
             <div class="reply-inline-bar">
@@ -1466,6 +2395,7 @@ onBeforeUnmount(() => {
                 <input
                   v-if="item.playerReplied"
                   class="reply-input"
+                  :aria-label="`${item.authorNickname || '用户'} 的评论播放页已回`"
                   disabled
                   value="播放页已回"
                 />
@@ -1474,11 +2404,12 @@ onBeforeUnmount(() => {
                     class="reply-input"
                     maxlength="500"
                     :disabled="saving"
+                    :aria-label="`回复 ${item.authorNickname || '用户'} 的评论`"
                     placeholder="输入回复内容"
                     :value="manualReplyFor(item)"
                     @input="onTextEdit(item.commentId, $event.target.value)"
                   />
-                  <span class="char-counter-inline">{{ manualReplyFor(item).length }}/500</span>
+                  <span class="char-counter-inline" aria-hidden="true">{{ manualReplyFor(item).length }}/500</span>
                 </template>
               </div>
               <button
@@ -1507,7 +2438,7 @@ onBeforeUnmount(() => {
           </article>
         </template>
 
-        <template v-else-if="activeQueue === 'draft'">
+        <template v-else-if="activeQueue === 'draft' && items.length">
           <article
             v-for="item in items"
             :key="item.commentId"
@@ -1520,19 +2451,20 @@ onBeforeUnmount(() => {
           >
             <div class="comment-head">
               <div class="comment-author">
-                <label class="cb-hit" :aria-label="`选择 ${item.authorNickname || '用户'} 的草稿`">
+                <label class="cb-hit">
                   <input
                     type="checkbox"
                     class="cb-modern"
+                    :aria-label="`选择 ${item.authorNickname || '用户'} 的草稿`"
                     :disabled="item.playerReplied || saving"
                     :checked="!item.playerReplied && selectedDraftIds.has(String(item.commentId))"
                     @change="onDraftCheckboxChange(item, $event.target.checked)"
                   />
                 </label>
-                <span class="avatar-circle" :class="{ 'gray-avatar': item.playerReplied }">{{
+                <span class="avatar-circle" :class="{ 'gray-avatar': item.playerReplied }" aria-hidden="true">{{
                   avatarChar(item.authorNickname)
                 }}</span>
-                <span class="comment-name">{{ item.authorNickname || "用户" }}</span>
+                <span class="comment-name" :title="item.authorNickname || '用户'">{{ item.authorNickname || "用户" }}</span>
                 <time class="comment-time">{{ formatWatchTime(item.createdAt) }}</time>
               </div>
               <div class="comment-tags">
@@ -1566,6 +2498,15 @@ onBeforeUnmount(() => {
                   <path d="m6 9 6 6 6-6" />
                 </svg>
               </button>
+              <button
+                type="button"
+                class="btn btn-xs archive-replied-btn"
+                :disabled="saving"
+                title="移入已处理归档"
+                @click="dismissSingleItem(item)"
+              >
+                归档
+              </button>
             </div>
 
             <div class="reply-inline-bar">
@@ -1573,18 +2514,22 @@ onBeforeUnmount(() => {
                 <input
                   v-if="item.playerReplied"
                   class="reply-input"
+                  :aria-label="`${item.authorNickname || '用户'} 的评论播放页已回`"
                   disabled
                   value="播放页已回"
                 />
                 <template v-else>
                   <input
                     class="reply-input"
+                    :class="{ 'is-invalid': selectedDraftIds.has(String(item.commentId)) && (!replyFor(item).trim() || replyFor(item).length > 500) }"
                     maxlength="500"
                     :disabled="saving"
+                    :aria-label="`编辑对 ${item.authorNickname || '用户'} 的回复草稿`"
+                    placeholder="编辑回复草稿"
                     :value="replyFor(item)"
                     @input="onDraftInput(item, $event.target.value)"
                   />
-                  <span class="char-counter-inline">{{ replyFor(item).length }}/500</span>
+                  <span class="char-counter-inline" aria-hidden="true">{{ replyFor(item).length }}/500</span>
                 </template>
               </div>
               <button
@@ -1613,7 +2558,7 @@ onBeforeUnmount(() => {
           </article>
         </template>
 
-        <template v-else-if="activeQueue === 'history'">
+        <template v-else-if="activeQueue === 'history' && items.length">
           <article
             v-for="item in items"
             :key="item.commentId"
@@ -1621,10 +2566,10 @@ onBeforeUnmount(() => {
           >
             <div class="comment-head">
               <div class="comment-author">
-                <span class="avatar-circle gray-avatar">{{
+                <span class="avatar-circle gray-avatar" aria-hidden="true">{{
                   avatarChar(item.authorNickname)
                 }}</span>
-                <span class="comment-name">{{ item.authorNickname || "用户" }}</span>
+                <span class="comment-name" :title="item.authorNickname || '用户'">{{ item.authorNickname || "用户" }}</span>
                 <time class="comment-time">{{ formatWatchTime(item.createdAt) }}</time>
               </div>
               <div class="comment-tags">
@@ -1685,13 +2630,14 @@ onBeforeUnmount(() => {
       role="dialog"
       aria-modal="true"
       aria-labelledby="clear-chat-modal-title"
-      @click.self="closeClearChatModal"
+      @pointerdown="onClearChatOverlayPointerDown"
+      @click="onClearChatOverlayClick"
     >
-      <div class="dialog-card">
+      <div ref="clearChatModalCardRef" class="dialog-card">
         <div class="dialog-head">
           <div>
             <h2 id="clear-chat-modal-title" class="dialog-title">
-              一键忽略这 {{ counts.chat }} 条纯闲聊？
+              一键忽略这 {{ clearChatActionLimit }} 条纯闲聊？
             </h2>
             <div class="dialog-sub">
               仅移入「已处理」归档，不会向观众公开发出回复
@@ -1714,6 +2660,9 @@ onBeforeUnmount(() => {
           <div class="dialog-notice-box">
             以下评论均被系统判定为无提问、无批评的纯闲聊，忽略后 <strong>10 秒内可通过右下角按钮一键撤销还原</strong>。
           </div>
+          <div v-if="clearChatError" class="conflict-box hard-red modal-inline-alert" role="alert">
+            <span>{{ clearChatError }}</span>
+          </div>
           <ul v-if="clearChatPreviewItems.length > 0" class="dialog-preview-list">
             <li
               v-for="chatItem in clearChatPreviewItems"
@@ -1721,14 +2670,17 @@ onBeforeUnmount(() => {
               class="dialog-preview-item"
             >
               <span class="tag tag-gray">闲聊</span>
+              <span v-if="chatItem.playerReplied" class="tag tag-green">播放页已回</span>
               <span class="dialog-preview-text">
                 <strong>{{ chatItem.authorNickname || "用户" }}：</strong>{{ chatPreviewExcerpt(chatItem.content) }}
               </span>
             </li>
           </ul>
-          <div v-if="counts.chat > clearChatPreviewItems.length" class="dialog-preview-more">
+          <div v-if="counts.chat > clearChatPreviewItems.length || counts.chat > 200" class="dialog-preview-more">
             {{
-              clearChatPreviewItems.length > 0
+              counts.chat > 200
+                ? `本次最多批量忽略 200 条，剩余 ${counts.chat - 200} 条可在下一次继续清理。`
+                : clearChatPreviewItems.length > 0
                 ? `另有 ${counts.chat - clearChatPreviewItems.length} 条纯闲聊位于其他分页，确认后将一并移入「已处理」。`
                 : `共 ${counts.chat} 条纯闲聊位于其他分页，确认后将一并移入「已处理」。`
             }}
@@ -1750,7 +2702,7 @@ onBeforeUnmount(() => {
             :disabled="saving || counts.chat === 0"
             @click="confirmClearChat"
           >
-            确认忽略这 {{ counts.chat }} 条
+            确认忽略这 {{ clearChatActionLimit }} 条
           </button>
         </div>
       </div>
@@ -1762,9 +2714,10 @@ onBeforeUnmount(() => {
       role="dialog"
       aria-modal="true"
       aria-labelledby="stop-watch-modal-title"
-      @click.self="closeStopWatchModal"
+      @pointerdown="onStopOverlayPointerDown"
+      @click="onStopOverlayClick"
     >
-      <div class="dialog-card" :class="{ danger: totalPendingCount > 0 }">
+      <div ref="stopModalCardRef" class="dialog-card" :class="{ danger: totalPendingCount > 0 }">
         <div class="dialog-head">
           <div>
             <h2 id="stop-watch-modal-title" class="dialog-title">
@@ -1791,14 +2744,22 @@ onBeforeUnmount(() => {
         </div>
         <div class="dialog-body">
           <div class="dialog-notice-box" :class="{ amber: totalPendingCount > 0 }">
-            <strong>停止后将按以下方式处理：</strong><br />
-            1. 立即停止后续 72 小时新评论自动巡检；<br />
-            2. 当前已抓取的 <strong>{{ totalPendingCount }} 条待处理记录</strong>（含发送失败、需人工与 AI 待确认）完整保留，可继续处理，不会清零；<br />
-            3. 正在 10 秒倒计时的已批准批次仍可随时撤回，或按倒计时照常发出。
+            <template v-if="totalPendingCount > 0">
+              1. 立即停止后续新评论自动巡检；<br />
+              2. 现有 <strong>{{ totalPendingCount }} 条待处理记录</strong> 完整保留，可继续处理，不会清零；<br />
+              3. 10 秒倒计时中的批次仍可随时撤销。
+            </template>
+            <template v-else>
+              停止后将不再巡检后续新评论；正在倒计时的已发送批次仍可按原倒计时撤销或发出。
+            </template>
+          </div>
+          <div v-if="stopWatchError" class="conflict-box hard-red modal-inline-alert" role="alert">
+            <span>{{ stopWatchError }}</span>
           </div>
         </div>
         <div class="dialog-footer">
           <button
+            ref="stopWatchCancelBtnRef"
             type="button"
             class="btn"
             :disabled="saving"
@@ -1819,8 +2780,317 @@ onBeforeUnmount(() => {
     </div>
 
     <div
+      v-if="drawerOpen"
+      class="drawer-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="fine-tune-drawer-title"
+      @pointerdown="onDrawerOverlayPointerDown"
+      @click="onDrawerOverlayClick"
+    >
+      <div id="fine-tune-drawer-panel" ref="drawerPanelRef" class="drawer-panel">
+        <div class="drawer-head">
+          <div class="drawer-head-main">
+            <h2 id="fine-tune-drawer-title" class="drawer-title">单视频微调</h2>
+            <div class="drawer-sub" :title="data?.videoTitle || undefined">
+              {{ data?.videoTitle || "当前视频" }} · 未填项沿用账号默认
+            </div>
+            <button
+              type="button"
+              class="drawer-settings-link"
+              @click="goAccountSettings"
+            >
+              账号默认设置
+            </button>
+          </div>
+          <button
+            ref="drawerCloseBtnRef"
+            type="button"
+            class="btn btn-icon"
+            aria-label="关闭微调抽屉"
+            title="关闭"
+            :disabled="drawerSaving"
+            @click="closeFineTuneDrawer"
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+
+        <div v-if="drawerLoading" class="drawer-loading-box" role="status">
+          正在加载单视频微调配置…
+        </div>
+
+        <div v-else-if="drawerLoadError" class="drawer-block">
+          <div class="conflict-box hard-red" role="alert">
+            <span>{{ drawerLoadError }}</span>
+          </div>
+          <div class="drawer-footer-actions">
+            <button type="button" class="btn btn-sm" @click="loadVideoFineTuneConfig">
+              重试加载
+            </button>
+          </div>
+        </div>
+
+        <template v-else-if="drawerLoaded">
+          <div class="drawer-block">
+            <fieldset class="drawer-field drawer-fieldset">
+              <legend class="drawer-label">视频立场</legend>
+              <div class="stance-grid">
+                <label
+                  v-for="st in VIDEO_STANCE_OPTIONS"
+                  :key="st.value"
+                  class="stance-card-opt"
+                  :class="{ checked: drawerForm.videoStance === st.value }"
+                >
+                  <input
+                    v-model="drawerForm.videoStance"
+                    type="radio"
+                    name="videoStance"
+                    :value="st.value"
+                    :disabled="drawerSaving"
+                    class="visually-hidden"
+                    @change="markDrawerDirty"
+                  />
+                  <span>{{ st.label }}</span>
+                </label>
+              </div>
+            </fieldset>
+
+            <div class="drawer-field">
+              <label for="drawer-context-note" class="drawer-label">
+                补充背景<span class="drawer-limit">≤120字</span>
+              </label>
+              <div class="field-input-well textarea-well">
+                <textarea
+                  id="drawer-context-note"
+                  v-model="drawerForm.videoContextNote"
+                  class="well-textarea"
+                  rows="3"
+                  maxlength="120"
+                  :disabled="drawerSaving"
+                  :aria-invalid="drawerOverLimit ? 'true' : undefined"
+                  :aria-describedby="drawerOverLimit ? 'drawer-over-limit-alert' : undefined"
+                  placeholder="可补充本条视频拍摄背景、测品方式等（仅用于润色夸赞）"
+                  @input="markDrawerDirty"
+                />
+                <span class="input-count-inline" aria-hidden="true">{{ drawerForm.videoContextNote.length }}/120</span>
+              </div>
+            </div>
+
+            <div class="drawer-field">
+              <span class="drawer-label">
+                临时禁答词<span class="drawer-limit">{{ drawerForm.videoBanWords.length }} / 10 词</span>
+              </span>
+              <div class="tag-composer">
+                <span
+                  v-for="(w, idx) in drawerForm.videoBanWords"
+                  :key="`${w}-${idx}`"
+                  class="token-chip"
+                >
+                  <span>{{ w }}</span>
+                  <button
+                    type="button"
+                    class="token-remove"
+                    :aria-label="`移除临时禁答词 ${w}`"
+                    title="移除"
+                    :disabled="drawerSaving"
+                    @click="removeDrawerBan(idx)"
+                  >
+                    ×
+                  </button>
+                </span>
+                <span v-if="drawerAddingBan" class="tag-inline-form">
+                  <input
+                    ref="drawerBanInputRef"
+                    v-model="drawerBanInput"
+                    class="tag-inline-input"
+                    maxlength="20"
+                    :disabled="drawerSaving"
+                    aria-label="输入临时禁答词"
+                    :aria-invalid="drawerBanError ? 'true' : undefined"
+                    :aria-describedby="drawerBanError ? 'drawer-ban-error' : undefined"
+                    placeholder="输入 2～20 字…"
+                    @keydown="onDrawerBanKeydown"
+                  />
+                  <button
+                    type="button"
+                    class="btn btn-primary btn-xs"
+                    :disabled="drawerSaving"
+                    @click="confirmAddDrawerBan"
+                  >
+                    确定
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-xs"
+                    :disabled="drawerSaving"
+                    @click="cancelAddDrawerBan({ restoreFocus: true })"
+                  >
+                    取消
+                  </button>
+                </span>
+                <button
+                  v-else
+                  ref="drawerAddBanBtnRef"
+                  type="button"
+                  class="tag-add-inline"
+                  :disabled="drawerSaving || drawerForm.videoBanWords.length >= 10"
+                  @click="startAddDrawerBan"
+                >
+                  <span>+ 添加</span>
+                </button>
+              </div>
+              <div v-if="drawerBanError" id="drawer-ban-error" class="drawer-field-error" role="alert">
+                {{ drawerBanError }}
+              </div>
+            </div>
+
+            <div class="cap-meter">
+              <span :class="{ 'cap-over-text': drawerOverLimit }">
+                合并字数：<strong>{{ drawerMergedPromptChars }} / {{ drawerPromptCharsLimit }}</strong>
+              </span>
+              <div
+                class="cap-bar-track"
+                role="progressbar"
+                aria-label="合并字数占用"
+                aria-valuemin="0"
+                :aria-valuemax="drawerPromptCharsLimit"
+                :aria-valuenow="drawerMergedPromptChars"
+              >
+                <div
+                  class="cap-bar-fill"
+                  :class="{ 'over-limit': drawerOverLimit }"
+                  :style="{ transform: `scaleX(${drawerMergedPercent / 100})` }"
+                />
+              </div>
+            </div>
+
+            <div v-if="drawerOverLimit" id="drawer-over-limit-alert" class="conflict-box hard-red" role="alert">
+              <strong>超限：</strong>
+              <span>合并字数已超过 {{ drawerPromptCharsLimit }} 字上限，请精简补充背景或临时禁答词后再保存</span>
+            </div>
+          </div>
+
+          <div class="drawer-block">
+            <div v-if="drawerHasConflict1" class="conflict-box soft-amber" role="status">
+              <strong>提示：</strong>
+              <span>账号已开启商务推广词包，本条视频已选品牌合作，保存后将放行客观合作说明（外链、微信号与自填禁答词仍 100% 拦截）。</span>
+            </div>
+
+            <div v-if="drawerHasConflict3" class="conflict-box soft-amber" role="status">
+              <strong>提示：</strong>
+              <span>补充背景疑似含问价或联系方式引导词，系统安全规则仍会将提问与联系方式转交人工。</span>
+            </div>
+
+            <div v-if="drawerPreviewVisible" class="drawer-preview-box" role="status" aria-live="polite">
+              <div class="drawer-preview-head">
+                <strong>本视频 3 样例试跑结果（剩余 {{ drawerPreviewRemaining }} / 10）</strong>
+                <div class="drawer-preview-tags">
+                  <span
+                    class="tag"
+                    :class="drawerPreviewMode === 'LIVE_MODEL' ? 'tag-brand' : 'tag-gray'"
+                  >
+                    {{ drawerPreviewMode === "LIVE_MODEL" ? "真实模型试跑" : "规则演示模式" }}
+                  </span>
+                  <span class="tag tag-brand">{{ drawerStanceLabel }}</span>
+                </div>
+              </div>
+              <div v-if="drawerPreviewNotice" class="drawer-preview-notice">
+                {{ drawerPreviewNotice }}
+              </div>
+              <div
+                v-for="(sample, idx) in drawerPreviewSamples"
+                :key="`drw-sample-${idx}`"
+                class="drawer-sample-card"
+              >
+                <div class="drawer-sample-top">
+                  <span class="drawer-sample-comment">
+                    {{ sample.label ? `${sample.label}：` : "" }}“{{ sample.commentText }}”
+                  </span>
+                  <span class="tag" :class="drawerSampleTag(sample).cls">
+                    {{ drawerSampleTag(sample).text }}
+                  </span>
+                </div>
+                <div
+                  class="drawer-sample-out"
+                  :class="{
+                    'is-red': sample.outcomeType !== 'REPLY' && sample.reasonCode === 'SAFETY',
+                    'is-amber': sample.outcomeType !== 'REPLY' && sample.reasonCode !== 'SAFETY',
+                  }"
+                >
+                  {{ sample.draft ? `→ ${sample.draft}` : drawerSampleReason(sample) }}
+                </div>
+              </div>
+            </div>
+
+            <div v-if="!drawerHasPlan" class="conflict-box soft-amber" role="alert">
+              <strong>提示：</strong>
+              <span>请先为该视频开启评论值守后再保存微调</span>
+            </div>
+
+            <div v-if="drawerError" class="conflict-box hard-red" role="alert">
+              <span>{{ drawerError }}</span>
+            </div>
+
+            <div class="drawer-effective-note">
+              仅对保存后新巡检评论生效，不改动待确认区已有草稿 · 今日试跑剩余 {{ drawerPreviewRemaining }} / 10
+            </div>
+
+            <div class="drawer-footer-actions">
+              <button
+                type="button"
+                class="btn btn-soft-brand"
+                :disabled="!canRunDrawerPreview"
+                @click="runDrawerPreview"
+              >
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 24 24"
+                  width="13"
+                  height="13"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                >
+                  <polygon points="6 3 20 12 6 21 6 3" />
+                </svg>
+                <span>{{
+                  drawerPreviewing
+                    ? "试跑中…"
+                    : drawerPreviewRemaining <= 0
+                    ? "今日次数已用完 (0/10)"
+                    : drawerPreviewCooldown > 0
+                    ? `冷却中 (${drawerPreviewCooldown}s)`
+                    : "试跑 3 样例"
+                }}</span>
+              </button>
+              <button
+                type="button"
+                class="btn btn-primary"
+                :disabled="!canSaveDrawer"
+                @click="saveFineTuneDrawer"
+              >
+                {{ drawerSaving ? "保存中…" : "保存微调" }}
+              </button>
+            </div>
+          </div>
+        </template>
+      </div>
+    </div>
+
+    <div class="visually-hidden" role="status" aria-live="polite">
+      {{ livePoliteAnnouncement }}
+    </div>
+    <div class="visually-hidden" role="alert">
+      {{ liveAlertAnnouncement }}
+    </div>
+
+    <div
       v-if="visibleBatchToasts.length || liveDismissUndoToasts.length || receiptToasts.length"
       class="wb-toast-stack"
+      :class="{ 'drawer-shifted': drawerOpen }"
       role="region"
       aria-label="操作反馈与撤回通知"
     >
@@ -1832,13 +3102,13 @@ onBeforeUnmount(() => {
         <div class="toast-row-inner">
           <span class="toast-msg">
             <strong>{{ batch.orderLabel }}</strong>将在
-            <strong>{{ batch.remainingSeconds }} 秒</strong>后发出
+            <strong aria-live="off">{{ batch.remainingSeconds }} 秒</strong>后发出
           </span>
           <div class="toast-actions">
             <button
               type="button"
               class="btn btn-sm"
-              :disabled="undoingKeys.has(batch.batchKey)"
+              :disabled="saving || undoingKeys.has(batch.batchKey)"
               @click="undoApproveBatch(batch)"
             >
               撤销
@@ -1863,13 +3133,13 @@ onBeforeUnmount(() => {
       >
         <div class="toast-row-inner">
           <span class="toast-msg">
-            已忽略 <strong>{{ dToast.count }}</strong> 条记录，<strong>{{ dToast.remainingSeconds }} 秒</strong>内可撤销
+            已忽略 <strong>{{ dToast.count }}</strong> 条记录，<strong aria-live="off">{{ dToast.remainingSeconds }} 秒</strong>内可撤销
           </span>
           <div class="toast-actions">
             <button
               type="button"
               class="btn btn-sm"
-              :disabled="undoingKeys.has(dToast.id)"
+              :disabled="saving || undoingKeys.has(dToast.id)"
               @click="undoDismissToast(dToast)"
             >
               撤销
@@ -1914,13 +3184,14 @@ onBeforeUnmount(() => {
   --brand: #b45538;
   --brand-hover: #9f462b;
   --brand-soft: #fdf2ee;
+  --brand-soft-text: #a84c31;
   --brand-border: #f0cfc3;
   --bg-command: #eef2f7;
   --bg-slot: #e2e7f0;
-  --red: #d93025;
+  --red: #c5221f;
   --red-soft: #fef2f2;
   --red-border: #fecaca;
-  --amber: #b45309;
+  --amber: #92400e;
   --amber-soft: #fffbeb;
   --amber-border: #fde68a;
   --green: #15803d;
@@ -1930,10 +3201,10 @@ onBeforeUnmount(() => {
   --border-strong: #cdd4e0;
   --text-main: #181b20;
   --text-sub: #525965;
-  --text-muted: #7f8794;
+  --text-muted: #5c6472;
   --icon-cb-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17 4 12'/%3E%3C/svg%3E");
   --icon-cb-dash: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.6' stroke-linecap='round'%3E%3Cpath d='M5 12h14'/%3E%3C/svg%3E");
-  padding: 20px 26px 32px;
+  padding: 6px 8px 32px;
   color: var(--text-main);
   box-sizing: border-box;
 }
@@ -1974,6 +3245,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
   padding: 10px 14px;
   margin-bottom: 12px;
@@ -1982,6 +3254,11 @@ onBeforeUnmount(() => {
   border: 1px solid var(--red-border);
   color: #991b1b;
   font-size: 13px;
+}
+
+.wb-error-banner > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .wb-loading-box,
@@ -2098,6 +3375,7 @@ onBeforeUnmount(() => {
 .q-count {
   font-size: 11px;
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
   padding: 0 6px;
   border-radius: 999px;
   line-height: 17px;
@@ -2193,12 +3471,14 @@ onBeforeUnmount(() => {
   top: calc(100% + 8px);
   right: 0;
   width: 320px;
+  max-width: calc(100vw - 32px);
   background: #ffffff;
   border: 1px solid #f59e0b;
   border-radius: 9px;
   box-shadow: 0 12px 30px rgba(15, 23, 42, 0.18);
   padding: 13px 14px;
   z-index: 90;
+  box-sizing: border-box;
 }
 
 .confirm-pop-title {
@@ -2236,11 +3516,13 @@ onBeforeUnmount(() => {
   border: 1px solid transparent;
   background: transparent;
   padding: 4px 10px;
+  min-height: 24px;
   border-radius: 4px;
   font: inherit;
   font-size: 12px;
   color: var(--text-sub);
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .seg-btn:hover {
@@ -2251,14 +3533,15 @@ onBeforeUnmount(() => {
 .seg-btn.active {
   background: #ffffff;
   color: var(--brand);
-  border-color: #cfd6e3;
   font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
 .stopped-banner-strip {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
   padding: 8px 16px;
   background: #fffbeb;
@@ -2267,9 +3550,19 @@ onBeforeUnmount(() => {
   color: #78350f;
 }
 
+.stopped-banner-strip > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .wb-feed-stage {
   background: #ffffff;
   border-radius: 0 0 10px 10px;
+}
+
+.wb-feed-stage[aria-busy="true"] .comment-row {
+  opacity: 0.68;
+  transition: opacity 150ms ease;
 }
 
 .history-grace-banner {
@@ -2293,9 +3586,11 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
   font-size: 12.5px;
   color: #7c2d12;
+  font-variant-numeric: tabular-nums;
 }
 
 .comment-row {
@@ -2333,6 +3628,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 
 .avatar-circle {
@@ -2345,7 +3641,7 @@ onBeforeUnmount(() => {
   font-weight: 600;
   font-size: 11px;
   background: var(--brand-soft);
-  color: var(--brand);
+  color: var(--brand-soft-text);
   border: 1px solid var(--brand-border);
   flex-shrink: 0;
 }
@@ -2366,6 +3662,10 @@ onBeforeUnmount(() => {
   font-weight: 600;
   color: var(--text-main);
   font-size: 13px;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .comment-row.grayed-out .comment-name {
@@ -2375,6 +3675,8 @@ onBeforeUnmount(() => {
 .comment-time {
   font-size: 11px;
   color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .comment-tags {
@@ -2401,6 +3703,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
   padding: 6px 10px;
   margin-bottom: 8px;
@@ -2409,6 +3712,11 @@ onBeforeUnmount(() => {
   border: 1px solid var(--red-border);
   font-size: 12px;
   color: #991b1b;
+}
+
+.fail-reason-strip > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .player-reply-box {
@@ -2458,14 +3766,23 @@ onBeforeUnmount(() => {
 }
 
 .reply-input:focus {
-  outline: 2px solid var(--brand);
-  outline-offset: 1px;
   border-color: var(--brand);
+}
+
+.reply-input:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+  border-color: var(--brand);
+}
+
+.reply-input.is-invalid {
+  border-color: var(--red);
+  background: #fffafa;
 }
 
 .reply-input:disabled {
   background: #e9ebef;
-  color: #9ca3af;
+  color: #5c6472;
   cursor: not-allowed;
 }
 
@@ -2539,8 +3856,9 @@ onBeforeUnmount(() => {
 }
 .tag-brand {
   background: var(--brand-soft);
-  color: var(--brand);
+  color: var(--brand-soft-text);
   border-color: var(--brand-border);
+  font-variant-numeric: tabular-nums;
 }
 
 .btn {
@@ -2560,6 +3878,7 @@ onBeforeUnmount(() => {
   color: var(--text-main);
   cursor: pointer;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
   box-sizing: border-box;
 }
 
@@ -2588,10 +3907,10 @@ onBeforeUnmount(() => {
 }
 
 .btn-icon-xs {
-  width: 22px;
-  height: 22px;
-  min-width: 22px;
-  min-height: 22px;
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
   padding: 0;
   font-size: 13px;
   line-height: 1;
@@ -2629,6 +3948,508 @@ onBeforeUnmount(() => {
 .btn-amber-outline:hover:not(:disabled) {
   background: #fef3c7;
   border-color: #eab308;
+}
+
+.btn-soft-brand {
+  background: var(--brand-soft);
+  border-color: var(--brand-border);
+  color: var(--brand-soft-text);
+}
+
+.btn-soft-brand:hover:not(:disabled) {
+  background: #fae6de;
+  border-color: #e6b8a6;
+}
+
+.btn-xs {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Single-Video Fine-Tune Slide-Over Drawer */
+.drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.38);
+  z-index: 1200;
+  display: flex;
+  justify-content: flex-end;
+  overscroll-behavior: contain;
+}
+
+.drawer-panel {
+  width: 540px;
+  max-width: 100vw;
+  height: 100%;
+  background: #ffffff;
+  border-left: 1px solid var(--border);
+  box-shadow: -12px 0 36px rgba(15, 23, 42, 0.16);
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  box-sizing: border-box;
+}
+
+.drawer-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 10px;
+}
+
+.drawer-head-main {
+  min-width: 0;
+}
+
+.drawer-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.drawer-sub {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drawer-settings-link {
+  margin-top: 6px;
+  padding: 2px 8px;
+  min-height: 24px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: #f8fafc;
+  color: var(--brand-soft-text);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.drawer-settings-link:hover {
+  background: var(--brand-soft);
+  border-color: var(--brand-border);
+}
+
+.drawer-loading-box {
+  padding: 40px 16px;
+  text-align: center;
+  color: var(--text-sub);
+  font-size: 13px;
+}
+
+.drawer-block {
+  padding: 0;
+  border: 0;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.drawer-block + .drawer-block {
+  padding-top: 14px;
+  border-top: 1px solid #eef0f4;
+}
+
+.drawer-fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+
+.drawer-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.drawer-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #334155;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.drawer-limit {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.stance-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+}
+
+.stance-card-opt {
+  display: flex;
+  align-items: center;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: #f0f3f8;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-main);
+  cursor: pointer;
+}
+
+.stance-card-opt:hover:not(.checked) {
+  background: #e9eef6;
+}
+
+.stance-card-opt.checked {
+  background: var(--brand-soft);
+  border-color: rgba(180, 85, 56, 0.35);
+  color: var(--brand);
+  font-weight: 600;
+}
+
+.stance-card-opt:focus-within {
+  outline: 2px solid var(--brand);
+  outline-offset: 1px;
+}
+
+.field-input-well {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  background: #f0f3f8;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  box-sizing: border-box;
+}
+
+.field-input-well:hover:not(:focus-within) {
+  background: #e9eef6;
+}
+
+.field-input-well:focus-within {
+  background: #ffffff;
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px rgba(180, 85, 56, 0.12);
+}
+
+.field-input-well:has(:focus-visible) {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+.field-input-well.textarea-well {
+  padding: 8px 10px;
+  align-items: flex-end;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.well-textarea {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--text-main);
+  resize: vertical;
+  padding: 0;
+}
+
+.well-textarea:focus,
+#app .watch-workbench .well-textarea:focus-visible {
+  outline: none;
+}
+
+.input-count-inline {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.tag-composer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 5px 8px;
+  background: #f0f3f8;
+  border: 1px solid transparent;
+  border-radius: 7px;
+}
+
+.token-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 5px 2px 9px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  font-size: 12px;
+  color: var(--text-main);
+}
+
+.token-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: #eef1f6;
+  color: var(--text-sub);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.token-remove:hover:not(:disabled) {
+  background: #e2e6ef;
+  border-color: #cbd5e1;
+  color: var(--text-main);
+}
+
+.tag-add-inline {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px dashed #b4bfd0;
+  background: #ffffff;
+  color: var(--text-sub);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.tag-add-inline:hover:not(:disabled) {
+  border-color: var(--brand);
+  border-style: solid;
+  color: var(--brand-soft-text);
+  background: var(--brand-soft);
+}
+
+.tag-add-inline:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.tag-inline-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: #ffffff;
+  border: 1px solid var(--brand);
+  border-radius: 999px;
+  padding: 2px 4px 2px 9px;
+}
+
+.tag-inline-form:has(:focus-visible) {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+.tag-inline-input {
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  width: 112px;
+  color: var(--text-main);
+}
+
+.tag-inline-input:focus,
+#app .watch-workbench .tag-inline-input:focus-visible {
+  outline: none;
+}
+
+.drawer-field-error {
+  font-size: 11.5px;
+  color: var(--red);
+}
+
+.cap-meter {
+  background: #f8f9fb;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 7px 11px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-sub);
+}
+
+.cap-over-text {
+  color: var(--red);
+  font-weight: 700;
+}
+
+.cap-bar-track {
+  width: 150px;
+  height: 7px;
+  background: #e2e6ee;
+  border-radius: 999px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.cap-bar-fill {
+  width: 100%;
+  height: 100%;
+  background: var(--brand);
+  border-radius: 999px;
+  transform-origin: left center;
+  transition: transform 120ms ease;
+}
+
+.cap-bar-fill.over-limit {
+  background: var(--red);
+}
+
+.conflict-box {
+  border-radius: 7px;
+  padding: 8px 11px;
+  font-size: 12px;
+  line-height: 1.45;
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.conflict-box strong {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.conflict-box.hard-red {
+  background: var(--red-soft);
+  border: 1px solid var(--red-border);
+  color: #991b1b;
+}
+
+.conflict-box.soft-amber {
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-border);
+  color: #92400e;
+}
+
+.drawer-preview-box {
+  padding: 10px 11px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.drawer-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.drawer-preview-tags {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.drawer-preview-notice {
+  font-size: 11.5px;
+  color: var(--text-sub);
+}
+
+.drawer-sample-card {
+  background: #ffffff;
+  border: 1px solid #e1e6ef;
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.drawer-sample-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 3px;
+}
+
+.drawer-sample-comment {
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drawer-sample-out {
+  color: var(--text-main);
+  overflow-wrap: anywhere;
+}
+
+.drawer-sample-out.is-red {
+  color: var(--red);
+}
+
+.drawer-sample-out.is-amber {
+  color: var(--amber);
+}
+
+.drawer-effective-note {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.drawer-footer-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .clear-chat-dialog-body {
@@ -2679,6 +4500,17 @@ onBeforeUnmount(() => {
   color: var(--text-main);
 }
 
+.empty-state-actions {
+  margin-top: 12px;
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+}
+
+.modal-inline-alert {
+  margin-top: 10px;
+}
+
 .modal-overlay {
   position: fixed;
   inset: 0;
@@ -2688,11 +4520,15 @@ onBeforeUnmount(() => {
   justify-content: center;
   z-index: 1200;
   padding: 16px;
+  overscroll-behavior: contain;
 }
 
 .dialog-card {
   width: 100%;
   max-width: 500px;
+  max-height: calc(100dvh - 32px);
+  display: flex;
+  flex-direction: column;
   background: #ffffff;
   border: 1px solid var(--border-strong);
   border-radius: 10px;
@@ -2713,6 +4549,10 @@ onBeforeUnmount(() => {
   border-bottom: 1px solid #eef2f6;
 }
 
+.dialog-head > div {
+  min-width: 0;
+}
+
 .dialog-title {
   margin: 0;
   font-size: 16px;
@@ -2724,10 +4564,15 @@ onBeforeUnmount(() => {
   margin-top: 2px;
   font-size: 12px;
   color: var(--text-muted);
+  overflow-wrap: anywhere;
 }
 
 .dialog-body {
+  flex: 1;
+  min-height: 0;
   padding: 14px 20px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   font-size: 13px;
   line-height: 1.55;
 }
@@ -2750,6 +4595,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 12px 20px 16px;
   border-top: 1px solid #eef2f6;
@@ -2760,13 +4606,24 @@ onBeforeUnmount(() => {
   position: fixed;
   right: 24px;
   bottom: 24px;
-  z-index: 1100;
+  z-index: 1300;
   display: flex;
   flex-direction: column;
   gap: 10px;
   width: 440px;
   max-width: calc(100vw - 32px);
   pointer-events: none;
+  transition: transform 150ms ease;
+}
+
+.wb-toast-stack.drawer-shifted {
+  transform: translateX(-540px);
+}
+
+@media (max-width: 1080px) {
+  .wb-toast-stack.drawer-shifted {
+    transform: none;
+  }
 }
 
 .toast-card {
@@ -2797,6 +4654,9 @@ onBeforeUnmount(() => {
 }
 
 .toast-msg {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
   line-height: 1.45;
 }
 
@@ -2807,13 +4667,51 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
+@media (max-width: 900px) {
+  .confirm-popover {
+    position: fixed;
+    left: 50%;
+    right: auto;
+    top: auto;
+    bottom: 20px;
+    transform: translateX(-50%);
+    width: min(360px, calc(100vw - 24px));
+    z-index: 1250;
+  }
+}
+
 @media (max-width: 699px) {
   .watch-workbench {
-    padding: 14px;
+    padding: 0 0 20px;
+  }
+  .wb-breadcrumb-bar {
+    flex-wrap: wrap;
+  }
+  .wb-title-wrap {
+    flex: 1 1 100%;
+  }
+  .wb-top-actions {
+    margin-left: auto;
+  }
+  .reply-inline-bar {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .reply-input-wrap {
+    flex: 1 1 100%;
   }
   .wb-toast-stack {
     right: 16px;
     bottom: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .expand-reply-btn svg,
+  .cap-bar-fill,
+  .wb-toast-stack,
+  .wb-feed-stage[aria-busy="true"] .comment-row {
+    transition: none;
   }
 }
 </style>

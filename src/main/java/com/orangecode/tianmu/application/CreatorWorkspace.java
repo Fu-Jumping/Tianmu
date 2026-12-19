@@ -102,14 +102,17 @@ public class CreatorWorkspace {
                     },
                     planArgs.toArray());
                 db.query(
-                    "SELECT video_id, COUNT(*) AS pending_count, " +
-                    "SUM(CASE WHEN state='FAILED' OR (state='REVIEW' AND category='MANUAL') THEN 1 ELSE 0 END) AS urgent_count " +
-                    "FROM comment_watch_item WHERE video_id IN (" + inClause + ") AND state IN ('REVIEW','FAILED') GROUP BY video_id",
+                    "SELECT wi.video_id, COUNT(*) AS pending_count, " +
+                    "SUM(CASE WHEN wi.state='FAILED' OR (wi.state='REVIEW' AND wi.category='MANUAL') THEN 1 ELSE 0 END) AS urgent_count " +
+                    "FROM comment_watch_item wi " +
+                    "WHERE wi.video_id IN (" + inClause + ") AND wi.state IN ('REVIEW','FAILED') " +
+                    "AND NOT EXISTS (SELECT 1 FROM comment r WHERE r.video_id=wi.video_id AND r.parent_comment_id=wi.comment_id AND r.user_id=?) " +
+                    "GROUP BY wi.video_id",
                     rs -> {
                         countMap.put(rs.getLong("video_id"),
                             new WatchCounts(rs.getInt("pending_count"), rs.getInt("urgent_count")));
                     },
-                    publishedIds.toArray());
+                    concatArgs(publishedIds, actor));
             }
         }
         List<VideoItem> items = new ArrayList<>(slice.size());
@@ -194,7 +197,9 @@ public class CreatorWorkspace {
                 case "unreplied" -> sql.append(
                     " AND NOT EXISTS (SELECT 1 FROM comment r WHERE r.video_id=f.video_id AND r.parent_comment_id=f.comment_id AND r.user_id=v.user_id)");
                 case "draft" -> sql.append(
-                    " AND EXISTS (SELECT 1 FROM comment_watch_item wi WHERE wi.video_id=f.video_id AND wi.comment_id=f.comment_id AND wi.state='REVIEW' AND wi.category IN ('SUGGESTED','THANKS'))");
+                    " AND v.status=2"
+                    + " AND NOT EXISTS (SELECT 1 FROM comment r WHERE r.video_id=f.video_id AND r.parent_comment_id=f.comment_id AND r.user_id=v.user_id)"
+                    + " AND EXISTS (SELECT 1 FROM comment_watch_item wi WHERE wi.video_id=f.video_id AND wi.comment_id=f.comment_id AND wi.state='REVIEW' AND wi.category IN ('SUGGESTED','THANKS'))");
                 default -> {}
             }
         }
@@ -268,7 +273,7 @@ public class CreatorWorkspace {
             String watchState = (!watchInbox.enabled() || r.videoStatus() != 2)
                 ? "NONE"
                 : watchPlanStates.getOrDefault(r.videoId(), "NONE");
-            WatchItemMeta meta = watchInbox.enabled() ? watchItems.get(r.itemId()) : null;
+            WatchItemMeta meta = (watchInbox.enabled() && r.videoStatus() == 2) ? watchItems.get(r.itemId()) : null;
             items.add(new FeedbackItem(
                 Long.toString(r.itemId()),
                 Long.toString(r.videoId()),
@@ -326,6 +331,14 @@ public class CreatorWorkspace {
             throw new BusinessException(ErrorCode.SYSTEM_ERROR);
         db.update("UPDATE video SET update_time=GREATEST(CURRENT_TIMESTAMP(3),TIMESTAMPADD(MICROSECOND,1000,update_time)) WHERE video_id=?",video);
         invalidate(video);
+    }
+    private static Object[] concatArgs(List<Long> ids, long actor) {
+        Object[] args = new Object[ids.size() + 1];
+        for (int i = 0; i < ids.size(); i++) {
+            args[i] = ids.get(i);
+        }
+        args[ids.size()] = actor;
+        return args;
     }
     private void invalidate(long video) {
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {

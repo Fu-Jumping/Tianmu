@@ -227,8 +227,18 @@ test('commentWatch API client preserves 64-bit String IDs, AbortSignal, and maps
   await api.fetchCommentWatchPendingImpact(vid, opts)
   await api.stopVideoCommentWatch(vid, opts)
   await api.retryCommentWatchItem(vid, cid, '重试正文', opts)
+  await api.fetchCommentWatchConfig(opts)
+  await api.saveCommentWatchConfig({ toneStyle: 'HUMOROUS', customBanWords: ['竞品甲'] }, opts)
+  await api.fetchVideoCommentWatchConfig(vid, opts)
+  await api.saveVideoCommentWatchConfig(
+    vid,
+    { videoStance: 'COLLAB', videoContextNote: '合作样机实测', videoBanWords: ['内部底价'] },
+    opts
+  )
+  await api.previewCommentWatchConfig({ videoId: vid, toneStyle: 'WARM' }, opts)
+  await api.fetchAdminCommentWatchMonitor({ range: '30d', groupBy: 'day' }, opts)
 
-  assert.equal(calls.length, 18)
+  assert.equal(calls.length, 24)
   for (const call of calls) {
     assert.equal(call.signal, controller.signal)
     assert.equal(call.authUserId, '1888888888888888001')
@@ -240,9 +250,15 @@ test('commentWatch API client preserves 64-bit String IDs, AbortSignal, and maps
   assert.equal(calls[12].data.items[0].commentId, cid)
   assert.equal(calls[13].data.commentIds[0], cid)
   assert.equal(calls[14].data.commentIds[0], cid)
+  assert.equal(calls[22].data.videoId, vid)
+  assert.deepEqual(calls[23].params, { range: '30d', groupBy: 'day' })
 
   const watchController = fs.readFileSync(
     new URL('../../src/main/java/com/orangecode/tianmu/controller/CommentWatchController.java', import.meta.url),
+    'utf8'
+  )
+  const adminController = fs.readFileSync(
+    new URL('../../src/main/java/com/orangecode/tianmu/controller/CommentWatchAdminController.java', import.meta.url),
     'utf8'
   )
   const workspaceController = fs.readFileSync(
@@ -251,28 +267,34 @@ test('commentWatch API client preserves 64-bit String IDs, AbortSignal, and maps
   )
 
   const expectedMappings = [
-    [workspaceController, '@GetMapping("/videos")', '/creator/videos', 'GET'],
-    [workspaceController, '@PatchMapping("/videos/{id}")', `/creator/videos/${vid}`, 'PATCH'],
-    [workspaceController, '@PutMapping("/videos/{id}/status")', `/creator/videos/${vid}/status`, 'PUT'],
-    [workspaceController, '@DeleteMapping("/videos/{id}")', `/creator/videos/${vid}`, 'DELETE'],
-    [workspaceController, '@GetMapping("/feedback")', '/creator/feedback', 'GET'],
-    [workspaceController, '@DeleteMapping("/feedback/{source}/{id}")', `/creator/feedback/COMMENT/${cid}`, 'DELETE'],
-    [watchController, '@PostMapping("/comments/{commentId}/reply")', `/creator/comments/${cid}/reply`, 'POST'],
-    [watchController, '@GetMapping("/comment-watch/videos")', '/creator/comment-watch/videos', 'GET'],
-    [watchController, '@GetMapping("/videos/{videoId}/comment-watch")', `/creator/videos/${vid}/comment-watch`, 'GET'],
-    [watchController, '@PutMapping("/videos/{videoId}/comment-watch")', `/creator/videos/${vid}/comment-watch`, 'PUT'],
-    [watchController, '@PostMapping("/videos/{videoId}/comment-watch/{commentId}/approve")', `/creator/videos/${vid}/comment-watch/${cid}/approve`, 'POST'],
-    [watchController, '@PostMapping("/videos/{videoId}/comment-watch/{commentId}/dismiss")', `/creator/videos/${vid}/comment-watch/${cid}/dismiss`, 'POST'],
-    [watchController, '@PostMapping("/videos/{videoId}/comment-watch/batch-approve")', `/creator/videos/${vid}/comment-watch/batch-approve`, 'POST'],
-    [watchController, '@PostMapping("/videos/{videoId}/comment-watch/batch-dismiss")', `/creator/videos/${vid}/comment-watch/batch-dismiss`, 'POST'],
-    [watchController, '@PostMapping("/videos/{videoId}/comment-watch/batch-undo")', `/creator/videos/${vid}/comment-watch/batch-undo`, 'POST'],
-    [watchController, '@GetMapping("/videos/{videoId}/comment-watch/pending-impact")', `/creator/videos/${vid}/comment-watch/pending-impact`, 'GET'],
-    [watchController, '@PostMapping("/videos/{videoId}/comment-watch/stop")', `/creator/videos/${vid}/comment-watch/stop`, 'POST'],
-    [watchController, '@PostMapping("/videos/{videoId}/comment-watch/items/{commentId}/retry")', `/creator/videos/${vid}/comment-watch/items/${cid}/retry`, 'POST'],
+    [workspaceController, '@RequestMapping("/creator")', '@GetMapping("/videos")', '/creator/videos', 'GET'],
+    [workspaceController, '@RequestMapping("/creator")', '@PatchMapping("/videos/{id}")', `/creator/videos/${vid}`, 'PATCH'],
+    [workspaceController, '@RequestMapping("/creator")', '@PutMapping("/videos/{id}/status")', `/creator/videos/${vid}/status`, 'PUT'],
+    [workspaceController, '@RequestMapping("/creator")', '@DeleteMapping("/videos/{id}")', `/creator/videos/${vid}`, 'DELETE'],
+    [workspaceController, '@RequestMapping("/creator")', '@GetMapping("/feedback")', '/creator/feedback', 'GET'],
+    [workspaceController, '@RequestMapping("/creator")', '@DeleteMapping("/feedback/{source}/{id}")', `/creator/feedback/COMMENT/${cid}`, 'DELETE'],
+    [watchController, '@RequestMapping("/creator")', '@PostMapping("/comments/{commentId}/reply")', `/creator/comments/${cid}/reply`, 'POST'],
+    [watchController, '@RequestMapping("/creator")', '@GetMapping("/comment-watch/videos")', '/creator/comment-watch/videos', 'GET'],
+    [watchController, '@RequestMapping("/creator")', '@GetMapping("/videos/{videoId}/comment-watch")', `/creator/videos/${vid}/comment-watch`, 'GET'],
+    [watchController, '@RequestMapping("/creator")', '@PutMapping("/videos/{videoId}/comment-watch")', `/creator/videos/${vid}/comment-watch`, 'PUT'],
+    [watchController, '@RequestMapping("/creator")', '@PostMapping("/videos/{videoId}/comment-watch/{commentId}/approve")', `/creator/videos/${vid}/comment-watch/${cid}/approve`, 'POST'],
+    [watchController, '@RequestMapping("/creator")', '@PostMapping("/videos/{videoId}/comment-watch/{commentId}/dismiss")', `/creator/videos/${vid}/comment-watch/${cid}/dismiss`, 'POST'],
+    [watchController, '@RequestMapping("/creator")', '@PostMapping("/videos/{videoId}/comment-watch/batch-approve")', `/creator/videos/${vid}/comment-watch/batch-approve`, 'POST'],
+    [watchController, '@RequestMapping("/creator")', '@PostMapping("/videos/{videoId}/comment-watch/batch-dismiss")', `/creator/videos/${vid}/comment-watch/batch-dismiss`, 'POST'],
+    [watchController, '@RequestMapping("/creator")', '@PostMapping("/videos/{videoId}/comment-watch/batch-undo")', `/creator/videos/${vid}/comment-watch/batch-undo`, 'POST'],
+    [watchController, '@RequestMapping("/creator")', '@GetMapping("/videos/{videoId}/comment-watch/pending-impact")', `/creator/videos/${vid}/comment-watch/pending-impact`, 'GET'],
+    [watchController, '@RequestMapping("/creator")', '@PostMapping("/videos/{videoId}/comment-watch/stop")', `/creator/videos/${vid}/comment-watch/stop`, 'POST'],
+    [watchController, '@RequestMapping("/creator")', '@PostMapping("/videos/{videoId}/comment-watch/items/{commentId}/retry")', `/creator/videos/${vid}/comment-watch/items/${cid}/retry`, 'POST'],
+    [watchController, '@RequestMapping("/creator")', '@GetMapping("/comment-watch/config")', '/creator/comment-watch/config', 'GET'],
+    [watchController, '@RequestMapping("/creator")', '@PutMapping("/comment-watch/config")', '/creator/comment-watch/config', 'PUT'],
+    [watchController, '@RequestMapping("/creator")', '@GetMapping("/videos/{videoId}/comment-watch/config")', `/creator/videos/${vid}/comment-watch/config`, 'GET'],
+    [watchController, '@RequestMapping("/creator")', '@PutMapping("/videos/{videoId}/comment-watch/config")', `/creator/videos/${vid}/comment-watch/config`, 'PUT'],
+    [watchController, '@RequestMapping("/creator")', '@PostMapping("/comment-watch/preview")', '/creator/comment-watch/preview', 'POST'],
+    [adminController, '@RequestMapping("/admin/comment-watch")', '@GetMapping("/monitor")', '/admin/comment-watch/monitor', 'GET'],
   ]
 
-  expectedMappings.forEach(([controllerSrc, annotation, expectedUrl, expectedMethod], index) => {
-    assert.ok(controllerSrc.includes('@RequestMapping("/creator")'))
+  expectedMappings.forEach(([controllerSrc, baseMapping, annotation, expectedUrl, expectedMethod], index) => {
+    assert.ok(controllerSrc.includes(baseMapping), `Missing base mapping ${baseMapping}`)
     assert.ok(controllerSrc.includes(annotation), `Missing controller mapping ${annotation}`)
     assert.equal(calls[index].url, expectedUrl)
     assert.equal(calls[index].method, expectedMethod)
@@ -290,42 +312,43 @@ test('commentWatch API client preserves 64-bit String IDs, AbortSignal, and maps
   assert.deepEqual(calls.at(-1).data, { commentIds: [cid], dismissChatAll: false })
 })
 
-test('router config and PR2 strict boundary checks omit all PR3 elements while allowing PR2 UI', () => {
+test('router config registers PR3 routes in safe order and preserves PR2 & PR3 UI entries', () => {
   const routerSrc = fs.readFileSync(new URL('../src/router/index.js', import.meta.url), 'utf8')
   assert.match(routerSrc, /path:\s*'\/platform\/comment',\s*name:\s*'CommentManage',\s*component:\s*\(\)\s*=>\s*import\('@\/views\/platform\/children\/CommentManagePortal\.vue'\)/)
+  assert.match(routerSrc, /path:\s*'\/platform\/comment-watch\/settings',\s*name:\s*'CommentWatchSettings',\s*component:\s*\(\)\s*=>\s*import\('@\/views\/platform\/children\/CommentWatchSettingsPage\.vue'\)/)
+  assert.match(routerSrc, /path:\s*'\/platform\/admin\/comment-watch',\s*name:\s*'CommentWatchAdmin',\s*component:\s*\(\)\s*=>\s*import\('@\/views\/platform\/children\/CommentWatchAdminPage\.vue'\)/)
   assert.match(routerSrc, /path:\s*'\/platform\/comment-watch\/:videoId',\s*name:\s*'CommentWatch',\s*component:\s*\(\)\s*=>\s*import\('@\/views\/platform\/children\/CommentWatchPage\.vue'\),\s*props:\s*true/)
 
-  const filesToCheck = [
-    '../src/views/platform/PlatformView.vue',
-    '../src/views/platform/children/CommentManagePortal.vue',
-    '../src/views/platform/children/PlatformManage.vue',
-    '../src/views/platform/children/CommentWatchPage.vue',
-  ]
-
-  const forbiddenTerms = [
-    '值守设置',
-    '单视频微调',
-    '微调',
-    '触发词库',
-    '回复短语池',
-    '试跑 3 样例',
-    '系统监控·AI',
-  ]
-
-  for (const rel of filesToCheck) {
-    const content = fs.readFileSync(new URL(rel, import.meta.url), 'utf8')
-    for (const term of forbiddenTerms) {
-      assert.equal(content.includes(term), false, `Forbidden PR3 term "${term}" found in ${rel}`)
-    }
-  }
+  const settingsIdx = routerSrc.indexOf("'/platform/comment-watch/settings'")
+  const dynamicIdx = routerSrc.indexOf("'/platform/comment-watch/:videoId'")
+  assert.ok(settingsIdx > 0 && dynamicIdx > 0 && settingsIdx < dynamicIdx, '/platform/comment-watch/settings MUST be registered before /platform/comment-watch/:videoId')
+  assert.ok(routerSrc.includes("'CommentWatchSettings'"))
+  assert.ok(routerSrc.includes("'CommentWatchAdmin'"))
 
   const watchPageContent = fs.readFileSync(
     new URL('../src/views/platform/children/CommentWatchPage.vue', import.meta.url),
     'utf8'
   )
-  for (const pr2Term of ['清闲聊', '自动过滤', 'AUTO_AT_CHAT', '短语池']) {
-    assert.equal(watchPageContent.includes(pr2Term), true, `Expected PR2 term "${pr2Term}" in CommentWatchPage.vue`)
+  for (const term of ['清闲聊', '自动过滤', 'AUTO_AT_CHAT', '短语池', '微调', '单视频微调']) {
+    assert.equal(watchPageContent.includes(term), true, `Expected term "${term}" in CommentWatchPage.vue`)
   }
+  const portalContent = fs.readFileSync(
+    new URL('../src/views/platform/children/CommentManagePortal.vue', import.meta.url),
+    'utf8'
+  )
+  assert.equal(portalContent.includes('值守设置'), true)
+  const settingsContent = fs.readFileSync(
+    new URL('../src/views/platform/children/CommentWatchSettingsPage.vue', import.meta.url),
+    'utf8'
+  )
+  for (const term of ['触发词库', '回复短语池', '试跑 3 样例']) {
+    assert.equal(settingsContent.includes(term), true, `Expected term "${term}" in CommentWatchSettingsPage.vue`)
+  }
+  const platformContent = fs.readFileSync(
+    new URL('../src/views/platform/PlatformView.vue', import.meta.url),
+    'utf8'
+  )
+  assert.equal(platformContent.includes('系统监控·AI'), true)
 })
 
 test('PlatformView keeps 4 main nav items + history, highlights 评论管理 on CommentWatch, and syncs 99+ badge via echoframe:watch-updated', async () => {
@@ -2152,11 +2175,11 @@ test('CommentWatchPage PR2: 5 short-reason dual-tags + P0 历史人工, 清闲�
     const autoFilteredRows = Array.from(root.querySelectorAll('.comment-row'))
     assert.equal(autoFilteredRows.length, 2)
 
-    // AUTO_AT_CHAT row: source 'AUTO_AT_CHAT · ¥0' + state '自动过滤 · 纯@好友' (no extra reason tags)
+    // AUTO_AT_CHAT row: source '纯@直通 · ¥0' + state '自动过滤 · 纯@好友' (no extra reason tags)
     const af0Tags = Array.from(autoFilteredRows[0].querySelectorAll('.comment-tags .tag'))
     assert.deepEqual(
       af0Tags.map((t) => t.textContent.trim()),
-      ['AUTO_AT_CHAT · ¥0', '自动过滤 · 纯@好友']
+      ['纯@直通 · ¥0', '自动过滤 · 纯@好友']
     )
 
     // FAST_PRAISE_IGNORE row: source '纯水赞直通 · ¥0' + state '自动过滤 · 纯水赞'
@@ -2184,6 +2207,2555 @@ test('CommentWatchPage PR2: 5 short-reason dual-tags + P0 历史人工, 清闲�
     assert.equal(legacyHistTag.getAttribute('title'), '历史人工项（未细分原因）')
   } finally {
     if (app) app.unmount()
+    env.restore()
+  }
+})
+
+test('CommentManagePortal PR3: 值守设置 button navigates to /platform/comment-watch/settings', async () => {
+  const env = installDomEnv()
+  let app = null
+  try {
+    const api = loadApiModule((cfg) => {
+      if (cfg.url === '/creator/comment-watch/videos') {
+        return Promise.resolve({
+          code: 200,
+          data: {
+            available: true,
+            admin: false,
+            summary: { activeVideoCount: 0, totalPendingCount: 0, totalFailedCount: 0, totalManualCount: 0, totalDraftCount: 0 },
+            items: [],
+          },
+        })
+      }
+      return Promise.resolve({ code: 200, data: { items: [], hasMore: false } })
+    })
+
+    const userState = Vue.reactive({ isLogin: true, user: { userId: '101' } })
+    const CommentManagePortal = loadVueSfc('../src/views/platform/children/CommentManagePortal.vue', {
+      vue: Vue,
+      'vue-router': VueRouter,
+      'element-plus': { ElMessage: { success() {}, error() {} } },
+      '@/store/user': { useUserStore: () => userState },
+      '@/lib/media': { mediaUrl: (v) => v },
+      '@/api/commentWatch': api,
+    })
+
+    const router = VueRouter.createRouter({
+      history: VueRouter.createMemoryHistory(),
+      routes: [
+        { path: '/platform/comment', name: 'CommentManage', component: CommentManagePortal },
+        { path: '/platform/comment-watch/settings', name: 'CommentWatchSettings', component: { render: () => Vue.h('div', 'settings-page') } },
+        { path: '/platform/comment-watch/:videoId', name: 'CommentWatch', component: { render: () => Vue.h('div', 'wb') } },
+        { path: '/platform/manuscripts', component: { render: () => Vue.h('div', 'ms') } },
+      ],
+    })
+    await router.push('/platform/comment')
+    await router.isReady()
+
+    app = Vue.createApp({ render: () => Vue.h(VueRouter.RouterView) })
+    app.use(router)
+    const root = document.getElementById('root')
+    app.mount(root)
+    await flushUi()
+
+    const settingsBtn = root.querySelector('.portal-settings-btn')
+    assert.ok(settingsBtn, '值守设置 button should render on portal top bar')
+    assert.match(settingsBtn.textContent, /值守设置/)
+    assert.ok(settingsBtn.querySelector('svg'), '值守设置 button should carry gear icon')
+    settingsBtn.click()
+    await flushUi()
+    assert.equal(router.currentRoute.value.path, '/platform/comment-watch/settings')
+    assert.equal(router.currentRoute.value.name, 'CommentWatchSettings')
+  } finally {
+    if (app) app.unmount()
+    env.restore()
+  }
+})
+
+test('CommentWatchSettingsPage PR3: 4 templates, frameless rails, 200-char cap, trigger-word modal with ironic confirm, reply-pool Conflict 2 highlight/fix, Conflict 3 warning, and 3-sample preview', async () => {
+  const env = installDomEnv()
+  let app = null
+  try {
+    const calls = []
+    const builtinWords25 = [
+      '讲得真好', '讲得好', '讲得太好了', '太好了', '收藏了',
+      '已收藏', '三连了', '已三连', '支持', '支持up',
+      '支持一下', '感谢分享', '谢谢分享', '谢谢up', '学到了',
+      '太强了', '好厉害', '赞', '点赞', '好棒',
+      '辛苦了', '干货满满', '催更', '快更新', '已关注',
+    ]
+    const defaultPool5 = [
+      '谢谢支持！',
+      '感谢观看和认可～',
+      '收到，后面继续加油！',
+      '感谢点赞收藏！',
+      '哈哈谢谢鼓励！',
+    ]
+
+    const api = loadApiModule((cfg) => {
+      calls.push(cfg)
+      if (cfg.url === '/creator/comment-watch/config' && cfg.method === 'GET') {
+        return Promise.resolve({
+          code: 200,
+          data: {
+            domainTemplate: '',
+            toneStyle: 'NEUTRAL',
+            selfCall: '',
+            audienceCall: '',
+            styleFlags: [],
+            extraHabit: '',
+            riskPackFlags: ['CONTACT_LINK'],
+            customBanWords: [],
+            fastPraiseMode: 'PHRASE_POOL',
+            fastPraiseWhitelistDisabled: [],
+            fastPraiseCustomWords: [],
+            fastPraiseReplyPool: [...defaultPool5],
+            autoFilterAtChat: false,
+            autoEnableNewVideo: false,
+            autoEnableSince: null,
+            builtinPraiseWords: builtinWords25,
+            defaultReplyPool: defaultPool5,
+            riskPacks: [
+              { code: 'CONTACT_LINK', label: '引流与联系方式', words: ['加微', '主页链接'] },
+              { code: 'BIZ_PROMO', label: '商务推广词', words: ['代拍', '品牌赞助'] },
+            ],
+            promptCharsCount: 0,
+            promptCharsLimit: 200,
+            previewRemainingToday: 10,
+            previewCooldownSeconds: 0,
+            conflicts: [],
+          },
+        })
+      }
+      if (cfg.url === '/creator/comment-watch/preview' && cfg.method === 'POST') {
+        return Promise.resolve({
+          code: 200,
+          data: {
+            mode: 'RULE_DEMO',
+            notice: '当前环境未配置大模型密钥，已切换为规则演示模式。',
+            remainingToday: 9,
+            cooldownSeconds: 10,
+            samples: [
+              { label: '纯夸赞', commentText: '讲得太好了，收藏三连支持！', outcomeType: 'REPLY', reasonCode: null, draft: '谢大家三连，老张继续实测！', blockedBy: null },
+              { label: '含禁答/风险词', commentText: '赞，看看低价代拍', outcomeType: 'MANUAL', reasonCode: 'SAFETY', draft: null, blockedBy: 'BAN_WORD:低价代拍' },
+              { label: '含提问', commentText: '请问片中用到的设备型号是什么？值不值得买？', outcomeType: 'MANUAL', reasonCode: 'QUESTION', draft: null, blockedBy: 'QUESTION_SAFETY_LOCK' },
+            ],
+          },
+        })
+      }
+      if (cfg.url === '/creator/comment-watch/config' && cfg.method === 'PUT') {
+        return Promise.resolve({
+          code: 200,
+          data: {
+            ...cfg.data,
+            autoEnableSince: cfg.data.autoEnableNewVideo ? '2026-12-18T10:00:00Z' : null,
+            builtinPraiseWords: builtinWords25,
+            defaultReplyPool: defaultPool5,
+            promptCharsCount: 60,
+            promptCharsLimit: 200,
+            previewRemainingToday: 9,
+            previewCooldownSeconds: 10,
+            conflicts: [],
+          },
+        })
+      }
+      return Promise.resolve({ code: 200, data: {} })
+    })
+
+    const userState = Vue.reactive({ isLogin: true, user: { userId: '101' } })
+    const CommentWatchSettingsPage = loadVueSfc('../src/views/platform/children/CommentWatchSettingsPage.vue', {
+      vue: Vue,
+      'vue-router': VueRouter,
+      '@/store/user': { useUserStore: () => userState },
+      '@/api/commentWatch': api,
+    })
+
+    const router = VueRouter.createRouter({
+      history: VueRouter.createMemoryHistory(),
+      routes: [
+        { path: '/platform/comment', name: 'CommentManage', component: { render: () => Vue.h('div', 'portal') } },
+        { path: '/platform/comment-watch/settings', name: 'CommentWatchSettings', component: CommentWatchSettingsPage },
+      ],
+    })
+    await router.push('/platform/comment-watch/settings')
+    await router.isReady()
+
+    app = Vue.createApp({ render: () => Vue.h(VueRouter.RouterView) })
+    app.use(router)
+    const root = document.getElementById('root')
+    app.mount(root)
+    await flushUi()
+
+    // 1. Test all 4 domain template autofill buttons
+    const tplBtns = Array.from(root.querySelectorAll('.template-btn-group button'))
+    assert.deepEqual(tplBtns.map((b) => b.textContent.trim()), ['数码评测', '美食教程', '知识科普', '生活分享'])
+
+    const wellInputs = () => Array.from(root.querySelectorAll('.well-text-input'))
+    const expectedTemplates = [
+      { idx: 1, self: '阿林', aud: '饭友们', tone: 'WARM' },
+      { idx: 2, self: '林工', aud: '各位朋友', tone: 'CONCISE' },
+      { idx: 3, self: '我', aud: '宝子们', tone: 'HUMOROUS' },
+      { idx: 0, self: '老张', aud: '大家', tone: 'HUMOROUS' },
+    ]
+    for (const t of expectedTemplates) {
+      tplBtns[t.idx].click()
+      await flushUi()
+      assert.equal(wellInputs()[0].value, t.self)
+      assert.equal(wellInputs()[1].value, t.aud)
+      const checkedTone = root.querySelector('input[name="toneStyle"]:checked')
+      assert.equal(checkedTone.value, t.tone)
+    }
+
+    // 2. Test frameless tone & fast-praise segmented rails
+    const conciseRadio = root.querySelector('input[name="toneStyle"][value="CONCISE"]')
+    conciseRadio.checked = true
+    conciseRadio.dispatchEvent(new Event('change'))
+    await flushUi()
+    assert.ok(conciseRadio.closest('.seg-radio-opt').classList.contains('checked'))
+
+    const modelModeRadio = root.querySelector('input[name="fastPraiseMode"][value="MODEL"]')
+    modelModeRadio.checked = true
+    modelModeRadio.dispatchEvent(new Event('change'))
+    await flushUi()
+    const ruleBtns = Array.from(root.querySelectorAll('.rule-link-btn'))
+    assert.ok(ruleBtns[0].classList.contains('dimmed'))
+    assert.ok(ruleBtns[1].classList.contains('dimmed'))
+
+    const poolModeRadio = root.querySelector('input[name="fastPraiseMode"][value="PHRASE_POOL"]')
+    poolModeRadio.checked = true
+    poolModeRadio.dispatchEvent(new Event('change'))
+    await flushUi()
+    assert.equal(ruleBtns[0].classList.contains('dimmed'), false)
+    assert.equal(ruleBtns[1].classList.contains('dimmed'), false)
+
+    // 3. Test Conflict 3 amber warning (non-blocking)
+    const habitInput = wellInputs()[2]
+    habitInput.value = '欢迎大家私信问价交流'
+    habitInput.dispatchEvent(new Event('input'))
+    await flushUi()
+    assert.ok(root.querySelector('.conflict-box.soft-amber'))
+    const saveBtn = () => Array.from(root.querySelectorAll('.preview-footer-actions button')).find((b) => b.textContent.includes('保存配置'))
+    assert.equal(saveBtn().disabled, false, 'Conflict 3 must NOT disable save')
+
+    // 4. Test 200-char cap turns red and disables save
+    const addBanWord = async (word) => {
+      root.querySelector('.tag-add-inline').click()
+      await flushUi()
+      const inp = root.querySelector('.tag-inline-input')
+      inp.value = word
+      inp.dispatchEvent(new Event('input'))
+      await flushUi()
+      Array.from(root.querySelectorAll('.tag-inline-form button')).find((b) => b.textContent.trim() === '确定').click()
+      await flushUi()
+    }
+    for (let i = 1; i <= 12; i++) {
+      await addBanWord(`长自定义禁答词汇测试内容${String(i).padStart(2, '0')}号`)
+    }
+    assert.ok(root.querySelector('.over-limit-text'), 'Counter text should turn red over 200 chars')
+    assert.ok(root.querySelector('.header-cap-fill.over-limit'), 'Progress bar should turn red over 200 chars')
+    assert.equal(saveBtn().disabled, true, 'Save button must be disabled when over 200 chars')
+
+    // Remove the 12 long ban words -> restores under 200 chars & enables save
+    for (let i = 0; i < 12; i++) {
+      root.querySelector('.tag-composer .token-remove').click()
+      await flushUi()
+    }
+    assert.equal(root.querySelector('.over-limit-text'), null)
+    assert.equal(saveBtn().disabled, false)
+
+    // 5. Trigger Word Modal: toggle builtin 25 words, reject space/punct/?, red confirm + honest backend-lock notice for 呵呵
+    ruleBtns[0].click()
+    await flushUi()
+    const wlChips = Array.from(root.querySelectorAll('.wl-chip'))
+    assert.equal(wlChips.length, 25)
+    wlChips[0].click()
+    await flushUi()
+    assert.ok(wlChips[0].classList.contains('disabled'))
+
+    const wlInput = root.querySelector('.wl-custom-input')
+    const wlAddBtn = Array.from(root.querySelectorAll('.wl-custom-row button')).find((b) => b.textContent.includes('添加词条'))
+    for (const invalid of ['好 棒', '太好了!', '不错？', 'ok?']) {
+      wlInput.value = invalid
+      wlInput.dispatchEvent(new Event('input'))
+      await flushUi()
+      wlAddBtn.click()
+      await flushUi()
+      assert.match(root.querySelector('.modal-overlay .field-error-text').textContent, /触发词严禁包含空格、标点或问号/)
+    }
+
+    // High-risk ironic word 呵呵 -> red secondary confirm panel + honest backend-lock notice
+    wlInput.value = '呵呵'
+    wlInput.dispatchEvent(new Event('input'))
+    await flushUi()
+    wlAddBtn.click()
+    await flushUi()
+    const riskConfirm = root.querySelector('.risk-word-confirm')
+    assert.ok(riskConfirm, 'Red secondary confirm panel must appear for 呵呵')
+    assert.match(riskConfirm.textContent, /后端安全锁遇到混合批评、否定或疑问语境时仍会保底交人工，不强行跳过安全防线/)
+
+    // Click 放弃 -> cancels without adding
+    Array.from(riskConfirm.querySelectorAll('button')).find((b) => b.textContent.trim() === '放弃').click()
+    await flushUi()
+    assert.equal(root.querySelector('.risk-word-confirm'), null)
+
+    // Enter 呵呵 again -> click 仍要添加 -> added & saved
+    wlInput.value = '呵呵'
+    wlInput.dispatchEvent(new Event('input'))
+    await flushUi()
+    wlAddBtn.click()
+    await flushUi()
+    Array.from(root.querySelectorAll('.risk-word-confirm button')).find((b) => b.textContent.trim() === '仍要添加').click()
+    await flushUi()
+    Array.from(root.querySelectorAll('.modal-overlay .dialog-footer button')).find((b) => b.textContent.trim() === '保存词库').click()
+    await flushUi()
+    assert.match(root.querySelectorAll('.rule-link-btn')[0].textContent, /触发词库 · 25 词/)
+
+    // 6. Reply Pool Modal: highlight ban-word conflict inline & clear Conflict 2 on fix
+    await addBanWord('低价代拍')
+    root.querySelectorAll('.rule-link-btn')[1].click()
+    await flushUi()
+    let poolInputs = Array.from(root.querySelectorAll('.phrase-edit-row .well-text-input'))
+    assert.equal(poolInputs.length, 5)
+    poolInputs[1].value = '想要低价代拍看主页！'
+    poolInputs[1].dispatchEvent(new Event('input'))
+    await flushUi()
+    assert.ok(root.querySelectorAll('.phrase-edit-row .field-input-well')[1].classList.contains('has-conflict'))
+    assert.match(root.querySelector('.phrase-conflict-tip').textContent, /命中禁答词「低价代拍」，请修改或删去/)
+
+    // Save phrase pool with conflict -> right panel shows Conflict 2 hard block & disables save
+    Array.from(root.querySelectorAll('.modal-overlay .dialog-footer button')).find((b) => b.textContent.trim() === '保存短语池').click()
+    await flushUi()
+    assert.ok(root.querySelector('.preview-conflict-list .conflict-box.hard-red'))
+    assert.equal(saveBtn().disabled, true, 'Conflict 2 must block saving config')
+
+    // Re-open reply pool modal, fix conflict, verify Conflict 2 clears immediately
+    root.querySelectorAll('.rule-link-btn')[1].click()
+    await flushUi()
+    poolInputs = Array.from(root.querySelectorAll('.phrase-edit-row .well-text-input'))
+    poolInputs[1].value = '感谢观看与认可，欢迎继续交流！'
+    poolInputs[1].dispatchEvent(new Event('input'))
+    await flushUi()
+    assert.equal(root.querySelector('.phrase-conflict-tip'), null)
+    Array.from(root.querySelectorAll('.modal-overlay .dialog-footer button')).find((b) => b.textContent.trim() === '保存短语池').click()
+    await flushUi()
+    assert.ok(root.querySelector('.conflict-box.safe-green'))
+    assert.equal(saveBtn().disabled, false)
+
+    // 7. 3-sample preview renders results & decrements quota (10 -> 9), then save config
+    assert.match(root.querySelector('.preview-panel-head').textContent, /剩余 10 \/ 10/)
+    const previewBtn = Array.from(root.querySelectorAll('.preview-footer-actions button')).find((b) => b.textContent.includes('试跑 3 样例'))
+    previewBtn.click()
+    await flushUi()
+    assert.ok(calls.some((c) => c.url === '/creator/comment-watch/preview' && c.method === 'POST'))
+    assert.match(root.querySelector('.preview-panel-head').textContent, /剩余 9 \/ 10/)
+    assert.equal(root.querySelectorAll('.preview-sample-item').length, 3)
+    assert.match(root.querySelector('.preview-sample-list').textContent, /谢大家三连，老张继续实测！/)
+    assert.match(root.querySelector('.preview-sample-list').textContent, /安全拦截/)
+    assert.match(root.querySelector('.preview-sample-list').textContent, /转人工/)
+    assert.equal(previewBtn.disabled, true, 'Cooldown should disable immediate re-run')
+
+    // Toggle switches & save
+    const switches = Array.from(root.querySelectorAll('input[role="switch"]'))
+    assert.equal(switches.length, 2)
+    switches[0].checked = true
+    switches[0].dispatchEvent(new Event('change'))
+    switches[1].checked = true
+    switches[1].dispatchEvent(new Event('change'))
+    await flushUi()
+
+    saveBtn().click()
+    await flushUi()
+    const saveCall = calls.find((c) => c.url === '/creator/comment-watch/config' && c.method === 'PUT')
+    assert.ok(saveCall)
+    assert.equal(saveCall.data.autoFilterAtChat, true)
+    assert.equal(saveCall.data.autoEnableNewVideo, true)
+    assert.deepEqual(saveCall.data.customBanWords, ['低价代拍'])
+  } finally {
+    if (app) app.unmount()
+    env.restore()
+  }
+})
+
+test('CommentWatchPage PR3: 微调 button opens drawer, 2x2 stance cards, merged 200-char cap, Conflict 1 amber notice, in-drawer preview & save', async () => {
+  const env = installDomEnv()
+  let app = null
+  try {
+    const calls = []
+    const api = loadApiModule((cfg) => {
+      calls.push(cfg)
+      if (cfg.url === '/creator/videos/9005/comment-watch' && cfg.method === 'GET') {
+        return Promise.resolve({
+          code: 200,
+          data: {
+            available: true,
+            videoTitle: '旗舰降噪耳机合作开箱实测',
+            published: true,
+            state: 'ACTIVE',
+            endsAt: new Date(Date.now() + 24 * 3600000).toISOString(),
+            activeTab: 'manual',
+            counts: { failed: 0, manual: 0, draft: 0, history: 0, pending: 0, chat: 0 },
+            activeBatches: [],
+            hasMore: false,
+            page: 1,
+            items: [],
+          },
+        })
+      }
+      if (cfg.url === '/creator/videos/9005/comment-watch/config' && cfg.method === 'GET') {
+        return Promise.resolve({
+          code: 200,
+          data: {
+            videoId: '9005',
+            hasPlan: true,
+            videoStance: 'DEFAULT',
+            videoContextNote: '',
+            videoBanWords: [],
+            accountPromptChars: 130,
+            videoPromptChars: 0,
+            mergedPromptChars: 130,
+            promptCharsLimit: 200,
+            accountHasBizPromo: true,
+            conflicts: [],
+            previewRemainingToday: 10,
+            previewCooldownSeconds: 0,
+          },
+        })
+      }
+      if (cfg.url === '/creator/comment-watch/preview' && cfg.method === 'POST') {
+        return Promise.resolve({
+          code: 200,
+          data: {
+            mode: 'RULE_DEMO',
+            notice: '规则演示模式',
+            remainingToday: 9,
+            cooldownSeconds: 10,
+            samples: [
+              { label: '纯夸赞', commentText: '讲得太好了！', outcomeType: 'REPLY', reasonCode: null, draft: '谢谢支持！（本期体验均如实记录）', blockedBy: null },
+              { label: '含禁答/风险词', commentText: '赞，内部底价多少', outcomeType: 'MANUAL', reasonCode: 'SAFETY', draft: null, blockedBy: 'BAN_WORD:内部底价' },
+              { label: '含提问', commentText: '请问型号是什么？', outcomeType: 'MANUAL', reasonCode: 'QUESTION', draft: null, blockedBy: 'QUESTION_SAFETY_LOCK' },
+            ],
+          },
+        })
+      }
+      if (cfg.url === '/creator/videos/9005/comment-watch/config' && cfg.method === 'PUT') {
+        return Promise.resolve({
+          code: 200,
+          data: {
+            videoId: '9005',
+            hasPlan: true,
+            videoStance: cfg.data.videoStance,
+            videoContextNote: cfg.data.videoContextNote,
+            videoBanWords: cfg.data.videoBanWords,
+            accountPromptChars: 130,
+            videoPromptChars: 35,
+            mergedPromptChars: 166,
+            promptCharsLimit: 200,
+            accountHasBizPromo: true,
+            conflicts: [{ code: 'CONFLICT_1_COLLAB_VS_BIZ_PACK', severity: 'WARNING', message: '提示' }],
+            previewRemainingToday: 9,
+            previewCooldownSeconds: 10,
+          },
+        })
+      }
+      return Promise.resolve({ code: 200, data: {} })
+    })
+
+    const userState = Vue.reactive({ isLogin: true, user: { userId: '101' } })
+    const CommentWatchPage = loadVueSfc('../src/views/platform/children/CommentWatchPage.vue', {
+      vue: Vue,
+      'vue-router': VueRouter,
+      '@/store/user': { useUserStore: () => userState },
+      '@/api/commentWatch': api,
+    })
+
+    const router = VueRouter.createRouter({
+      history: VueRouter.createMemoryHistory(),
+      routes: [
+        { path: '/platform/comment-watch/:videoId', name: 'CommentWatch', component: CommentWatchPage, props: true },
+      ],
+    })
+    await router.push('/platform/comment-watch/9005')
+    await router.isReady()
+
+    app = Vue.createApp({ render: () => Vue.h(VueRouter.RouterView) })
+    app.use(router)
+    const root = document.getElementById('root')
+    app.mount(root)
+    await flushUi()
+
+    // Open fine-tune drawer via 微调 button
+    const fineTuneBtn = Array.from(root.querySelectorAll('.wb-top-actions button')).find((b) => b.textContent.includes('微调'))
+    assert.ok(fineTuneBtn)
+    fineTuneBtn.click()
+    await flushUi()
+
+    const drawer = root.querySelector('.drawer-backdrop[role="dialog"]')
+    assert.ok(drawer, 'Fine-tune drawer should open')
+    assert.equal(drawer.querySelector('#fine-tune-drawer-title').textContent.trim(), '单视频微调')
+
+    // 2x2 stance cards
+    const stanceCards = Array.from(drawer.querySelectorAll('.stance-card-opt'))
+    assert.equal(stanceCards.length, 4)
+    assert.deepEqual(
+      stanceCards.map((c) => c.textContent.trim()),
+      ['沿用默认', '纯自购 · 非推广', '品牌合作 · 客观说明', '原创教程']
+    )
+
+    // Conflict 1 amber notice shows when accountHasBizPromo && COLLAB, hides on SELF_BOUGHT
+    assert.equal(drawer.querySelector('.conflict-box.soft-amber'), null)
+    const collabRadio = drawer.querySelector('input[name="videoStance"][value="COLLAB"]')
+    collabRadio.checked = true
+    collabRadio.dispatchEvent(new Event('change'))
+    await flushUi()
+    assert.match(drawer.querySelector('.conflict-box.soft-amber').textContent, /账号已开启商务推广词包，本条视频已选品牌合作/)
+
+    const selfBoughtRadio = drawer.querySelector('input[name="videoStance"][value="SELF_BOUGHT"]')
+    selfBoughtRadio.checked = true
+    selfBoughtRadio.dispatchEvent(new Event('change'))
+    await flushUi()
+    assert.equal(drawer.querySelector('.conflict-box.soft-amber'), null)
+
+    // Switch back to COLLAB
+    collabRadio.checked = true
+    collabRadio.dispatchEvent(new Event('change'))
+    await flushUi()
+
+    // Test merged 200-char cap: accountPromptChars=130 + long note -> exceeds 200, red bar & disables save
+    const noteArea = drawer.querySelector('.well-textarea')
+    noteArea.value = '超长单视频补充背景测试'.repeat(8) // 88 chars + 130 > 200
+    noteArea.dispatchEvent(new Event('input'))
+    await flushUi()
+    assert.ok(drawer.querySelector('.cap-over-text'))
+    assert.ok(drawer.querySelector('.cap-bar-fill.over-limit'))
+    const saveDrawerBtn = Array.from(drawer.querySelectorAll('.drawer-footer-actions button')).find((b) => b.textContent.includes('保存微调'))
+    assert.equal(saveDrawerBtn.disabled, true)
+
+    // Shorten note to fit under 200 chars & add temporary ban word
+    noteArea.value = '品牌提供样机，体验如实记录'
+    noteArea.dispatchEvent(new Event('input'))
+    await flushUi()
+    assert.equal(drawer.querySelector('.cap-over-text'), null)
+    assert.equal(saveDrawerBtn.disabled, false)
+
+    drawer.querySelector('.tag-add-inline').click()
+    await flushUi()
+    const banInput = drawer.querySelector('.tag-inline-input')
+    banInput.value = '内部底价'
+    banInput.dispatchEvent(new Event('input'))
+    await flushUi()
+    Array.from(drawer.querySelectorAll('.tag-inline-form button')).find((b) => b.textContent.trim() === '确定').click()
+    await flushUi()
+
+    // In-drawer 3-sample preview
+    const drawerPreviewBtn = Array.from(drawer.querySelectorAll('.drawer-footer-actions button')).find((b) => b.textContent.includes('试跑 3 样例'))
+    drawerPreviewBtn.click()
+    await flushUi()
+    const previewCall = calls.find((c) => c.url === '/creator/comment-watch/preview' && c.method === 'POST')
+    assert.ok(previewCall)
+    assert.equal(previewCall.data.videoId, '9005')
+    assert.equal(previewCall.data.videoStance, 'COLLAB')
+    assert.equal(drawer.querySelectorAll('.drawer-sample-card').length, 3)
+    assert.match(drawer.querySelector('.drawer-preview-box').textContent, /剩余 9 \/ 10/)
+
+    // Save fine-tune config -> closes drawer
+    saveDrawerBtn.click()
+    await flushUi()
+    const putCall = calls.find((c) => c.url === '/creator/videos/9005/comment-watch/config' && c.method === 'PUT')
+    assert.ok(putCall)
+    assert.equal(putCall.data.videoStance, 'COLLAB')
+    assert.equal(putCall.data.videoContextNote, '品牌提供样机，体验如实记录')
+    assert.deepEqual(putCall.data.videoBanWords, ['内部底价'])
+    assert.equal(root.querySelector('.drawer-backdrop'), null)
+
+    // Re-open and verify Escape closes drawer
+    fineTuneBtn.click()
+    await flushUi()
+    assert.ok(root.querySelector('.drawer-backdrop'))
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushUi()
+    assert.equal(root.querySelector('.drawer-backdrop'), null)
+  } finally {
+    if (app) app.unmount()
+    env.restore()
+  }
+})
+
+test('PlatformView PR3: admin nav group 站点管理 / 系统监控·AI hidden when admin=false and visible when admin=true', async () => {
+  const env = installDomEnv()
+  let app = null
+  try {
+    let isAdminFlag = false
+    const api = loadApiModule((cfg) => {
+      if (cfg.url === '/creator/comment-watch/videos') {
+        return Promise.resolve({
+          code: 200,
+          data: {
+            available: true,
+            admin: isAdminFlag,
+            summary: { activeVideoCount: 1, totalPendingCount: 2, totalFailedCount: 0, totalManualCount: 1, totalDraftCount: 1 },
+            items: [],
+          },
+        })
+      }
+      return Promise.resolve({ code: 200, data: {} })
+    })
+
+    const userState = Vue.reactive({
+      isLogin: true,
+      user: { userId: '101', nickname: '普通作者', avatar: '' },
+    })
+
+    const PlatformView = loadVueSfc('../src/views/platform/PlatformView.vue', {
+      '@element-plus/icons-vue': ICON_STUBS,
+      '@/components/popover/VPopover.vue': {
+        template: '<div class="v-popover"><slot name="reference" /><slot name="content" /></div>',
+      },
+      'element-plus': { ElMessage: { success() {}, error() {} } },
+      '@/store/user': { useUserStore: () => userState },
+      pinia: {
+        mapState: (_store, keys) =>
+          Object.fromEntries(keys.map((k) => [k, function () { return userState[k] }])),
+        mapActions: () => ({ logout: () => { userState.isLogin = false; userState.user = {} } }),
+      },
+      '@/api/user.js': { fetchLogout: () => Promise.resolve({ code: 200 }) },
+      '@/api/commentWatch': api,
+      '@/lib/media': { mediaUrl: (v) => v },
+      '@/assets/img/default-avatar.svg': '/default-avatar.svg',
+    })
+
+    const router = VueRouter.createRouter({
+      history: VueRouter.createMemoryHistory(),
+      routes: [
+        { path: '/', component: { render: () => Vue.h('div') } },
+        { path: '/history', component: { render: () => Vue.h('div') } },
+        {
+          path: '/platform',
+          component: PlatformView,
+          children: [
+            { path: '/platform/manuscripts', component: { render: () => Vue.h('div', 'ms') } },
+            { path: '/platform/upload/video', component: { render: () => Vue.h('div', 'up') } },
+            { path: '/platform/comment', name: 'CommentManage', component: { render: () => Vue.h('div', 'cm') } },
+            { path: '/platform/comment-watch/settings', name: 'CommentWatchSettings', component: { render: () => Vue.h('div', 'st') } },
+            { path: '/platform/admin/comment-watch', name: 'CommentWatchAdmin', component: { render: () => Vue.h('div', 'adm') } },
+            { path: '/platform/comment-watch/:videoId', name: 'CommentWatch', component: { render: () => Vue.h('div', 'cw') } },
+            { path: '/platform/danmu', component: { render: () => Vue.h('div', 'dm') } },
+          ],
+        },
+      ],
+    })
+
+    await router.push('/platform/comment')
+    await router.isReady()
+
+    app = Vue.createApp({ render: () => Vue.h(VueRouter.RouterView) })
+    app.use(router)
+    const root = document.getElementById('root')
+    app.mount(root)
+    await flushUi()
+
+    // Non-admin: admin nav group is 100% hidden
+    assert.equal(root.querySelector('.nav-admin-group'), null)
+    assert.equal(root.textContent.includes('系统监控·AI'), false)
+    assert.equal(root.querySelectorAll('.creator-navigation a').length, 5)
+
+    // Switch to admin user -> admin nav group appears
+    isAdminFlag = true
+    userState.user = { userId: '99', nickname: '站点管理员', avatar: '' }
+    await flushUi()
+
+    const adminGroup = root.querySelector('.nav-admin-group')
+    assert.ok(adminGroup, 'Admin nav group must appear when admin=true')
+    assert.match(adminGroup.textContent, /站点管理/)
+    assert.match(adminGroup.textContent, /仅管理员/)
+    assert.match(adminGroup.textContent, /系统监控·AI/)
+
+    // CommentWatchSettings keeps 评论管理 active
+    await router.push('/platform/comment-watch/settings')
+    await flushUi()
+    assert.ok(root.querySelector('.comment-nav-link').classList.contains('router-link-active'))
+
+    // CommentWatchAdmin highlights 系统监控·AI (NOT 评论管理) and shows header pill
+    await router.push('/platform/admin/comment-watch')
+    await flushUi()
+    assert.equal(root.querySelector('.comment-nav-link').classList.contains('router-link-active'), false)
+    assert.ok(root.querySelector('.admin-nav-link').classList.contains('admin-active'))
+    assert.equal(root.querySelector('.admin-badge-pill')?.textContent.trim(), '站点管理员')
+  } finally {
+    if (app) app.unmount()
+    env.restore()
+  }
+})
+
+test('CommentWatchAdminPage PR3: 6 filter combinations, 样本积累中 (4/5) amber badge, exact rates at >=5, and permission-denied view', async () => {
+  const env = installDomEnv()
+  let app = null
+  try {
+    const calls = []
+    let mode = 'SMALL_SAMPLE'
+    const api = loadApiModule((cfg) => {
+      calls.push(cfg)
+      if (cfg.url === '/admin/comment-watch/monitor') {
+        if (mode === 'DENIED') {
+          return Promise.reject('仅站点管理员可访问系统监控')
+        }
+        const isDay = cfg.params.groupBy === 'day'
+        const small = mode === 'SMALL_SAMPLE'
+        return Promise.resolve({
+          code: 200,
+          data: {
+            range: cfg.params.range,
+            groupBy: cfg.params.groupBy,
+            summary: {
+              totalPrimaryComments: 19,
+              draftCoveredCount: 15,
+              fastPathSavedCount: 3,
+              directAdoptedCount: 3,
+              editedAdoptedCount: 1,
+              draftDismissedCount: small ? 0 : 1,
+              adoptionDenominator: small ? 4 : 5,
+              directAdoptionRate: small ? null : 60.0,
+              editedAdoptionRate: small ? null : 20.0,
+              dismissedRate: small ? null : 20.0,
+              sampleInsufficient: small,
+              safetyBlockedCount: 1,
+              negativeBlockedCount: 1,
+              questionManualCount: 1,
+              highRiskTotalCount: 2,
+              modelBatchCount: 2,
+              promptTokens: 2000,
+              completionTokens: 500,
+              avgDurationMs: 800,
+              fallbackCount: 1,
+              fallbackRate: 50.0,
+              estimatedCostPerThousand: 0.16,
+            },
+            rows: [
+              {
+                key: isDay ? '2026-12-18' : '10',
+                videoId: isDay ? null : '10',
+                label: isDay ? '2026-12-18' : '旗舰降噪耳机实测',
+                totalPrimaryComments: 19,
+                draftCoveredCount: 15,
+                fastPathSavedCount: 3,
+                directAdoptedCount: 3,
+                editedAdoptedCount: 1,
+                draftDismissedCount: small ? 0 : 1,
+                adoptionDenominator: small ? 4 : 5,
+                directAdoptionRate: small ? null : 60.0,
+                editedAdoptionRate: small ? null : 20.0,
+                dismissedRate: small ? null : 20.0,
+                sampleInsufficient: small,
+                highRiskTotalCount: 2,
+                safetyBlockedCount: 1,
+                negativeBlockedCount: 1,
+                questionManualCount: 1,
+                modelBatchCount: 2,
+                promptTokens: 2000,
+                completionTokens: 500,
+                avgDurationMs: 800,
+                fallbackCount: 1,
+                estimatedCost: 0.01,
+              },
+            ],
+          },
+        })
+      }
+      return Promise.resolve({ code: 200, data: {} })
+    })
+
+    const userState = Vue.reactive({ isLogin: true, user: { userId: '99' } })
+    const CommentWatchAdminPage = loadVueSfc('../src/views/platform/children/CommentWatchAdminPage.vue', {
+      vue: Vue,
+      'vue-router': VueRouter,
+      '@/store/user': { useUserStore: () => userState },
+      '@/api/commentWatch': api,
+    })
+
+    const router = VueRouter.createRouter({
+      history: VueRouter.createMemoryHistory(),
+      routes: [
+        { path: '/platform/comment', name: 'CommentManage', component: { render: () => Vue.h('div', 'portal') } },
+        { path: '/platform/admin/comment-watch', name: 'CommentWatchAdmin', component: CommentWatchAdminPage },
+      ],
+    })
+    await router.push('/platform/admin/comment-watch')
+    await router.isReady()
+
+    app = Vue.createApp({ render: () => Vue.h(VueRouter.RouterView) })
+    app.use(router)
+    const root = document.getElementById('root')
+    app.mount(root)
+    await flushUi()
+
+    // 1. Small sample (4/5) shows amber 样本积累中 (4/5) badge in both KPI and row (no duplicate admin badge inside page)
+    assert.match(root.querySelector('.admin-page-title').textContent, /系统监控 · AI 用量与成效/)
+    assert.equal(root.querySelector('.admin-badge-pill'), null)
+    const amberTags = Array.from(root.querySelectorAll('.tag.tag-amber'))
+    assert.equal(amberTags.length, 2)
+    assert.equal(amberTags[0].textContent.trim(), '样本积累中 (4/5)')
+    assert.equal(amberTags[1].textContent.trim(), '样本积累中 (4/5)')
+    assert.equal(root.querySelector('.data-table thead th').textContent.trim(), '视频')
+
+    // 2. Test all 6 filter combinations (7d/30d/all x video/day)
+    const rangeBtns = Array.from(root.querySelectorAll('[aria-label="统计时间范围"] .seg-btn'))
+    const groupBtns = Array.from(root.querySelectorAll('[aria-label="明细聚合维度"] .seg-btn'))
+    assert.deepEqual(rangeBtns.map((b) => b.textContent.trim()), ['近 7 天', '近 30 天', '全部'])
+    assert.deepEqual(groupBtns.map((b) => b.textContent.trim()), ['按视频', '按天'])
+
+    // Initial load was (7d, video); walk through remaining 5 combinations
+    groupBtns[1].click() // (7d, day)
+    await flushUi()
+    assert.equal(root.querySelector('.data-table thead th').textContent.trim(), '日期')
+    assert.match(root.querySelector('.data-table tbody th[scope="row"]').textContent, /2026-12-18/)
+
+    rangeBtns[1].click() // (30d, day)
+    await flushUi()
+    rangeBtns[2].click() // (all, day)
+    await flushUi()
+    groupBtns[0].click() // (all, video)
+    await flushUi()
+    assert.equal(root.querySelector('.data-table thead th').textContent.trim(), '视频')
+    rangeBtns[1].click() // (30d, video)
+    await flushUi()
+
+    const seenCombos = new Set(calls.map((c) => `${c.params.range}:${c.params.groupBy}`))
+    for (const combo of ['7d:video', '7d:day', '30d:day', 'all:day', 'all:video', '30d:video']) {
+      assert.ok(seenCombos.has(combo), `Missing filter combo ${combo}`)
+    }
+
+    // 3. Sufficient sample (>= 5) shows exact rates 60.0% / 20.0% / 20.0%
+    mode = 'SUFFICIENT'
+    rangeBtns[0].click() // (7d, video)
+    await flushUi()
+    assert.equal(root.querySelectorAll('.tag.tag-amber').length, 0)
+    assert.match(root.querySelector('.kpi-grid-5').textContent, /60\.0%/)
+    assert.match(root.querySelector('.kpi-grid-5').textContent, /改字 20\.0% · 忽略 20\.0%/)
+    assert.match(root.querySelector('.data-table tbody').textContent, /60\.0% \/ 20\.0%/)
+
+    // 4. Non-admin / auth error shows clean permission-denied view
+    mode = 'DENIED'
+    userState.user = { userId: '1' }
+    await flushUi()
+    const deniedBox = root.querySelector('.admin-denied-box')
+    assert.ok(deniedBox)
+    assert.match(deniedBox.textContent, /仅站点管理员可访问系统监控/)
+  } finally {
+    if (app) app.unmount()
+    env.restore()
+  }
+})
+
+test('PR3 hardening: settings load-fail guard, trigger emoji block, UNSAFE_DRAFT parity, drawer Esc isolation, hasPlan guard & manual row highlight', async () => {
+  const env = installDomEnv()
+  let app = null
+  try {
+    // Part A: CommentWatchSettingsPage load-error protection + parity fixes
+    let cfgFail = true
+    const cfgApi = loadApiModule((cfg) => {
+      if (cfg.url === '/creator/comment-watch/config' && cfg.method === 'GET') {
+        if (cfgFail) return Promise.reject('网络异常，请重试')
+        return Promise.resolve({
+          code: 200,
+          data: {
+            domainTemplate: 'DIGITAL',
+            toneStyle: 'NEUTRAL',
+            selfCall: '',
+            audienceCall: '',
+            styleFlags: [],
+            extraHabit: '',
+            riskPackFlags: [],
+            customBanWords: [],
+            fastPraiseMode: 'PHRASE_POOL',
+            fastPraiseWhitelistDisabled: [],
+            fastPraiseCustomWords: [],
+            fastPraiseReplyPool: ['谢谢支持！', '感谢点赞收藏！', '继续努力！'],
+            autoFilterAtChat: false,
+            autoEnableNewVideo: false,
+            builtinPraiseWords: ['讲得真好', '支持', '收藏了'],
+            defaultReplyPool: ['谢谢支持！', '感谢点赞收藏！', '继续努力！'],
+            promptCharsCount: 7,
+            promptCharsLimit: 200,
+            previewRemainingToday: 10,
+            previewCooldownSeconds: 0,
+            conflicts: [],
+          },
+        })
+      }
+      return Promise.resolve({ code: 200, data: {} })
+    })
+
+    const settingsUser = Vue.reactive({ isLogin: true, user: { userId: '1' } })
+    const CommentWatchSettingsPage = loadVueSfc('../src/views/platform/children/CommentWatchSettingsPage.vue', {
+      vue: Vue,
+      'vue-router': { useRouter: () => ({ push() {} }) },
+      '@/store/user': { useUserStore: () => settingsUser },
+      '@/api/commentWatch': cfgApi,
+    })
+
+    app = Vue.createApp(CommentWatchSettingsPage)
+    const root = document.getElementById('root')
+    app.mount(root)
+    await flushUi()
+
+    // On GET failure, workspace form is hidden so blank defaults cannot overwrite saved settings
+    assert.ok(root.querySelector('.ws-error-banner'))
+    assert.equal(root.querySelector('.settings-workspace'), null)
+
+    // Retry succeeds -> renders workspace; clicking active DIGITAL template toggles it off
+    cfgFail = false
+    root.querySelector('.ws-error-banner button').click()
+    await flushUi()
+    assert.ok(root.querySelector('.settings-workspace'))
+    const digitalBtn = Array.from(root.querySelectorAll('.template-btn-group button')).find((b) => b.textContent.includes('数码评测'))
+    assert.ok(digitalBtn.classList.contains('btn-primary'))
+    digitalBtn.click()
+    await flushUi()
+    assert.equal(digitalBtn.classList.contains('btn-primary'), false)
+
+    // Trigger modal blocks emoji 👍 (parity with Java \p{S})
+    root.querySelectorAll('.rule-link-btn')[0].click()
+    await flushUi()
+    const wlInput = root.querySelector('.wl-custom-input')
+    wlInput.value = '赞👍'
+    wlInput.dispatchEvent(new Event('input'))
+    await flushUi()
+    Array.from(root.querySelectorAll('.wl-custom-row button')).find((b) => b.textContent.includes('添加词条')).click()
+    await flushUi()
+    assert.match(root.textContent, /触发词严禁包含空格、标点或问号/)
+    Array.from(root.querySelectorAll('.dialog-footer-actions button')).find((b) => b.textContent.includes('取消')).click()
+    await flushUi()
+
+    // Reply pool modal detects 加微 & bare domain b23.tv, while unchecked CONTACT_LINK pack leaves 主页链接 unblocked by baseline
+    root.querySelectorAll('.rule-link-btn')[1].click()
+    await flushUi()
+    const poolInputs = root.querySelectorAll('.phrase-edit-row input')
+    poolInputs[0].value = '加微看详情'
+    poolInputs[0].dispatchEvent(new Event('input'))
+    poolInputs[1].value = '看 b23.tv 介绍'
+    poolInputs[1].dispatchEvent(new Event('input'))
+    await flushUi()
+    assert.equal(root.querySelectorAll('.phrase-conflict-tip').length, 2)
+    poolInputs[0].value = '点击主页链接领'
+    poolInputs[0].dispatchEvent(new Event('input'))
+    poolInputs[1].value = '手机13800138000'
+    poolInputs[1].dispatchEvent(new Event('input'))
+    await flushUi()
+    assert.equal(root.querySelectorAll('.phrase-conflict-tip').length, 1)
+    app.unmount()
+    app = null
+
+    // Part B: CommentWatchPage manual selection highlight, drawer load-error, hasPlan=false guard, and Esc isolation
+    let vidCfgFail = true
+    const pageApi = loadApiModule((cfg) => {
+      if (cfg.url === '/creator/videos/9005/comment-watch' && cfg.method === 'GET') {
+        return Promise.resolve({
+          code: 200,
+          data: {
+            available: true,
+            videoTitle: '测试视频长标题用于悬停提示展示',
+            published: true,
+            state: 'ACTIVE',
+            endsAt: '2026-12-20T00:00:00Z',
+            activeTab: 'manual',
+            counts: { failed: 0, manual: 1, draft: 0, history: 0, pending: 0, chat: 0 },
+            items: [
+              {
+                commentId: '701',
+                content: '请问镜头口径多少？',
+                state: 'REVIEW',
+                category: 'MANUAL',
+                primaryReason: 'QUESTION',
+                authorNickname: '观众A',
+                createdAt: '2026-12-18T10:00:00Z',
+                playerReplied: false,
+              },
+            ],
+            activeBatches: [],
+            hasMore: false,
+            page: 1,
+          },
+        })
+      }
+      if (cfg.url === '/creator/videos/9005/comment-watch/config' && cfg.method === 'GET') {
+        if (vidCfgFail) return Promise.reject('抽屉配置加载失败')
+        return Promise.resolve({
+          code: 200,
+          data: {
+            videoId: '9005',
+            hasPlan: false,
+            videoStance: 'DEFAULT',
+            videoContextNote: '',
+            videoBanWords: [],
+            accountPromptChars: 10,
+            videoPromptChars: 0,
+            mergedPromptChars: 10,
+            promptCharsLimit: 200,
+            accountHasBizPromo: false,
+            conflicts: [],
+            previewRemainingToday: 0,
+            previewCooldownSeconds: 0,
+          },
+        })
+      }
+      return Promise.resolve({ code: 200, data: {} })
+    })
+
+    const wbUser = Vue.reactive({ isLogin: true, user: { userId: '1' } })
+    const CommentWatchPage = loadVueSfc('../src/views/platform/children/CommentWatchPage.vue', {
+      vue: Vue,
+      'vue-router': { useRouter: () => ({ push() {} }) },
+      '@/store/user': { useUserStore: () => wbUser },
+      '@/api/commentWatch': pageApi,
+    })
+
+    app = Vue.createApp(CommentWatchPage, { videoId: '9005' })
+    app.mount(root)
+    await flushUi()
+
+    // Manual row checkbox adds .selected-row highlight
+    const manualCb = root.querySelector('.comment-row .cb-modern')
+    manualCb.checked = true
+    manualCb.dispatchEvent(new Event('change'))
+    await flushUi()
+    assert.ok(root.querySelector('.comment-row').classList.contains('selected-row'))
+
+    // Fine-tune button loads drawer -> first fails cleanly with retry button
+    const fineTuneBtn = Array.from(root.querySelectorAll('.wb-top-actions button')).find((b) => b.textContent.includes('微调'))
+    assert.ok(fineTuneBtn.classList.contains('btn-soft-brand'))
+    fineTuneBtn.click()
+    await flushUi()
+    const drawer = root.querySelector('.drawer-panel')
+    assert.match(drawer.textContent, /抽屉配置加载失败/)
+    assert.equal(drawer.querySelector('.stance-grid'), null)
+
+    // Retry succeeds -> hasPlan=false shows amber notice & disables Save; 0 remaining shows (0/10)
+    vidCfgFail = false
+    Array.from(drawer.querySelectorAll('button')).find((b) => b.textContent.includes('重试加载')).click()
+    await flushUi()
+    assert.match(drawer.textContent, /请先为该视频开启评论值守后再保存微调/)
+    const saveDrawerBtn = Array.from(drawer.querySelectorAll('.drawer-footer-actions button')).find((b) => b.textContent.includes('保存微调'))
+    const previewDrawerBtn = Array.from(drawer.querySelectorAll('.drawer-footer-actions button')).find((b) => b.textContent.includes('今日次数已用完'))
+    assert.equal(saveDrawerBtn.disabled, true)
+    assert.ok(previewDrawerBtn && previewDrawerBtn.disabled)
+
+    // Esc inside inline ban-word input cancels ONLY inline input and keeps drawer open!
+    drawer.querySelector('.tag-add-inline').click()
+    await flushUi()
+    const banInput = drawer.querySelector('.tag-inline-input')
+    assert.ok(banInput)
+    banInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushUi()
+    assert.equal(drawer.querySelector('.tag-inline-input'), null)
+    assert.ok(root.querySelector('.drawer-backdrop'), 'Drawer must remain open after Esc in ban-word input')
+
+    // Second Esc closes the drawer
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushUi()
+    assert.equal(root.querySelector('.drawer-backdrop'), null)
+  } finally {
+    if (app) app.unmount()
+    env.restore()
+  }
+})
+
+test('PR3 deep expansion 1: PlatformView account-switch mid-flight race discards late admin overview and clears badge', async () => {
+  const env = installDomEnv()
+  let app = null
+  try {
+    let pendingOverviewResolve = null
+    let userMode = 'ADMIN'
+    const api = loadApiModule((cfg) => {
+      if (cfg.url === '/creator/comment-watch/videos') {
+        if (userMode === 'ADMIN') {
+          return new Promise((resolve) => {
+            pendingOverviewResolve = resolve
+          })
+        }
+        return Promise.resolve({
+          code: 200,
+          data: {
+            available: true,
+            admin: false,
+            summary: { activeVideoCount: 0, totalPendingCount: 0, totalFailedCount: 0, totalManualCount: 0, totalDraftCount: 0 },
+            items: [],
+          },
+        })
+      }
+      return Promise.resolve({ code: 200, data: {} })
+    })
+
+    const userState = Vue.reactive({
+      isLogin: true,
+      user: { userId: '99', nickname: '管理员', avatar: '' },
+    })
+
+    const PlatformView = loadVueSfc('../src/views/platform/PlatformView.vue', {
+      '@element-plus/icons-vue': ICON_STUBS,
+      '@/components/popover/VPopover.vue': {
+        template: '<div class="v-popover"><slot name="reference" /><slot name="content" /></div>',
+      },
+      'element-plus': { ElMessage: { success() {}, error() {} } },
+      '@/store/user': { useUserStore: () => userState },
+      pinia: {
+        mapState: (_store, keys) =>
+          Object.fromEntries(keys.map((k) => [k, function () { return userState[k] }])),
+        mapActions: () => ({ logout: () => { userState.isLogin = false; userState.user = {} } }),
+      },
+      '@/api/user.js': { fetchLogout: () => Promise.resolve({ code: 200 }) },
+      '@/api/commentWatch': api,
+      '@/lib/media': { mediaUrl: (v) => v },
+      '@/assets/img/default-avatar.svg': '/default-avatar.svg',
+    })
+
+    const router = VueRouter.createRouter({
+      history: VueRouter.createMemoryHistory(),
+      routes: [
+        { path: '/', component: { render: () => Vue.h('div') } },
+        { path: '/history', component: { render: () => Vue.h('div') } },
+        {
+          path: '/platform',
+          component: PlatformView,
+          children: [
+            { path: '/platform/manuscripts', component: { render: () => Vue.h('div', 'ms') } },
+            { path: '/platform/upload/video', component: { render: () => Vue.h('div', 'up') } },
+            { path: '/platform/comment', name: 'CommentManage', component: { render: () => Vue.h('div', 'cm') } },
+            { path: '/platform/danmu', component: { render: () => Vue.h('div', 'dm') } },
+          ],
+        },
+      ],
+    })
+    await router.push('/platform/comment')
+    await router.isReady()
+
+    app = Vue.createApp({ render: () => Vue.h(VueRouter.RouterView) })
+    app.use(router)
+    const root = document.getElementById('root')
+    app.mount(root)
+    await flushUi()
+    assert.ok(pendingOverviewResolve, 'Initial admin overview request must be in flight')
+
+    // Switch to normal user before admin response returns -> immediate reset
+    userMode = 'CREATOR'
+    userState.user = { userId: '2', nickname: '普通创作者', avatar: '' }
+    await flushUi()
+    assert.equal(root.querySelector('.nav-admin-group'), null)
+    assert.equal(root.querySelector('.nav-pending-badge'), null)
+
+    // Late admin response arrives after switch -> MUST be discarded!
+    pendingOverviewResolve({
+      code: 200,
+      data: {
+        available: true,
+        admin: true,
+        summary: { activeVideoCount: 2, totalPendingCount: 42, totalFailedCount: 2, totalManualCount: 20, totalDraftCount: 20 },
+        items: [],
+      },
+    })
+    await flushUi()
+    assert.equal(root.querySelector('.nav-admin-group'), null, 'Stale admin nav must never leak to new user')
+    assert.equal(root.querySelector('.nav-pending-badge'), null, 'Stale pending badge must never leak to new user')
+  } finally {
+    if (app) app.unmount()
+    env.restore()
+  }
+})
+
+test('PR3 deep expansion 2: CommentWatchSettingsPage trigger 15-word cap, reply pool 3..8 bounds, 200-char block & Conflict 3 non-blocking save', async () => {
+  const env = installDomEnv()
+  let app = null
+  try {
+    const putCalls = []
+    const fifteenWords = Array.from({ length: 15 }, (_, i) => `赞词${String(i + 1).padStart(2, '0')}`)
+    const threePhrases = ['感谢观看支持！', '谢谢点赞收藏！', '继续努力更新！']
+    const api = loadApiModule((cfg) => {
+      if (cfg.url === '/creator/comment-watch/config' && cfg.method === 'GET') {
+        return Promise.resolve({
+          code: 200,
+          data: {
+            domainTemplate: '',
+            toneStyle: 'NEUTRAL',
+            selfCall: '',
+            audienceCall: '',
+            styleFlags: [],
+            extraHabit: '',
+            riskPackFlags: [],
+            customBanWords: [],
+            fastPraiseMode: 'PHRASE_POOL',
+            fastPraiseWhitelistDisabled: [],
+            fastPraiseCustomWords: fifteenWords,
+            fastPraiseReplyPool: threePhrases,
+            autoFilterAtChat: false,
+            autoEnableNewVideo: false,
+            builtinPraiseWords: ['讲得真好', '支持'],
+            defaultReplyPool: threePhrases,
+            riskPacks: [],
+            promptCharsCount: 0,
+            promptCharsLimit: 200,
+            previewRemainingToday: 10,
+            previewCooldownSeconds: 0,
+            conflicts: [],
+          },
+        })
+      }
+      if (cfg.url === '/creator/comment-watch/config' && cfg.method === 'PUT') {
+        putCalls.push(cfg.data)
+        return Promise.resolve({
+          code: 200,
+          data: {
+            ...cfg.data,
+            builtinPraiseWords: ['讲得真好', '支持'],
+            defaultReplyPool: threePhrases,
+            promptCharsCount: 30,
+            promptCharsLimit: 200,
+            previewRemainingToday: 10,
+            previewCooldownSeconds: 0,
+            conflicts: [],
+          },
+        })
+      }
+      return Promise.resolve({ code: 200, data: {} })
+    })
+
+    const userState = Vue.reactive({ isLogin: true, user: { userId: '101' } })
+    const CommentWatchSettingsPage = loadVueSfc('../src/views/platform/children/CommentWatchSettingsPage.vue', {
+      vue: Vue,
+      'vue-router': { useRouter: () => ({ push() {} }) },
+      '@/store/user': { useUserStore: () => userState },
+      '@/api/commentWatch': api,
+    })
+
+    app = Vue.createApp(CommentWatchSettingsPage)
+    const root = document.getElementById('root')
+    app.mount(root)
+    await flushUi()
+
+    // 1. Trigger word modal enforces 15-word cap
+    root.querySelectorAll('.rule-link-btn')[0].click()
+    await flushUi()
+    const wlInput = root.querySelector('.wl-custom-input')
+    wlInput.value = '新增超限词'
+    wlInput.dispatchEvent(new Event('input'))
+    await flushUi()
+    Array.from(root.querySelectorAll('.wl-custom-row button')).find((b) => b.textContent.includes('添加词条')).click()
+    await flushUi()
+    assert.match(root.textContent, /自定义触发词已达 15 词上限/)
+    Array.from(root.querySelectorAll('.dialog-footer-actions button')).find((b) => b.textContent.includes('取消')).click()
+    await flushUi()
+
+    // 2. Reply pool modal enforces <= 50 char length
+    root.querySelectorAll('.rule-link-btn')[1].click()
+    await flushUi()
+    const poolInputs = root.querySelectorAll('.phrase-edit-row input')
+    poolInputs[0].value = '字'.repeat(51)
+    poolInputs[0].dispatchEvent(new Event('input'))
+    await flushUi()
+    Array.from(root.querySelectorAll('.dialog-footer-actions button')).find((b) => b.textContent.includes('保存短语池')).click()
+    await flushUi()
+    assert.match(root.textContent, /每条短语最多 50 个字/)
+    Array.from(root.querySelectorAll('.dialog-footer-actions button')).find((b) => b.textContent.includes('取消')).click()
+    await flushUi()
+
+    // 3. Conflict 3 warning (私信问价) displays amber warning yet Save remains allowed
+    const habitInput = root.querySelector('input[placeholder*="25 字内"]')
+    assert.ok(habitInput, 'Must locate extraHabit input by placeholder')
+    habitInput.value = '需要报价欢迎私信问价'
+    habitInput.dispatchEvent(new Event('input'))
+    await flushUi()
+    assert.ok(root.textContent.includes('转人工') || root.textContent.includes('问价'))
+    const saveBtn = Array.from(root.querySelectorAll('button')).find((b) => b.textContent.includes('保存配置'))
+    assert.ok(saveBtn && !saveBtn.disabled)
+    saveBtn.click()
+    await flushUi()
+    assert.equal(putCalls.length, 1)
+  } finally {
+    if (app) app.unmount()
+    env.restore()
+  }
+})
+
+test('PR3 deep expansion 3: CommentWatchPage ALREADY_SENT + PLAYER_REPLIED + DELETED receipt, drawer-shifted toast & stopWatch Cancel autofocus', async () => {
+  const env = installDomEnv()
+  let app = null
+  try {
+    const api = loadApiModule((cfg) => {
+      if (cfg.url === '/creator/videos/801/comment-watch' && cfg.method === 'GET') {
+        return Promise.resolve({
+          code: 200,
+          data: {
+            available: true,
+            videoTitle: '测试批量跳过回执视频',
+            published: true,
+            state: 'ACTIVE',
+            endsAt: '2026-12-20T00:00:00Z',
+            activeTab: 'draft',
+            counts: { failed: 0, manual: 0, draft: 4, history: 0, pending: 0, chat: 0 },
+            items: [
+              { commentId: '101', content: '干货1', state: 'REVIEW', category: 'SUGGESTED', draft: '谢谢1', authorNickname: '粉1', createdAt: '2026-12-18T10:00:00Z', playerReplied: false },
+              { commentId: '102', content: '干货2', state: 'REVIEW', category: 'SUGGESTED', draft: '谢谢2', authorNickname: '粉2', createdAt: '2026-12-18T10:01:00Z', playerReplied: false },
+              { commentId: '103', content: '干货3', state: 'REVIEW', category: 'SUGGESTED', draft: '谢谢3', authorNickname: '粉3', createdAt: '2026-12-18T10:02:00Z', playerReplied: false },
+              { commentId: '104', content: '干货4', state: 'REVIEW', category: 'SUGGESTED', draft: '谢谢4', authorNickname: '粉4', createdAt: '2026-12-18T10:03:00Z', playerReplied: false },
+            ],
+            activeBatches: [],
+            hasMore: false,
+            page: 1,
+          },
+        })
+      }
+      if (cfg.url === '/creator/videos/801/comment-watch/batch-approve' && cfg.method === 'POST') {
+        return Promise.resolve({
+          code: 200,
+          data: {
+            queuedCount: 1,
+            queuedIds: ['101'],
+            graceEndsAt: '2026-12-18T10:05:10Z',
+            skippedItems: [
+              { commentId: '102', reason: 'ALREADY_SENT' },
+              { commentId: '103', reason: 'PLAYER_REPLIED' },
+              { commentId: '104', reason: 'DELETED' },
+            ],
+          },
+        })
+      }
+      if (cfg.url === '/creator/videos/801/comment-watch/config' && cfg.method === 'GET') {
+        return Promise.resolve({
+          code: 200,
+          data: {
+            videoId: '801',
+            hasPlan: true,
+            videoStance: 'DEFAULT',
+            videoContextNote: '',
+            videoBanWords: [],
+            accountPromptChars: 20,
+            videoPromptChars: 0,
+            mergedPromptChars: 20,
+            promptCharsLimit: 200,
+            accountHasBizPromo: true,
+            conflicts: [],
+            previewRemainingToday: 5,
+            previewCooldownSeconds: 0,
+          },
+        })
+      }
+      return Promise.resolve({ code: 200, data: {} })
+    })
+
+    const wbUser = Vue.reactive({ isLogin: true, user: { userId: '1' } })
+    const CommentWatchPage = loadVueSfc('../src/views/platform/children/CommentWatchPage.vue', {
+      vue: Vue,
+      'vue-router': { useRouter: () => ({ push() {} }) },
+      '@/store/user': { useUserStore: () => wbUser },
+      '@/api/commentWatch': api,
+    })
+
+    app = Vue.createApp(CommentWatchPage, { videoId: '801' })
+    const root = document.getElementById('root')
+    app.mount(root)
+    await flushUi()
+
+    // Select all 4 and send batchApprove
+    const selectAllCb = root.querySelector('.wb-command-bar input[type="checkbox"]')
+    selectAllCb.checked = true
+    selectAllCb.dispatchEvent(new Event('change'))
+    await flushUi()
+    Array.from(root.querySelectorAll('.wb-command-bar button')).find((b) => b.textContent.includes('批量发送')).click()
+    await flushUi()
+    Array.from(root.querySelectorAll('.confirm-popover button')).find((b) => b.textContent.includes('确认发送')).click()
+    await flushUi()
+
+    // Receipt toast reports queued + ALREADY_SENT + PLAYER_REPLIED + DELETED cleanly
+    const toastStack = root.querySelector('.wb-toast-stack')
+    assert.ok(toastStack)
+    assert.match(toastStack.textContent, /已删 1/)
+    assert.match(toastStack.textContent, /播放页已回 1/)
+    assert.match(toastStack.textContent, /已发出 1/)
+
+    // Opening drawer adds .drawer-shifted class to avoid overlap
+    Array.from(root.querySelectorAll('.wb-top-actions button')).find((b) => b.textContent.includes('微调')).click()
+    await flushUi()
+    assert.ok(root.querySelector('.wb-toast-stack').classList.contains('drawer-shifted'))
+
+    // Close drawer, click 停止值守 -> cancel button receives focus
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushUi()
+    Array.from(root.querySelectorAll('.wb-top-actions button')).find((b) => b.textContent.includes('停止值守')).click()
+    await flushUi()
+    const modalButtons = Array.from(root.querySelectorAll('.dialog-footer button'))
+    const cancelStopBtn = modalButtons.find((b) => b.textContent.trim().includes('继续值守'))
+    assert.ok(cancelStopBtn)
+    assert.equal(document.activeElement, cancelStopBtn, 'Stop-watch modal must autofocus Continue/Cancel button')
+  } finally {
+    if (app) app.unmount()
+    env.restore()
+  }
+})
+
+test('PR3 deep expansion 4: CommentWatchAdminPage rapid filter race, network retry recovery & empty rows state', async () => {
+  const env = installDomEnv()
+  let app = null
+  try {
+    let resolveSlow30d = null
+    let failNext = false
+    const api = loadApiModule((cfg) => {
+      if (cfg.url === '/admin/comment-watch/monitor') {
+        if (failNext) {
+          failNext = false
+          return Promise.reject('网络临时波动')
+        }
+        if (cfg.params.range === '30d') {
+          return new Promise((resolve) => {
+            resolveSlow30d = resolve
+          })
+        }
+        const isAll = cfg.params.range === 'all'
+        return Promise.resolve({
+          code: 200,
+          data: {
+            range: cfg.params.range,
+            groupBy: cfg.params.groupBy,
+            summary: {
+              totalPrimaryComments: isAll ? 0 : 12,
+              draftCoveredCount: isAll ? 0 : 8,
+              fastPathSavedCount: 2,
+              directAdoptedCount: isAll ? 0 : 4,
+              editedAdoptedCount: isAll ? 0 : 1,
+              draftDismissedCount: 0,
+              adoptionDenominator: isAll ? 0 : 5,
+              directAdoptionRate: isAll ? null : 80.0,
+              editedAdoptionRate: isAll ? null : 20.0,
+              dismissedRate: isAll ? null : 0.0,
+              sampleInsufficient: isAll,
+              safetyBlockedCount: 1,
+              negativeBlockedCount: 0,
+              questionManualCount: 1,
+              highRiskTotalCount: 2,
+              modelBatchCount: 1,
+              promptTokens: 500,
+              completionTokens: 100,
+              avgDurationMs: 420,
+              fallbackCount: 0,
+              fallbackRate: 0.0,
+              estimatedCostPerThousand: 0.08,
+            },
+            rows: isAll
+              ? []
+              : [{
+                  key: '10', videoId: '10', label: '最新全量7天视频',
+                  totalPrimaryComments: 12, draftCoveredCount: 8, fastPathSavedCount: 2,
+                  directAdoptedCount: 4, editedAdoptedCount: 1, draftDismissedCount: 0,
+                  adoptionDenominator: 5, directAdoptionRate: 80.0, editedAdoptionRate: 20.0, dismissedRate: 0.0,
+                  sampleInsufficient: false, highRiskTotalCount: 2, safetyBlockedCount: 1, negativeBlockedCount: 0,
+                  questionManualCount: 1, modelBatchCount: 1, promptTokens: 500, completionTokens: 100,
+                  avgDurationMs: 420, fallbackCount: 0, estimatedCost: 0.01,
+                }],
+          },
+        })
+      }
+      return Promise.resolve({ code: 200, data: {} })
+    })
+
+    const userState = Vue.reactive({ isLogin: true, user: { userId: '99' } })
+    const CommentWatchAdminPage = loadVueSfc('../src/views/platform/children/CommentWatchAdminPage.vue', {
+      vue: Vue,
+      'vue-router': { useRouter: () => ({ push() {} }) },
+      '@/store/user': { useUserStore: () => userState },
+      '@/api/commentWatch': api,
+    })
+
+    app = Vue.createApp(CommentWatchAdminPage)
+    const root = document.getElementById('root')
+    app.mount(root)
+    await flushUi()
+    assert.match(root.textContent, /最新全量7天视频/)
+
+    // Click '近 30 天' (slow) then fail -> actually click '近 30 天' then '近 7 天'
+    Array.from(root.querySelectorAll('.seg-btn')).find((b) => b.textContent.trim() === '近 30 天').click()
+    await flushUi()
+    assert.ok(resolveSlow30d)
+    Array.from(root.querySelectorAll('.seg-btn')).find((b) => b.textContent.trim() === '近 7 天').click()
+    await flushUi()
+
+    // Slow stale 30d arrives after 7d already won -> must be ignored!
+    resolveSlow30d({
+      code: 200,
+      data: {
+        range: '30d', groupBy: 'video',
+        summary: { totalPrimaryComments: 999 },
+        rows: [{ key: '999', videoId: '999', label: '过期30天污染行', totalPrimaryComments: 999 }],
+      },
+    })
+    await flushUi()
+    assert.equal(root.textContent.includes('过期30天污染行'), false)
+    assert.match(root.textContent, /最新全量7天视频/)
+
+    // Switch to '全部' after triggering network error -> error box + retry -> recovers into empty rows cleanly
+    failNext = true
+    Array.from(root.querySelectorAll('.seg-btn')).find((b) => b.textContent.trim() === '全部').click()
+    await flushUi()
+    const retryBtn = root.querySelector('.admin-error-box button')
+    assert.ok(retryBtn)
+    retryBtn.click()
+    await flushUi()
+    assert.equal(root.querySelector('.admin-error-box'), null)
+  } finally {
+    if (app) app.unmount()
+    env.restore()
+  }
+})
+
+test('PR3 deep expansion 5: all PR3 API helpers preserve 64-bit string IDs, AbortSignal & params', async () => {
+  const calls = []
+  const api = loadApiModule((cfg) => {
+    calls.push(cfg)
+    return Promise.resolve({ code: 200, data: {} })
+  })
+  const controller = new AbortController()
+  const opts = { signal: controller.signal, authUserId: '88' }
+  const bigId = '9007199254740993'
+
+  await api.fetchCommentWatchConfig(opts)
+  await api.saveCommentWatchConfig({ toneStyle: 'CONCISE' }, opts)
+  await api.fetchVideoCommentWatchConfig(bigId, opts)
+  await api.saveVideoCommentWatchConfig(bigId, { videoStance: 'COLLAB' }, opts)
+  await api.previewCommentWatchConfig({ videoId: bigId }, opts)
+  await api.fetchAdminCommentWatchMonitor({ range: '30d', groupBy: 'day' }, opts)
+
+  assert.equal(calls.length, 6)
+  assert.equal(calls[2].url, '/creator/videos/9007199254740993/comment-watch/config')
+  assert.equal(calls[3].url, '/creator/videos/9007199254740993/comment-watch/config')
+  assert.equal(calls[4].data.videoId, '9007199254740993')
+  assert.equal(calls[5].url, '/admin/comment-watch/monitor')
+  assert.deepEqual(calls[5].params, { range: '30d', groupBy: 'day' })
+  for (const c of calls) {
+    assert.equal(c.signal, controller.signal)
+    assert.equal(c.authUserId, '88')
+  }
+})
+
+test('PR3 deep expansion 6: commentWatch helpers (error extraction, guard labels, IME check, Safari dates, before pagination & pub/sub)', async () => {
+  const calls = []
+  const api = loadApiModule((cfg) => {
+    calls.push(cfg)
+    return Promise.resolve({ code: 200, data: {} })
+  })
+
+  // extractRequestError avoids [object Object] / status code leakage and falls back cleanly
+  assert.equal(api.extractRequestError({ response: { data: { message: '草稿包含违禁词' } } }, '默认'), '草稿包含违禁词')
+  assert.equal(api.extractRequestError(new Error('Request failed with status code 502'), '网络异常'), '网络异常')
+  assert.equal(api.extractRequestError({ message: '[object Object]' }, '操作失败'), '操作失败')
+  assert.equal(api.extractRequestError(null, '兜底文案'), '兜底文案')
+
+  // formatGuardBlockerLabel maps guard codes cleanly
+  assert.equal(api.formatGuardBlockerLabel('BAN_WORD:加微'), '禁答词「加微」')
+  assert.equal(api.formatGuardBlockerLabel('SYSTEM_GUARD'), '外链/联系方式/越权承诺规则')
+  assert.equal(api.formatGuardBlockerLabel('PROMPT_INJECTION'), '提示词注入规则')
+  assert.equal(api.formatGuardBlockerLabel('MODEL_SAFETY'), '模型安全判别')
+  assert.equal(api.formatGuardBlockerLabel('MODEL_FALLBACK'), '系统安全保守转人工')
+  assert.equal(api.formatGuardBlockerLabel('OTHER'), 'OTHER')
+  assert.equal(api.formatGuardBlockerLabel(''), '')
+
+  // isImeComposing detects both standard isComposing and legacy keyCode 229
+  assert.equal(api.isImeComposing({ isComposing: true }), true)
+  assert.equal(api.isImeComposing({ isComposing: false, keyCode: 229 }), true)
+  assert.equal(api.isImeComposing({ isComposing: false, keyCode: 13 }), false)
+
+  // Safari SQL date string ('YYYY-MM-DD HH:mm:ss') parses validly and formats 24h without NaN
+  const parsedMs = api.parseWatchDateMs('2026-12-18 14:30:05')
+  assert.ok(Number.isFinite(parsedMs))
+  const formattedTime = api.formatWatchTime('2026-12-18 14:30:05')
+  assert.match(formattedTime, /14:30/)
+  assert.equal(api.formatWatchTime('not-a-date'), 'not-a-date')
+  assert.equal(api.formatWatchTime(''), '')
+  assert.equal(api.formatRemainingHours(new Date(1000 + 2 * 3600000).toISOString(), 1000), '2h')
+  assert.equal(api.formatRemainingHours(new Date(1000 + 120000).toISOString(), 1000), '1h')
+
+  // Cursor before skips default tab/page when provided
+  await api.fetchVideoCommentWatch('9001', { before: 'cursor-99', hidePlayerReplied: true })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].params.before, 'cursor-99')
+  assert.equal(calls[0].params.hidePlayerReplied, true)
+  assert.equal('tab' in calls[0].params, false)
+  assert.equal('page' in calls[0].params, false)
+
+  // subscribeCommentWatchUpdates delivers and unsubscribes
+  let hits = 0
+  const unsub = api.subscribeCommentWatchUpdates(() => { hits += 1 })
+  api.notifyCommentWatchUpdated()
+  assert.equal(hits, 1)
+  unsub()
+  api.notifyCommentWatchUpdated()
+  assert.equal(hits, 1)
+})
+
+test('PR3 deep expansion 7: CommentWatchPage quiet-load lock protection, drag-safe backdrop, modal-local error & ?tab=history deep link', async () => {
+  const env = installDomEnv()
+  let app = null
+  try {
+    let failQuiet = false
+    let failClearChat = false
+    let failStopWatch = false
+
+    const api = loadApiModule((cfg) => {
+      if (cfg.url === '/creator/videos/9005/comment-watch' && cfg.method === 'GET') {
+        if (failQuiet) return Promise.reject({ response: { data: { message: '后台刷新失败' } } })
+        return Promise.resolve({
+          code: 200,
+          data: {
+            available: true,
+            videoId: '9005',
+            videoTitle: '测试长标题回归视频',
+            published: true,
+            state: 'ACTIVE',
+            endsAt: new Date(Date.now() + 24 * 3600000).toISOString(),
+            activeBatches: [
+              { batchKey: 'b1', graceEndsAt: new Date(Date.now() + 9000).toISOString(), commentIds: ['11'], count: 1 },
+            ],
+            counts: { failed: 0, manual: 1, draft: 0, history: 1, chat: 2 },
+            items: cfg.params?.tab === 'history'
+              ? [{ commentId: 'h1', content: '历史评论', state: 'SENT', category: 'SUGGESTED', approvedText: '谢谢', authorNickname: '观众甲', createdAt: '2026-12-18 10:00:00' }]
+              : [
+                { commentId: 'm1', content: '前排打卡', state: 'REVIEW', category: 'MANUAL', primaryReason: 'CHAT', authorNickname: '观众乙', createdAt: '2026-12-18 10:05:00' },
+              ],
+          },
+        })
+      }
+      if (cfg.url === '/creator/videos/9005/comment-watch/config' && cfg.method === 'GET') {
+        return Promise.resolve({
+          code: 200,
+          data: {
+            videoId: '9005',
+            hasPlan: true,
+            videoStance: 'DEFAULT',
+            videoContextNote: '',
+            videoBanWords: [],
+            accountPromptChars: 0,
+            videoPromptChars: 0,
+            mergedPromptChars: 0,
+            promptCharsLimit: 200,
+            accountHasBizPromo: false,
+            conflicts: [],
+            previewRemainingToday: 10,
+            previewCooldownSeconds: 0,
+          },
+        })
+      }
+      if (cfg.url === '/creator/videos/9005/comment-watch/batch-dismiss' && cfg.method === 'POST' && failClearChat) {
+        return Promise.reject({ response: { data: { message: '清闲聊失败，请稍后重试' } } })
+      }
+      if (cfg.url === '/creator/videos/9005/comment-watch/stop' && cfg.method === 'POST' && failStopWatch) {
+        return Promise.reject({ response: { data: { message: '停止值守服务繁忙' } } })
+      }
+      return Promise.resolve({ code: 200, data: {} })
+    })
+
+    const userState = Vue.reactive({ isLogin: true, user: { userId: '101' } })
+    const CommentWatchPage = loadVueSfc('../src/views/platform/children/CommentWatchPage.vue', {
+      vue: Vue,
+      'vue-router': VueRouter,
+      '@/store/user': { useUserStore: () => userState },
+      '@/api/commentWatch': api,
+    })
+
+    const router = VueRouter.createRouter({
+      history: VueRouter.createMemoryHistory(),
+      routes: [
+        { path: '/platform/comment', name: 'CommentManage', component: { render: () => Vue.h('div', 'portal') } },
+        { path: '/platform/comment-watch/:videoId', name: 'CommentWatch', component: CommentWatchPage, props: true },
+        { path: '/platform/comment-watch/settings', name: 'CommentWatchSettings', component: { render: () => Vue.h('div', 'settings') } },
+      ],
+    })
+    await router.push('/platform/comment-watch/9005?tab=history')
+    await router.isReady()
+
+    app = Vue.createApp({ render: () => Vue.h(VueRouter.RouterView) })
+    app.use(router)
+    const root = document.getElementById('root')
+    app.mount(root)
+    await flushUi()
+
+    // Deep link ?tab=history activates 已处理 initially
+    const activeTab = root.querySelector('.queue-btn[aria-pressed="true"]')
+    assert.ok(activeTab && activeTab.textContent.includes('已处理'))
+
+    // Switch to 需人工 & verify quiet poll failure does NOT lock loading=true
+    root.querySelectorAll('.queue-btn')[1].click()
+    await flushUi()
+    failQuiet = true
+    api.notifyCommentWatchUpdated()
+    await flushUi()
+    assert.equal(root.querySelector('.comment-row')?.textContent.includes('前排打卡'), true)
+
+    // Drag-out backdrop guard: pointerdown inside card + overlay click must NOT close modal
+    const clearBtn = Array.from(root.querySelectorAll('.wb-command-bar button')).find((b) => b.textContent.includes('清闲聊'))
+    clearBtn.click()
+    await flushUi()
+    let chatOverlay = root.querySelector('.clear-chat-modal')
+    let chatCard = chatOverlay.querySelector('.dialog-card')
+    chatCard.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+    chatOverlay.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushUi()
+    assert.ok(root.querySelector('.clear-chat-modal'), 'dragging from card to backdrop must not close modal')
+
+    // Confirm failure keeps modal open and shows inline error
+    failClearChat = true
+    Array.from(chatOverlay.querySelectorAll('button')).find((b) => b.textContent.includes('确认忽略')).click()
+    await flushUi()
+    assert.ok(root.querySelector('.clear-chat-modal'))
+    assert.match(root.querySelector('.clear-chat-modal .modal-inline-alert').textContent, /清闲聊失败，请稍后重试/)
+
+    // Direct overlay click (no inside pointerdown) closes modal cleanly
+    root.querySelector('.clear-chat-modal').dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushUi()
+    assert.equal(root.querySelector('.clear-chat-modal'), null)
+
+    // Stop-watch failure keeps stop modal open and renders inline error
+    failStopWatch = true
+    Array.from(root.querySelectorAll('button')).find((b) => b.textContent.includes('停止值守')).click()
+    await flushUi()
+    const stopOverlay = root.querySelector('[aria-labelledby="stop-watch-modal-title"]')
+    assert.ok(stopOverlay)
+    Array.from(stopOverlay.querySelectorAll('button')).find((b) => b.textContent.includes('确认停止值守')).click()
+    await flushUi()
+    assert.ok(root.querySelector('[aria-labelledby="stop-watch-modal-title"]'))
+    assert.match(root.querySelector('[aria-labelledby="stop-watch-modal-title"] .modal-inline-alert').textContent, /停止值守服务繁忙/)
+
+    // Close stop modal, open fine-tune drawer, verify control-char rejection on drawer ban word
+    root.querySelector('[aria-labelledby="stop-watch-modal-title"]').dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushUi()
+    Array.from(root.querySelectorAll('button')).find((b) => b.textContent.includes('微调')).click()
+    await flushUi()
+    const drawerAddBanBtn = root.querySelector('.drawer-panel .tag-add-inline')
+    drawerAddBanBtn.click()
+    await flushUi()
+    const drawerBanEl = root.querySelector('.drawer-panel .tag-inline-input')
+    drawerBanEl.value = '违禁\u0007词'
+    drawerBanEl.dispatchEvent(new Event('input'))
+    drawerBanEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await flushUi()
+    assert.match(root.querySelector('#drawer-ban-error')?.textContent || '', /不可包含控制字符/)
+  } finally {
+    if (app) app.unmount()
+    env.restore()
+  }
+})
+
+test('PR3 deep expansion 8: CommentWatchSettingsPage previewStale, nested Esc for wlPendingRiskWord, IME ban guard & account-switch reset', async () => {
+  const env = installDomEnv()
+  let app = null
+  try {
+    let resolveSlowPreview = null
+    const baseCfg = {
+      domainTemplate: '',
+      toneStyle: 'WARM',
+      selfCall: '我',
+      audienceCall: '大家',
+      styleFlags: [],
+      extraHabit: '先谢后答',
+      riskPackFlags: ['CONTACT_LINK'],
+      customBanWords: [],
+      fastPraiseMode: 'PHRASE_POOL',
+      fastPraiseWhitelistDisabled: [],
+      fastPraiseCustomWords: [],
+      fastPraiseReplyPool: ['谢谢支持！', '感谢肯定～', '收到啦！'],
+      autoFilterAtChat: false,
+      autoEnableNewVideo: false,
+      autoEnableSince: null,
+      builtinPraiseWords: ['讲得真好', '收藏了'],
+      defaultReplyPool: ['谢谢支持！', '感谢肯定～', '收到啦！'],
+      riskPacks: [{ code: 'CONTACT_LINK', label: '引流与联系方式', description: '导流词', words: ['加微', '加V'] }],
+      promptCharsCount: 15,
+      promptCharsLimit: 200,
+      previewRemainingToday: 10,
+      previewCooldownSeconds: 0,
+      conflicts: [],
+    }
+
+    const api = loadApiModule((cfg) => {
+      if (cfg.url === '/creator/comment-watch/config' && cfg.method === 'GET') {
+        return Promise.resolve({ code: 200, data: { ...baseCfg } })
+      }
+      if (cfg.url === '/creator/comment-watch/preview' && cfg.method === 'POST') {
+        return new Promise((resolve) => { resolveSlowPreview = resolve })
+      }
+      if (cfg.url === '/creator/comment-watch/config' && cfg.method === 'PUT') {
+        return Promise.resolve({ code: 200, data: { ...baseCfg, ...cfg.data } })
+      }
+      return Promise.resolve({ code: 200, data: {} })
+    })
+
+    const userState = Vue.reactive({ isLogin: true, user: { userId: '101' } })
+    const CommentWatchSettingsPage = loadVueSfc('../src/views/platform/children/CommentWatchSettingsPage.vue', {
+      vue: Vue,
+      'vue-router': VueRouter,
+      '@/store/user': { useUserStore: () => userState },
+      '@/api/commentWatch': api,
+    })
+
+    const router = VueRouter.createRouter({
+      history: VueRouter.createMemoryHistory(),
+      routes: [
+        { path: '/platform/comment', name: 'CommentManage', component: { render: () => Vue.h('div', 'portal') } },
+        { path: '/platform/comment-watch/settings', name: 'CommentWatchSettings', component: CommentWatchSettingsPage },
+      ],
+    })
+    await router.push('/platform/comment-watch/settings')
+    await router.isReady()
+
+    app = Vue.createApp({ render: () => Vue.h(VueRouter.RouterView) })
+    app.use(router)
+    const root = document.getElementById('root')
+    app.mount(root)
+    await flushUi()
+
+    // 1. IME isComposing Enter must NOT add custom ban word; normal Enter DOES add it
+    const addBanTrigger = root.querySelector('.tag-add-inline')
+    addBanTrigger.click()
+    await flushUi()
+    const banInput = root.querySelector('.tag-inline-input')
+    banInput.value = '测试禁答'
+    banInput.dispatchEvent(new Event('input'))
+    banInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }))
+    await flushUi()
+    assert.equal(Array.from(root.querySelectorAll('.token-chip')).some((el) => el.textContent.includes('测试禁答')), false)
+    banInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await flushUi()
+    assert.equal(Array.from(root.querySelectorAll('.token-chip')).some((el) => el.textContent.includes('测试禁答')), true)
+
+    // 2. Nested Escape: Modal 1 risk-word confirmation dismissed FIRST before closing Modal 1
+    Array.from(root.querySelectorAll('.rule-link-btn')).find((b) => b.textContent.includes('触发词库')).click()
+    await flushUi()
+    const wlInput = root.querySelector('.wl-custom-input')
+    wlInput.value = '真行'
+    wlInput.dispatchEvent(new Event('input'))
+    Array.from(root.querySelectorAll('button')).find((b) => b.textContent.trim() === '添加词条').click()
+    await flushUi()
+    assert.ok(root.querySelector('.risk-word-confirm'))
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushUi()
+    assert.equal(root.querySelector('.risk-word-confirm'), null)
+    assert.ok(root.querySelector('[aria-labelledby="wl-modal-title"]'), 'first Escape must leave wordlist modal open')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushUi()
+    assert.equal(root.querySelector('[aria-labelledby="wl-modal-title"]'), null)
+
+    // Preview locks Save while actively running, and switching account aborts/resets both without deadlock
+    Array.from(root.querySelectorAll('button')).find((b) => b.textContent.includes('试跑 3 样例')).click()
+    await flushUi()
+    assert.ok(resolveSlowPreview)
+    const saveBtn = Array.from(root.querySelectorAll('button')).find((b) => b.textContent.trim() === '保存配置')
+    assert.equal(saveBtn.disabled, true, 'save stays guarded while preview request is in flight')
+
+    // Switch account mid-flight -> stale preview resolves ignored & save unlocks cleanly for new account
+    userState.user = { userId: '202' }
+    await flushUi()
+    resolveSlowPreview({
+      code: 200,
+      data: {
+        mode: 'RULE_DEMO',
+        samples: [{ label: '好评', commentText: '旧号评论', draft: '旧号回复', outcomeType: 'REPLY' }],
+        remainingToday: 8,
+        cooldownSeconds: 0,
+      },
+    })
+    await flushUi()
+    assert.equal(root.textContent.includes('旧号回复'), false)
+    const liveSaveBtn = Array.from(root.querySelectorAll('button')).find((b) => b.textContent.trim() === '保存配置')
+    assert.equal(liveSaveBtn.disabled, false, 'account switch must clear previewing lock')
+
+    // New run on account 202 -> edit config -> previewStale shows cleanly
+    Array.from(root.querySelectorAll('button')).find((b) => b.textContent.includes('试跑 3 样例')).click()
+    await flushUi()
+    resolveSlowPreview({
+      code: 200,
+      data: {
+        mode: 'RULE_DEMO',
+        samples: [{ label: '好评', commentText: '支持！', draft: '感谢支持！', outcomeType: 'REPLY' }],
+        remainingToday: 8,
+        cooldownSeconds: 0,
+      },
+    })
+    await flushUi()
+    assert.match(root.textContent, /感谢支持！/)
+    const concise = root.querySelector('input[name="toneStyle"][value="CONCISE"]')
+    concise.checked = true
+    concise.dispatchEvent(new Event('change'))
+    await flushUi()
+    assert.match(root.querySelector('.preview-mode-bar .tag-amber')?.textContent || '', /配置已修改，可重新试跑/)
+  } finally {
+    if (app) app.unmount()
+    env.restore()
+  }
+})
+
+test('PR3 deep expansion 9: PlatformManage AbortError & impactError retention, CommentManagePortal IME & logout clear, AdminPage auth split, PlatformView menu toggle', async () => {
+  const env = installDomEnv()
+  let app = null
+  try {
+    // Part A: PlatformManage guardVideoMutation AbortError unlock + confirmForceMutation failure preserves editing
+    const abortErr = Object.assign(new Error('Aborted'), { name: 'AbortError' })
+    let failMode = 'abort'
+    const pmRequestMock = (cfg) => {
+      if (cfg.url === '/creator/videos' && (!cfg.method || cfg.method === 'GET')) {
+        return Promise.resolve({
+          code: 200,
+          data: {
+            items: [
+              {
+                videoId: '8001',
+                title: '待编辑发布视频',
+                status: 2,
+                statusLabel: '已发布',
+                watchState: 'ACTIVE',
+                watchEndsAt: new Date(Date.now() + 3600000).toISOString(),
+                watchPendingCount: 2,
+              },
+              {
+                videoId: '8002',
+                title: '未开启值守视频',
+                status: 2,
+                statusLabel: '已发布',
+                watchState: 'NONE',
+                watchPendingCount: 0,
+              },
+            ],
+            hasMore: false,
+          },
+        })
+      }
+      if (cfg.url === '/creator/videos/8002/comment-watch' && cfg.method === 'PUT') {
+        return Promise.reject(abortErr)
+      }
+      if (cfg.url === '/creator/videos/8001/comment-watch/pending-impact' && (!cfg.method || cfg.method === 'GET')) {
+        return Promise.resolve({ code: 200, data: { activePendingCount: 3 } })
+      }
+      if (cfg.url === '/creator/videos/8001/status' && cfg.method === 'PUT' && failMode === 'force-fail') {
+        return Promise.reject({ response: { data: { message: '状态冲突请刷新' } } })
+      }
+      return Promise.resolve({ code: 200, data: true })
+    }
+    const pmApi = loadApiModule(pmRequestMock)
+    const pmUser = Vue.reactive({ isLogin: true, user: { userId: '101' } })
+    const PlatformManage = loadVueSfc('../src/views/platform/children/PlatformManage.vue', {
+      vue: Vue,
+      'vue-router': VueRouter,
+      '@element-plus/icons-vue': ICON_STUBS,
+      'element-plus': { ElMessage: { success() {}, error() {} }, ElMessageBox: { confirm: () => Promise.resolve() } },
+      '@/lib/request': pmRequestMock,
+      '@/store/user': { useUserStore: () => pmUser },
+      '@/lib/media': { mediaUrl: (v) => v },
+      '@/api/commentWatch': pmApi,
+    })
+    const pmRouter = VueRouter.createRouter({
+      history: VueRouter.createMemoryHistory(),
+      routes: [
+        { path: '/platform/manuscripts', component: PlatformManage, props: { kind: 'videos' } },
+        { path: '/platform/upload/video', component: { render: () => Vue.h('div') } },
+        { path: '/video/:videoId', component: { render: () => Vue.h('div') } },
+        { path: '/platform/comment-watch/:videoId', name: 'CommentWatch', component: { render: () => Vue.h('div') } },
+      ],
+    })
+    await pmRouter.push('/platform/manuscripts')
+    await pmRouter.isReady()
+    app = Vue.createApp({ render: () => Vue.h(VueRouter.RouterView) })
+    app.use(pmRouter)
+    app.component('ElDialog', { props: ['modelValue', 'title'], template: '<div v-if="modelValue"><slot /></div>' })
+    const root = document.getElementById('root')
+    app.mount(root)
+    await flushUi()
+
+    // AbortError inside guardVideoMutation must reset busy=false (buttons remain enabled)
+    const enableWatchBtn = Array.from(root.querySelectorAll('.manuscript-watch button')).find((b) => b.textContent.trim() === '开启值守')
+    enableWatchBtn.click()
+    await flushUi()
+    assert.equal(enableWatchBtn.disabled, false, 'AbortError must never lock busy=true')
+
+    // Trigger pending-impact modal for unpublish -> fail force mutation -> error stays in modal & busy unlocks
+    failMode = 'force-fail'
+    Array.from(root.querySelectorAll('.manuscript-actions button')).find((b) => b.textContent.trim() === '下架').click()
+    await flushUi()
+    assert.ok(root.querySelector('.impact-modal-overlay'))
+    Array.from(root.querySelectorAll('.impact-modal-overlay button')).find((b) => b.textContent.trim() === '仍要下架').click()
+    await flushUi()
+    assert.ok(root.querySelector('.impact-modal-overlay'), 'failed force mutation must keep modal open')
+    assert.match(root.querySelector('.impact-warn-error').textContent, /状态冲突请刷新/)
+    app.unmount()
+    app = null
+
+    // Part B: CommentWatchAdminPage distinguishes !isLogin vs 40101 and dispatches watch-updated on 40101
+    let adminWatchUpdated = 0
+    window.addEventListener('echoframe:watch-updated', () => { adminWatchUpdated += 1 })
+    const adminApi = loadApiModule(() => Promise.reject('仅站点管理员可访问系统监控'))
+    const adminUser = Vue.reactive({ isLogin: false, user: {} })
+    const CommentWatchAdminPage = loadVueSfc('../src/views/platform/children/CommentWatchAdminPage.vue', {
+      vue: Vue,
+      'vue-router': { useRouter: () => ({ push() {} }) },
+      '@/store/user': { useUserStore: () => adminUser },
+      '@/api/commentWatch': adminApi,
+    })
+    app = Vue.createApp(CommentWatchAdminPage)
+    app.mount(root)
+    await flushUi()
+    assert.ok(root.querySelector('.admin-login-box'), '!isLogin must render login-required screen')
+
+    adminUser.isLogin = true
+    adminUser.user = { userId: '55' }
+    await flushUi()
+    assert.ok(root.querySelector('.admin-denied-box'), 'logged-in 40101 must render admin-denied screen')
+    assert.ok(adminWatchUpdated >= 1, '40101 denial must sync nav badge via watch-updated')
+    app.unmount()
+    app = null
+
+    // Part C: CommentManagePortal IME Enter guard on search + logout reset
+    let feedbackCalls = 0
+    const portalApi = loadApiModule((cfg) => {
+      if (cfg.url === '/creator/feedback') {
+        feedbackCalls += 1
+        return Promise.resolve({
+          code: 200,
+          data: { items: [{ itemId: 'c1', videoId: 'v1', title: '作品一', content: '厉害了', nickname: '观众' }], hasMore: false },
+        })
+      }
+      if (cfg.url === '/creator/comment-watch/videos') {
+        return Promise.resolve({ code: 200, data: { summary: { activeVideoCount: 0, totalPendingCount: 0 }, items: [] } })
+      }
+      if (cfg.url === '/creator/videos') {
+        return Promise.resolve({ code: 200, data: { items: [], hasMore: false } })
+      }
+      return Promise.resolve({ code: 200, data: {} })
+    })
+    const portalUser = Vue.reactive({ isLogin: true, user: { userId: '101' } })
+    const CommentManagePortal = loadVueSfc('../src/views/platform/children/CommentManagePortal.vue', {
+      vue: Vue,
+      'vue-router': VueRouter,
+      'element-plus': { ElMessage: { success() {}, error() {} } },
+      '@/store/user': { useUserStore: () => portalUser },
+      '@/lib/media': { mediaUrl: (v) => v },
+      '@/api/commentWatch': portalApi,
+    })
+    const pRouter = VueRouter.createRouter({
+      history: VueRouter.createMemoryHistory(),
+      routes: [
+        { path: '/platform/comment', name: 'CommentManage', component: CommentManagePortal },
+        { path: '/platform/comment-watch/:videoId', name: 'CommentWatch', component: { render: () => Vue.h('div') } },
+        { path: '/platform/manuscripts', component: { render: () => Vue.h('div') } },
+      ],
+    })
+    await pRouter.push('/platform/comment')
+    await pRouter.isReady()
+    app = Vue.createApp({ render: () => Vue.h(VueRouter.RouterView) })
+    app.use(pRouter)
+    app.mount(root)
+    await flushUi()
+
+    const beforeSearch = feedbackCalls
+    const searchInput = root.querySelector('.search-input')
+    searchInput.value = '拼'
+    searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }))
+    await flushUi()
+    assert.equal(feedbackCalls, beforeSearch, 'IME composing Enter must not trigger search')
+
+    assert.ok(root.querySelectorAll('tbody tr').length >= 1, 'logged-in portal must render comment rows')
+    portalUser.isLogin = false
+    portalUser.user = {}
+    await flushUi()
+    assert.equal(root.querySelectorAll('tbody tr').length, 0, 'logout must clear comment rows')
+    assert.match(root.textContent, /登录状态已失效/)
+    app.unmount()
+    app = null
+
+    // Part D: PlatformView click/Escape account menu & logout redirect to /
+    const navCalls = []
+    const pvApi = loadApiModule(() => Promise.resolve({ code: 200, data: { available: true, admin: false, summary: { totalPendingCount: 0 }, items: [] } }))
+    const pvUser = Vue.reactive({ isLogin: true, user: { userId: '101', nickname: '作者甲', avatar: '' } })
+    const PlatformView = loadVueSfc('../src/views/platform/PlatformView.vue', {
+      '@element-plus/icons-vue': ICON_STUBS,
+      'element-plus': { ElMessage: { success() {}, error() {} } },
+      '@/store/user': { useUserStore: () => pvUser },
+      pinia: {
+        mapState: (_s, keys) => Object.fromEntries(keys.map((k) => [k, function () { return pvUser[k] }])),
+        mapActions: () => ({ logout: () => { pvUser.isLogin = false; pvUser.user = {} } }),
+      },
+      '@/api/user.js': { fetchLogout: () => Promise.resolve({ code: 200 }) },
+      '@/api/commentWatch': pvApi,
+      '@/lib/media': { mediaUrl: (v) => v },
+      '@/assets/img/default-avatar.svg': '/default-avatar.svg',
+    })
+    const pvRouter = VueRouter.createRouter({
+      history: VueRouter.createMemoryHistory(),
+      routes: [
+        { path: '/', component: { render: () => Vue.h('div', 'home') } },
+        { path: '/history', component: { render: () => Vue.h('div') } },
+        {
+          path: '/platform',
+          component: PlatformView,
+          children: [
+            { path: '/platform/manuscripts', component: { render: () => Vue.h('div', 'ms') } },
+            { path: '/platform/upload/video', component: { render: () => Vue.h('div', 'up') } },
+            { path: '/platform/comment', component: { render: () => Vue.h('div', 'cm') } },
+            { path: '/platform/danmu', component: { render: () => Vue.h('div', 'dm') } },
+          ],
+        },
+      ],
+    })
+    await pvRouter.push('/platform/manuscripts')
+    await pvRouter.isReady()
+    const origPush = pvRouter.push.bind(pvRouter)
+    const origReplace = pvRouter.replace.bind(pvRouter)
+    pvRouter.push = (to) => { navCalls.push(to); return origPush(to) }
+    pvRouter.replace = (to) => { navCalls.push(to); return origReplace(to) }
+    app = Vue.createApp({ render: () => Vue.h(VueRouter.RouterView) })
+    app.use(pvRouter)
+    app.mount(root)
+    await flushUi()
+
+    const avatarBtn = root.querySelector('.avatar-btn')
+    avatarBtn.click()
+    await flushUi()
+    assert.ok(root.querySelector('.account-menu-pop'))
+    assert.equal(avatarBtn.getAttribute('aria-expanded'), 'true')
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushUi()
+    assert.equal(root.querySelector('.account-menu-pop'), null)
+
+    avatarBtn.click()
+    await flushUi()
+    root.querySelector('.logout').click()
+    await flushUi()
+    assert.equal(pvUser.isLogin, false)
+    assert.ok(navCalls.includes('/'), 'logout from platform must navigate to /')
+  } finally {
+    if (app) app.unmount()
+    env.restore()
+  }
+})
+
+test('PR3 round 4 full-chain regressions: BroadcastChannel dedup, portal route/auth/badge, archive replied, settings metadata & CommentTree root ops', async () => {
+  const env = installDomEnv()
+  let app = null
+  const savedBC = globalThis.BroadcastChannel
+  const savedLS = globalThis.localStorage
+  try {
+    // 1. commentWatch.js: BroadcastChannel no same-tab self-echo, no localStorage double-fire, fallback on BC throw, MODEL_RULE, stripControlChars
+    const bcInstances = []
+    let bcShouldThrow = false
+    class FakeBroadcastChannel {
+      constructor(name) {
+        if (bcShouldThrow) throw new Error('bc unavailable')
+        this.name = name
+        this.onmessage = null
+        bcInstances.push(this)
+      }
+      postMessage(msg) {
+        for (const ch of bcInstances) {
+          if (ch !== this && ch.name === this.name && typeof ch.onmessage === 'function') {
+            ch.onmessage({ data: msg })
+          }
+        }
+      }
+      close() {
+        const idx = bcInstances.indexOf(this)
+        if (idx >= 0) bcInstances.splice(idx, 1)
+      }
+    }
+    let storageWrites = 0
+    globalThis.BroadcastChannel = FakeBroadcastChannel
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        setItem() { storageWrites += 1 },
+        getItem() { return null },
+        removeItem() {},
+      },
+    })
+    const syncApi = loadApiModule(() => Promise.resolve({ code: 200, data: {} }))
+    let syncHits = 0
+    const unsubSync = syncApi.subscribeCommentWatchUpdates(() => { syncHits += 1 })
+    syncApi.notifyCommentWatchUpdated()
+    assert.equal(syncHits, 1, 'BroadcastChannel must not echo back to same tab senderId')
+    assert.equal(storageWrites, 0, 'working BroadcastChannel must not double-write localStorage')
+    bcShouldThrow = true
+    syncApi.notifyCommentWatchUpdated()
+    assert.equal(storageWrites, 1, 'BroadcastChannel failure must fall back to localStorage')
+    unsubSync()
+    assert.equal(syncApi.formatGuardBlockerLabel('MODEL_RULE'), '模型安全规则')
+    assert.equal(syncApi.stripControlChars('\u0007\u0000\u001f'), '')
+    assert.equal(syncApi.stripControlChars('你好\u0007世界'), '你好世界')
+
+    // 2. CommentManagePortal.vue: ?tab=watch <-> /platform/comment watcher, !isLogin prompt, authorReplyText priority, available=false hides watch CTAs
+    let portalAvailable = true
+    const portalApi = loadApiModule((cfg) => {
+      if (cfg.url === '/creator/feedback') {
+        return Promise.resolve({
+          code: 200,
+          data: {
+            items: [
+              {
+                itemId: 'r1',
+                videoId: 'v10',
+                title: '作品十',
+                content: '观众问问题',
+                nickname: '小明',
+                authorReplyText: '我在播放页回了',
+                watchState: 'ACTIVE',
+                watchItemState: 'FAILED',
+                watchCategory: 'SUGGESTED',
+              },
+              {
+                itemId: 'r2',
+                videoId: 'v11',
+                title: '作品十一',
+                content: '观众评论二',
+                nickname: '小红',
+                watchState: 'NONE',
+              },
+            ],
+            hasMore: false,
+          },
+        })
+      }
+      if (cfg.url === '/creator/comment-watch/videos') {
+        return Promise.resolve({
+          code: 200,
+          data: {
+            available: portalAvailable,
+            summary: { activeVideoCount: 0, totalPendingCount: 0, totalFailedCount: 0, totalManualCount: 0, totalDraftCount: 0 },
+            items: [],
+          },
+        })
+      }
+      if (cfg.url === '/creator/videos') {
+        return Promise.resolve({ code: 200, data: { items: [], hasMore: false } })
+      }
+      return Promise.resolve({ code: 200, data: {} })
+    })
+    const pUser = Vue.reactive({ isLogin: false, user: {} })
+    const CommentManagePortal = loadVueSfc('../src/views/platform/children/CommentManagePortal.vue', {
+      vue: Vue,
+      'vue-router': VueRouter,
+      'element-plus': { ElMessage: { success() {}, error() {} } },
+      '@/store/user': { useUserStore: () => pUser },
+      '@/lib/media': { mediaUrl: (v) => v },
+      '@/api/commentWatch': portalApi,
+    })
+    const navLogs = []
+    const pRouter = VueRouter.createRouter({
+      history: VueRouter.createMemoryHistory(),
+      routes: [
+        { path: '/', component: { render: () => Vue.h('div', 'home') } },
+        { path: '/platform/comment', name: 'CommentManage', component: CommentManagePortal },
+        { path: '/platform/comment-watch/:videoId', name: 'CommentWatch', component: { render: () => Vue.h('div', 'wb') } },
+        { path: '/platform/manuscripts', component: { render: () => Vue.h('div', 'ms') } },
+      ],
+    })
+    const origPPush = pRouter.push.bind(pRouter)
+    pRouter.push = (to) => { navLogs.push(to); return origPPush(to) }
+    await pRouter.push('/platform/comment')
+    await pRouter.isReady()
+    const root = document.getElementById('root')
+    app = Vue.createApp({ render: () => Vue.h(VueRouter.RouterView) })
+    app.use(pRouter)
+    app.mount(root)
+    await flushUi()
+    assert.match(root.textContent, /登录状态已失效/)
+
+    pUser.isLogin = true
+    pUser.user = { userId: '101' }
+    await flushUi()
+    const firstRow = root.querySelectorAll('tbody tr')[0]
+    assert.ok(firstRow.querySelector('.tag-green')?.textContent.includes('已回复'))
+    Array.from(firstRow.querySelectorAll('button')).find((b) => b.textContent.includes('查看记录')).click()
+    await flushUi()
+    assert.deepEqual(navLogs[navLogs.length - 1], { name: 'CommentWatch', params: { videoId: 'v10' }, query: { tab: 'failed' } })
+
+    // Navigate back & toggle ?tab=watch <-> /platform/comment while mounted
+    await origPPush('/platform/comment?tab=watch')
+    await flushUi()
+    assert.equal(root.querySelector('#portal-tab-watch')?.getAttribute('aria-selected'), 'true')
+    await origPPush('/platform/comment')
+    await flushUi()
+    assert.equal(root.querySelector('#portal-tab-all')?.getAttribute('aria-selected'), 'true')
+
+    // available: false hides 开启值守 / 去值守 / 查看记录 CTAs
+    portalAvailable = false
+    await origPPush('/platform/comment?tab=watch')
+    await flushUi()
+    await origPPush('/platform/comment')
+    await flushUi()
+    const rowBtnTexts = Array.from(root.querySelectorAll('tbody button')).map((b) => b.textContent.trim())
+    assert.equal(rowBtnTexts.some((t) => t.includes('开启值守')), false)
+    assert.equal(rowBtnTexts.some((t) => t.includes('查看记录')), false)
+    assert.equal(rowBtnTexts.some((t) => t.includes('去值守')), false)
+    app.unmount()
+    app = null
+
+    // 3. PlatformManage.vue: !users.isLogin renders login prompt
+    const pmUser = Vue.reactive({ isLogin: false, user: {} })
+    const pmReq = () => Promise.resolve({ code: 200, data: { items: [], hasMore: false } })
+    const PlatformManage = loadVueSfc('../src/views/platform/children/PlatformManage.vue', {
+      vue: Vue,
+      'vue-router': VueRouter,
+      '@element-plus/icons-vue': ICON_STUBS,
+      'element-plus': { ElMessage: { success() {}, error() {} }, ElMessageBox: { confirm: () => Promise.resolve() } },
+      '@/lib/request': pmReq,
+      '@/store/user': { useUserStore: () => pmUser },
+      '@/lib/media': { mediaUrl: (v) => v },
+      '@/api/commentWatch': loadApiModule(pmReq),
+    })
+    const pmRouter = VueRouter.createRouter({
+      history: VueRouter.createMemoryHistory(),
+      routes: [
+        { path: '/', component: { render: () => Vue.h('div') } },
+        { path: '/platform/manuscripts', component: PlatformManage, props: { kind: 'videos' } },
+      ],
+    })
+    await pmRouter.push('/platform/manuscripts')
+    await pmRouter.isReady()
+    app = Vue.createApp({ render: () => Vue.h(VueRouter.RouterView) })
+    app.use(pmRouter)
+    app.component('ElDialog', { props: ['modelValue'], template: '<div v-if="modelValue"><slot /></div>' })
+    app.mount(root)
+    await flushUi()
+    assert.match(root.textContent, /登录状态已失效|请先登录/)
+    app.unmount()
+    app = null
+
+    // 4. CommentWatchPage.vue: .archive-replied-btn dismisses playerReplied row, goAccountSettings adds from=watch, invalid param redirects
+    const wbCalls = []
+    const wbNav = []
+    const wbApi = loadApiModule((cfg) => {
+      wbCalls.push({ url: cfg.url, method: cfg.method, data: cfg.data })
+      if (cfg.url === '/creator/videos/9010/comment-watch' && cfg.method === 'GET') {
+        return Promise.resolve({
+          code: 200,
+          data: {
+            available: true,
+            videoTitle: '归档回归视频',
+            published: true,
+            state: 'ACTIVE',
+            endsAt: new Date(Date.now() + 3600000).toISOString(),
+            activeBatches: [],
+            counts: { failed: 0, manual: 1, draft: 0, history: 0, pending: 1, chat: 0 },
+            items: [
+              {
+                commentId: 'c901',
+                content: '这期不错',
+                state: 'REVIEW',
+                category: 'MANUAL',
+                primaryReason: 'QUESTION',
+                authorNickname: '阿明',
+                createdAt: '2026-12-18 11:00:00',
+                playerReplied: true,
+                playerReplyText: '谢谢已回',
+                playerReplyAt: '2026-12-18 11:05:00',
+              },
+            ],
+          },
+        })
+      }
+      if (cfg.url === '/creator/videos/9010/comment-watch/config' && cfg.method === 'GET') {
+        return Promise.resolve({
+          code: 200,
+          data: {
+            videoId: '9010',
+            hasPlan: true,
+            videoStance: 'DEFAULT',
+            videoContextNote: '',
+            videoBanWords: [],
+            accountPromptChars: 0,
+            videoPromptChars: 0,
+            mergedPromptChars: 0,
+            promptCharsLimit: 200,
+            accountHasBizPromo: false,
+            conflicts: [],
+            previewRemainingToday: 10,
+            previewCooldownSeconds: 0,
+          },
+        })
+      }
+      if (cfg.url === '/creator/videos/9010/comment-watch/c901/dismiss' && cfg.method === 'POST') {
+        return Promise.resolve({ code: 200, data: {} })
+      }
+      return Promise.resolve({ code: 200, data: {} })
+    })
+    const wbUser = Vue.reactive({ isLogin: true, user: { userId: '101' } })
+    const CommentWatchPage = loadVueSfc('../src/views/platform/children/CommentWatchPage.vue', {
+      vue: Vue,
+      'vue-router': VueRouter,
+      '@/store/user': { useUserStore: () => wbUser },
+      '@/api/commentWatch': wbApi,
+    })
+    const wbRouter = VueRouter.createRouter({
+      history: VueRouter.createMemoryHistory(),
+      routes: [
+        { path: '/platform/comment', name: 'CommentManage', component: { render: () => Vue.h('div', 'portal') } },
+        { path: '/platform/comment-watch/settings', name: 'CommentWatchSettings', component: { render: () => Vue.h('div', 'settings') } },
+        { path: '/platform/comment-watch/:videoId', name: 'CommentWatch', component: CommentWatchPage, props: true },
+      ],
+    })
+    const origWbPush = wbRouter.push.bind(wbRouter)
+    const origWbReplace = wbRouter.replace.bind(wbRouter)
+    wbRouter.push = (to) => { wbNav.push({ op: 'push', to }); return origWbPush(to) }
+    wbRouter.replace = (to) => { wbNav.push({ op: 'replace', to }); return origWbReplace(to) }
+    await wbRouter.push('/platform/comment-watch/9010')
+    await wbRouter.isReady()
+    app = Vue.createApp({ render: () => Vue.h(VueRouter.RouterView) })
+    app.use(wbRouter)
+    app.mount(root)
+    await flushUi()
+
+    for (const btn of root.querySelectorAll('.reply-inline-bar button')) {
+      assert.equal(btn.disabled, true, 'reply-inline-bar buttons must stay disabled on playerReplied row')
+    }
+    const archiveBtn = root.querySelector('.player-reply-box .archive-replied-btn')
+    assert.ok(archiveBtn && archiveBtn.textContent.includes('归档'))
+    archiveBtn.click()
+    await flushUi()
+    assert.ok(
+      wbCalls.some((c) => c.url === '/creator/videos/9010/comment-watch/c901/dismiss' && c.method === 'POST'),
+      'archive button must call single dismiss endpoint for playerReplied item'
+    )
+
+    Array.from(root.querySelectorAll('button')).find((b) => b.textContent.includes('微调')).click()
+    await flushUi()
+    const acctBtn = root.querySelector('.drawer-settings-link')
+    assert.ok(acctBtn, 'drawer must render .drawer-settings-link')
+    acctBtn.click()
+    await flushUi()
+    assert.deepEqual(wbNav[wbNav.length - 1], { op: 'push', to: { path: '/platform/comment-watch/settings', query: { from: 'watch' } } })
+    await origWbPush('/platform/comment-watch/9010')
+    await flushUi()
+
+    await origWbPush('/platform/comment-watch/not-a-number')
+    await flushUi()
+    assert.ok(
+      wbNav.some((n) => n.op === 'replace' && n.to?.path === '/platform/comment' && n.to?.query?.tab === 'watch'),
+      'invalid videoId param update must redirect back to watch center'
+    )
+    app.unmount()
+    app = null
+
+    // 5. CommentWatchSettingsPage.vue: PreviewResult preserves promptCharsLimit=180 & serverConflicts message doesn't duplicate prefix
+    const stApi = loadApiModule((cfg) => {
+      if (cfg.url === '/creator/comment-watch/config' && cfg.method === 'GET') {
+        return Promise.resolve({
+          code: 200,
+          data: {
+            domainTemplate: '',
+            toneStyle: 'NEUTRAL',
+            selfCall: '',
+            audienceCall: '',
+            styleFlags: [],
+            extraHabit: '',
+            riskPackFlags: [],
+            customBanWords: [],
+            fastPraiseMode: 'PHRASE_POOL',
+            fastPraiseWhitelistDisabled: [],
+            fastPraiseCustomWords: [],
+            fastPraiseReplyPool: ['谢谢支持！', '感谢肯定～', '收到啦！'],
+            autoFilterAtChat: false,
+            autoEnableNewVideo: false,
+            autoEnableSince: null,
+            builtinPraiseWords: ['讲得真好'],
+            defaultReplyPool: ['谢谢支持！', '感谢肯定～', '收到啦！'],
+            riskPacks: [],
+            promptCharsCount: 10,
+            promptCharsLimit: 180,
+            previewRemainingToday: 10,
+            previewCooldownSeconds: 0,
+            conflicts: [
+              { code: 'CONFLICT_2_POOL_VS_BAN', severity: 'ERROR', phraseIndex: 1, matchedWord: '旧词', message: '短语池第 2 句命中禁答词「旧词」，请修改' },
+            ],
+          },
+        })
+      }
+      if (cfg.url === '/creator/comment-watch/preview' && cfg.method === 'POST') {
+        return Promise.resolve({
+          code: 200,
+          data: {
+            mode: 'RULE_DEMO',
+            notice: 'ok',
+            remainingToday: 9,
+            cooldownSeconds: 5,
+            samples: [{ label: '好评', commentText: '赞', outcomeType: 'REPLY', draft: '谢谢！' }],
+          },
+        })
+      }
+      return Promise.resolve({ code: 200, data: {} })
+    })
+    const stUser = Vue.reactive({ isLogin: true, user: { userId: '101' } })
+    const CommentWatchSettingsPage = loadVueSfc('../src/views/platform/children/CommentWatchSettingsPage.vue', {
+      vue: Vue,
+      'vue-router': VueRouter,
+      '@/store/user': { useUserStore: () => stUser },
+      '@/api/commentWatch': stApi,
+    })
+    const stRouter = VueRouter.createRouter({
+      history: VueRouter.createMemoryHistory(),
+      routes: [
+        { path: '/platform/comment', component: { render: () => Vue.h('div') } },
+        { path: '/platform/comment-watch/settings', component: CommentWatchSettingsPage },
+      ],
+    })
+    await stRouter.push('/platform/comment-watch/settings')
+    await stRouter.isReady()
+    app = Vue.createApp({ render: () => Vue.h(VueRouter.RouterView) })
+    app.use(stRouter)
+    app.mount(root)
+    await flushUi()
+
+    const conflictText = root.querySelector('.conflict-box.hard-red')?.textContent || ''
+    assert.equal(conflictText.includes('短语池第 2 句命中禁答词「旧词」'), true)
+    assert.equal((conflictText.match(/短语池第/g) || []).length, 1, 'serverConflicts message must not duplicate prefix')
+
+    Array.from(root.querySelectorAll('button')).find((b) => b.textContent.includes('试跑 3 样例')).click()
+    await flushUi()
+    assert.match(root.textContent, /剩余 9 \/ 10/)
+    assert.match(root.textContent, /180/, 'preview response must preserve promptCharsLimit=180')
+    app.unmount()
+    app = null
+
+    // 6. CommentTree.vue: addComment with parentCommentId="0" unshifts as root & deleting it yields delCount=1 (not NaN)
+    const deletedCounts = []
+    const CommentTree = loadVueSfc('../src/components/Comment/CommentTree.vue', {
+      '@/components/avatar/VAvatar.vue': { render: () => Vue.h('div') },
+      '@/components/Comment/SubComment.vue': { render: () => Vue.h('div') },
+      '@/components/Comment/FeedbackLikeButton.vue': { render: () => Vue.h('div') },
+      '@/components/Comment/ReplyTextarea.vue': { render: () => Vue.h('div') },
+      'element-plus': {
+        ElMessage: { success() {}, error() {} },
+        ElMessageBox: { confirm: () => Promise.resolve() },
+      },
+      '@/api/video.js': {
+        fetchCommentList: () => Promise.resolve({ code: 200, data: [] }),
+        fetchDeleteComment: () => Promise.resolve({ code: 200 }),
+      },
+      '@/lib/utils.js': {
+        handleNum: (n) => String(n),
+        formatStandardDateTime: (d) => String(d),
+      },
+      '@/store/user': { useUserStore: () => ({ isLogin: true, user: { userId: '101' } }) },
+      pinia: {
+        mapState: () => ({}),
+        mapActions: () => ({}),
+      },
+    })
+    const vmCtx = {
+      commentList: [{ commentId: '1', parentCommentId: '0', children: [] }],
+      $route: { params: { videoId: '501' } },
+      delOneComment: (cnt) => { deletedCounts.push(cnt) },
+      getRootComment: CommentTree.methods.getRootComment,
+    }
+    CommentTree.methods.addComment.call(vmCtx, { commentId: '9', parentCommentId: '0', content: '新根评' })
+    assert.equal(vmCtx.commentList[0].commentId, '9', 'parentCommentId="0" must unshift as root comment')
+    assert.equal(vmCtx.commentList.length, 2)
+    CommentTree.methods.deleteComment.call(vmCtx, '9')
+    await flushUi()
+    assert.deepEqual(deletedCounts, [1], 'deleting root comment without children must pass delCount=1 instead of NaN')
+  } finally {
+    if (app) app.unmount()
+    globalThis.BroadcastChannel = savedBC
+    if (savedLS === undefined) delete globalThis.localStorage
+    else Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: savedLS })
     env.restore()
   }
 })

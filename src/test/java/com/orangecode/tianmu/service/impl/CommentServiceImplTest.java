@@ -93,6 +93,39 @@ class CommentServiceImplTest {
         verify(users).listByIds(java.util.Set.of(1L, 2L, 3L, 4L));
     }
 
+    @Test
+    void authorReplySurvivesSoftDeletedParentAndAuthorUsers() {
+        var service = spy(new CommentServiceImpl());
+        var lookup = mock(com.orangecode.tianmu.application.VideoLookup.class);
+        ReflectionTestUtils.setField(service, "videoLookup", lookup);
+        var users = mock(UserService.class);
+        var stats = mock(com.orangecode.tianmu.service.VideoStatsService.class);
+        var update = mock(com.baomidou.mybatisplus.extension.conditions.update.LambdaUpdateChainWrapper.class, RETURNS_SELF);
+        var query = mock(com.baomidou.mybatisplus.extension.conditions.query.LambdaQueryChainWrapper.class, RETURNS_SELF);
+        doReturn(update).when(update).setSql(anyString(), any(Object[].class));
+        doReturn(update).when(update).eq(any(), any());
+        doReturn(query).when(query).eq(any(), any());
+        when(stats.lambdaUpdate()).thenReturn(update);
+        when(update.update()).thenReturn(true);
+        when(users.lambdaQuery()).thenReturn(query);
+        when(query.one()).thenReturn(null); // Simulate soft-deleted users
+        ReflectionTestUtils.setField(service, "userService", users);
+        ReflectionTestUtils.setField(service, "videoStatsService", stats);
+        var saved = new java.util.concurrent.atomic.AtomicReference<Comment>();
+        doReturn(comment(10, 0L, 999L)).when(service).getOne(any(Wrapper.class));
+        doAnswer(call -> { saved.set(call.getArgument(0)); return true; }).when(service).save(any(Comment.class));
+        doAnswer(call -> saved.get()).when(service).getById(any(java.io.Serializable.class));
+
+        var req = new com.orangecode.tianmu.model.dto.video.CreateCommentRequest();
+        req.setVideoId(99L);
+        req.setUserId(1L);
+        req.setParentCommentId(10L);
+        req.setContent("回复已注销用户");
+        var resp = assertDoesNotThrow(() -> service.createAuthorComment(req, 777L));
+        assertNull(resp.getToUserId());
+        assertNull(resp.getNickname());
+    }
+
     private Comment comment(long id, Long parentId, long userId) {
         var comment = new Comment();
         comment.setCommentId(id);

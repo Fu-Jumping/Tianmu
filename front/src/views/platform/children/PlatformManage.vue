@@ -1,6 +1,6 @@
 <script setup>
 /* global defineProps */
-import { ref, watch, onBeforeUnmount } from "vue";
+import { nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import {
   VideoCamera,
@@ -18,11 +18,13 @@ import request from "@/lib/request";
 import { useUserStore } from "@/store/user";
 import { mediaUrl } from "@/lib/media";
 import {
+  extractRequestError,
   fetchCommentWatchPendingImpact,
   formatRemainingHours,
   isAbortError,
   notifyCommentWatchUpdated,
   setVideoCommentWatchEnabled,
+  trapDialogTabKey,
 } from "@/api/commentWatch";
 
 const props = defineProps({ kind: { type: String, default: "videos" } });
@@ -38,6 +40,12 @@ const editing = ref(null);
 const statusFilter = ref("all");
 const impactWarning = ref(null);
 const impactSubmitting = ref(false);
+const impactError = ref("");
+const impactBoxRef = ref(null);
+const impactSafeBtnRef = ref(null);
+const brokenCovers = reactive({});
+let impactTriggerEl = null;
+let impactBackdropPointerInside = false;
 
 const VIDEO_STATUS_TABS = [
   { id: "all", label: "全部", param: undefined },
@@ -57,12 +65,25 @@ function activeStatusParam() {
   return found ? found.param : undefined;
 }
 
+function markCoverBroken(url) {
+  if (url) brokenCovers[url] = true;
+}
+
+function badgeCountText(count) {
+  const num = Number(count) || 0;
+  return num > 99 ? "99+" : String(num);
+}
+
 async function load() {
   controller?.abort();
   controller = new AbortController();
   const version = ++generation;
   items.value = [];
   editing.value = null;
+  if (!impactSubmitting.value) {
+    impactWarning.value = null;
+    impactError.value = "";
+  }
   error.value = "";
   busy.value = true;
   if (!users.isLogin) {
@@ -84,12 +105,12 @@ async function load() {
       authUserId: users.user?.userId,
     });
     if (version === generation) {
-      items.value = result.data.items;
-      hasMore.value = result.data.hasMore;
+      items.value = Array.isArray(result?.data?.items) ? result.data.items : [];
+      hasMore.value = Boolean(result?.data?.hasMore);
     }
   } catch (failure) {
     if (!isAbortError(failure) && version === generation) {
-      error.value = typeof failure === "string" ? failure : "加载失败，请重试";
+      error.value = extractRequestError(failure, "加载失败，请重试");
     }
   } finally {
     if (version === generation) busy.value = false;
@@ -97,7 +118,7 @@ async function load() {
 }
 
 function selectStatusTab(tabId) {
-  if (statusFilter.value === tabId) return;
+  if (busy.value || impactSubmitting.value || statusFilter.value === tabId) return;
   statusFilter.value = tabId;
   page.value = 1;
   load();
@@ -105,21 +126,28 @@ function selectStatusTab(tabId) {
 
 async function executeMutation(action, successText = "已保存") {
   const version = generation;
-  if (!users.isLogin) return;
+  if (!users.isLogin) return { ok: false, message: "登录状态已失效，请重新登录" };
   busy.value = true;
   try {
-    await action(controller.signal);
-    if (version === generation) {
-      ElMessage.success(successText);
+    await action(controller?.signal);
+    if (version !== generation) return { ok: false, message: "" };
+    ElMessage.success(successText);
+    if (props.kind !== "DANMAKU") {
       notifyCommentWatchUpdated();
+    }
+    await load();
+    if (version === generation && !error.value && items.value.length === 0 && page.value > 1) {
+      page.value -= 1;
       await load();
     }
+    return { ok: true, message: "" };
   } catch (failure) {
     if (!isAbortError(failure) && version === generation) {
-      ElMessage.error(
-        typeof failure === "string" ? failure : "操作失败，请刷新后重试"
-      );
+      const msg = extractRequestError(failure, "操作失败，请重试");
+      ElMessage.error(msg);
+      return { ok: false, message: msg };
     }
+    return { ok: false, message: "" };
   } finally {
     if (version === generation) busy.value = false;
   }
@@ -127,7 +155,7 @@ async function executeMutation(action, successText = "已保存") {
 
 async function mutateWithNormalConfirm(action, confirmation, successText = "已保存") {
   const version = generation;
-  if (busy.value) return;
+  if (busy.value || impactSubmitting.value) return;
   if (confirmation) {
     try {
       await ElMessageBox.confirm(confirmation, "确认操作", {
@@ -143,8 +171,9 @@ async function mutateWithNormalConfirm(action, confirmation, successText = "已�
   await executeMutation(action, successText);
 }
 
-async function guardVideoMutation({ videoId, title, mode, normalConfirmation, action }) {
+async function guardVideoMutation({ videoId, title, mode, normalConfirmation, successText = "已保存", action }) {
   if (busy.value || impactSubmitting.value) return;
+  const triggerSnapshot = typeof document !== "undefined" ? document.activeElement : null;
   const version = generation;
   busy.value = true;
   let activePendingCount = 0;
@@ -155,28 +184,34 @@ async function guardVideoMutation({ videoId, title, mode, normalConfirmation, ac
     });
     activePendingCount = Number(res?.data?.activePendingCount) || 0;
   } catch (failure) {
-    if (isAbortError(failure) || version !== generation) return;
-    ElMessage.error(
-      typeof failure === "string" ? failure : "校验评论值守待办失败，请重试"
-    );
-    busy.value = false;
+    if (!isAbortError(failure) && version === generation) {
+      ElMessage.error(extractRequestError(failure, "校验评论值守待办失败，请重试"));
+    }
     return;
+  } finally {
+    if (version === generation) {
+      busy.value = false;
+    }
   }
-  busy.value = false;
   if (version !== generation) return;
 
   if (activePendingCount > 0) {
+    impactTriggerEl = triggerSnapshot;
+    impactError.value = "";
     impactWarning.value = {
       videoId: String(videoId),
       title: title || "",
       mode,
       count: activePendingCount,
+      successText,
       action,
     };
+    await nextTick();
+    impactSafeBtnRef.value?.focus?.();
     return;
   }
 
-  await mutateWithNormalConfirm(action, normalConfirmation);
+  await mutateWithNormalConfirm(action, normalConfirmation, successText);
 }
 
 function impactModalTitle(modal) {
@@ -211,13 +246,34 @@ function impactBodyDesc(modal) {
 function closeImpactModal() {
   if (impactSubmitting.value) return;
   impactWarning.value = null;
+  impactError.value = "";
+  impactBackdropPointerInside = false;
+  const target = impactTriggerEl;
+  impactTriggerEl = null;
+  nextTick(() => {
+    target?.focus?.();
+  });
+}
+
+function onImpactOverlayPointerDown(event) {
+  impactBackdropPointerInside = event.target !== event.currentTarget;
+}
+
+function onImpactOverlayClick(event) {
+  const startedInside = impactBackdropPointerInside;
+  impactBackdropPointerInside = false;
+  if (!startedInside && event.target === event.currentTarget) {
+    closeImpactModal();
+  }
 }
 
 function handlePendingFirst() {
   if (!impactWarning.value || impactSubmitting.value) return;
   const targetVideoId = impactWarning.value.videoId;
   impactWarning.value = null;
+  impactError.value = "";
   editing.value = null;
+  impactTriggerEl = null;
   router?.push({
     name: "CommentWatch",
     params: { videoId: String(targetVideoId) },
@@ -227,11 +283,17 @@ function handlePendingFirst() {
 async function confirmForceMutation() {
   if (!impactWarning.value || impactSubmitting.value) return;
   const current = impactWarning.value;
+  impactError.value = "";
   impactSubmitting.value = true;
   try {
-    await executeMutation(current.action);
-    impactWarning.value = null;
-    editing.value = null;
+    const res = await executeMutation(current.action, current.successText || "已保存");
+    if (res?.ok) {
+      impactWarning.value = null;
+      editing.value = null;
+      impactTriggerEl = null;
+    } else if (res?.message) {
+      impactError.value = res.message;
+    }
   } finally {
     impactSubmitting.value = false;
   }
@@ -239,7 +301,12 @@ async function confirmForceMutation() {
 
 function save() {
   if (!editing.value) return;
-  const input = { ...editing.value };
+  const trimmedTitle = String(editing.value.title || "").trim();
+  if (!trimmedTitle) {
+    ElMessage.warning("请填写视频标题");
+    return;
+  }
+  const input = { ...editing.value, title: trimmedTitle };
   const patchAction = (signal) =>
     request({
       url: `/creator/videos/${encodeURIComponent(String(input.videoId))}`,
@@ -254,10 +321,11 @@ function save() {
       title: input.expectedTitle || input.title,
       mode: "edit",
       normalConfirmation: "修改已发布稿件后将重新进入审核，确认保存？",
+      successText: "已保存修改",
       action: patchAction,
     });
   }
-  return mutateWithNormalConfirm(patchAction, "");
+  return mutateWithNormalConfirm(patchAction, "", "已保存修改");
 }
 
 function changeStatus(item) {
@@ -278,10 +346,11 @@ function changeStatus(item) {
       title: item.title,
       mode: "unpublish",
       normalConfirmation: "下架后观众将无法观看，确认下架？",
+      successText: "已下架稿件",
       action: statusAction,
     });
   }
-  return mutateWithNormalConfirm(statusAction, "确认重新提交审核？");
+  return mutateWithNormalConfirm(statusAction, "确认重新提交审核？", "已重新提交审核");
 }
 
 function remove(item) {
@@ -298,6 +367,7 @@ function remove(item) {
       title: item.title,
       mode: "delete",
       normalConfirmation: "确认删除这份稿件？",
+      successText: "已删除稿件",
       action: deleteAction,
     });
   }
@@ -313,7 +383,8 @@ function remove(item) {
       }),
     props.kind === "COMMENT"
       ? "确认删除这条评论及其所有回复？"
-      : "确认删除这条弹幕？"
+      : "确认删除这条弹幕？",
+    props.kind === "COMMENT" ? "已删除评论" : "已删除弹幕"
   );
 }
 
@@ -346,24 +417,50 @@ function edit(item) {
 }
 
 function navigate(delta) {
-  page.value += delta;
+  if (busy.value || impactSubmitting.value) return;
+  const next = page.value + delta;
+  if (next < 1 || (delta > 0 && !hasMore.value)) return;
+  page.value = next;
   load();
 }
 
+function handleDocumentKeydown(event) {
+  if (!impactWarning.value) return;
+  if (event.key === "Tab") {
+    trapDialogTabKey(impactBoxRef.value, event);
+    return;
+  }
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    closeImpactModal();
+  }
+}
+
 watch(
-  () => [props.kind, users.user.userId, users.isLogin],
+  () => [props.kind, users.user?.userId, users.isLogin],
   () => {
     page.value = 1;
     statusFilter.value = "all";
     impactWarning.value = null;
+    impactError.value = "";
     load();
   },
   { immediate: true }
 );
 
+onMounted(() => {
+  if (typeof document !== "undefined") {
+    document.addEventListener("keydown", handleDocumentKeydown, true);
+  }
+});
+
 onBeforeUnmount(() => {
   generation++;
   controller?.abort();
+  if (typeof document !== "undefined") {
+    document.removeEventListener("keydown", handleDocumentKeydown, true);
+  }
 });
 </script>
 
@@ -382,7 +479,7 @@ onBeforeUnmount(() => {
         </h1>
       </div>
       <router-link class="publish-action" to="/platform/upload/video"
-        ><Plus />发布新视频</router-link
+        ><Plus aria-hidden="true" />发布视频</router-link
       >
     </header>
     <div class="manage-tabbar">
@@ -394,6 +491,7 @@ onBeforeUnmount(() => {
           class="status-seg-btn"
           :class="{ active: statusFilter === tab.id }"
           :aria-pressed="statusFilter === tab.id"
+          :disabled="busy || impactSubmitting"
           @click="selectStatusTab(tab.id)"
         >
           {{ tab.label }}
@@ -406,18 +504,23 @@ onBeforeUnmount(() => {
         >本页 {{ items.length }} {{ kind === "videos" ? "份稿件" : "条" }}</span
       >
     </div>
-    <div v-if="busy && !items.length" class="manage-loading" role="status">
+    <div v-if="!users.isLogin" class="manage-empty" role="alert">
+      <VideoCamera aria-hidden="true" />
+      <h2>登录状态已失效，请重新登录</h2>
+      <router-link class="publish-action" to="/">返回首页</router-link>
+    </div>
+    <div v-else-if="busy && !items.length" class="manage-loading" role="status">
       <div v-for="index in 3" :key="index"><i /><span /></div>
       <span class="loading-label">正在加载</span>
     </div>
     <div v-else-if="error" class="manage-empty" role="alert">
-      <VideoCamera />
+      <VideoCamera aria-hidden="true" />
       <h2>暂时无法加载内容</h2>
       <p>{{ error }}</p>
       <button class="action-btn" type="button" @click="load">重试</button>
     </div>
     <div v-else-if="!items.length" class="manage-empty">
-      <VideoCamera v-if="kind === 'videos'" /><ChatDotRound v-else />
+      <VideoCamera v-if="kind === 'videos'" aria-hidden="true" /><ChatDotRound v-else aria-hidden="true" />
       <h2>
         {{
           kind === "videos"
@@ -431,8 +534,16 @@ onBeforeUnmount(() => {
         v-if="kind === 'videos' && statusFilter === 'all'"
         class="publish-action"
         to="/platform/upload/video"
-        ><Plus />发布视频</router-link
+        ><Plus aria-hidden="true" />发布视频</router-link
       >
+      <button
+        v-else-if="kind === 'videos'"
+        type="button"
+        class="action-btn"
+        @click="selectStatusTab('all')"
+      >
+        查看全部稿件
+      </button>
     </div>
     <template v-else>
       <div v-if="kind === 'videos'" class="manuscript-columns">
@@ -448,11 +559,12 @@ onBeforeUnmount(() => {
             <div class="manuscript-content">
               <div class="manuscript-cover">
                 <img
-                  v-if="item.coverUrl"
-                  :src="mediaUrl(item.coverUrl, 480)"
+                  v-if="item.coverUrl && !brokenCovers[item.coverUrl]"
+                  :src="mediaUrl(item.coverUrl, 320)"
                   alt=""
                   loading="lazy"
-                /><VideoPlay v-else />
+                  @error="markCoverBroken(item.coverUrl)"
+                /><VideoPlay v-else aria-hidden="true" />
               </div>
               <div class="manuscript-info">
                 <h2>
@@ -497,7 +609,7 @@ onBeforeUnmount(() => {
                     v-if="item.watchPendingCount > 0"
                     class="badge-combo-dot"
                     :class="item.watchUrgentCount > 0 ? 'red' : 'green'"
-                  >{{ item.watchPendingCount }}</span>
+                  >{{ badgeCountText(item.watchPendingCount) }}</span>
                 </button>
                 <button
                   v-else-if="item.watchState === 'PAUSED'"
@@ -510,7 +622,7 @@ onBeforeUnmount(() => {
                     v-if="item.watchPendingCount > 0"
                     class="badge-combo-dot"
                     :class="item.watchUrgentCount > 0 ? 'red' : 'green'"
-                  >{{ item.watchPendingCount }}</span>
+                  >{{ badgeCountText(item.watchPendingCount) }}</span>
                 </button>
                 <button
                   v-else-if="item.watchState === 'ENDED' && item.watchPendingCount > 0"
@@ -522,7 +634,7 @@ onBeforeUnmount(() => {
                   <span
                     class="badge-combo-dot"
                     :class="item.watchUrgentCount > 0 ? 'red' : 'green'"
-                  >{{ item.watchPendingCount }}</span>
+                  >{{ badgeCountText(item.watchPendingCount) }}</span>
                 </button>
                 <button
                   v-else
@@ -537,7 +649,7 @@ onBeforeUnmount(() => {
             </div>
             <div class="manuscript-actions">
               <button type="button" class="action-btn edit-action" :disabled="busy" @click="edit(item)">
-                <EditPen />编辑</button
+                <EditPen aria-hidden="true" />编辑</button
               ><button
                 v-if="item.status === 0 || item.status === 2"
                 type="button"
@@ -567,11 +679,11 @@ onBeforeUnmount(() => {
               </div>
               <p class="feedback-content">{{ item.content }}</p>
               <div class="feedback-context">
-                <VideoCamera /><span>{{ item.title }}</span
+                <VideoCamera aria-hidden="true" /><span>{{ item.title }}</span
                 ><span
                   v-if="item.positionSeconds != null"
                   class="feedback-position"
-                  ><Clock />{{ Math.floor(item.positionSeconds / 60) }}:{{
+                  ><Clock aria-hidden="true" />{{ Math.floor(item.positionSeconds / 60) }}:{{
                     String(Math.floor(item.positionSeconds % 60)).padStart(
                       2,
                       "0"
@@ -586,7 +698,7 @@ onBeforeUnmount(() => {
               :disabled="busy"
               @click="remove(item)"
             >
-              <Delete /><span
+              <Delete aria-hidden="true" /><span
                 >删除{{ kind === "COMMENT" ? "评论" : "弹幕" }}</span
               >
             </button></template
@@ -596,10 +708,10 @@ onBeforeUnmount(() => {
     </template>
     <footer v-if="items.length || page > 1" class="manage-pagination">
       <button type="button" class="action-btn" :disabled="busy || page <= 1" @click="navigate(-1)">
-        <ArrowLeft />上一页</button
+        <ArrowLeft aria-hidden="true" />上一页</button
       ><span>{{ page }}</span
       ><button type="button" class="action-btn" :disabled="busy || !hasMore" @click="navigate(1)">
-        下一页<ArrowRight />
+        下一页<ArrowRight aria-hidden="true" />
       </button>
     </footer>
 
@@ -609,24 +721,28 @@ onBeforeUnmount(() => {
       width="min(560px, calc(100vw - 32px))"
       class="creator-edit-dialog"
       :close-on-click-modal="false"
+      :close-on-press-escape="!impactWarning && !busy && !impactSubmitting"
+      :show-close="!impactWarning && !busy && !impactSubmitting"
       align-center
-      @close="editing = null"
+      @close="if (!busy && !impactSubmitting) editing = null;"
     >
       <form v-if="editing" class="creator-edit-form" @submit.prevent="save">
-        <label
-          >标题<input
-            v-model="editing.title"
-            maxlength="255"
-            required
-            placeholder="给视频起个标题" /></label
-        ><label
-          >简介<textarea
-            v-model="editing.description"
-            maxlength="4096"
-            rows="5"
-            placeholder="介绍一下这份创作"
-          ></textarea>
-        </label>
+        <label for="creator-edit-title">标题</label>
+        <input
+          id="creator-edit-title"
+          v-model="editing.title"
+          maxlength="255"
+          required
+          placeholder="给视频起个标题"
+        />
+        <label for="creator-edit-desc">简介</label>
+        <textarea
+          id="creator-edit-desc"
+          v-model="editing.description"
+          maxlength="4096"
+          rows="5"
+          placeholder="介绍一下这份创作"
+        ></textarea>
         <p v-if="editing.status === 2">已发布稿件修改后会重新进入审核。</p>
         <div class="edit-form-actions">
           <button :disabled="busy || impactSubmitting" type="button" @click="editing = null">
@@ -644,12 +760,13 @@ onBeforeUnmount(() => {
       role="dialog"
       aria-modal="true"
       aria-labelledby="impact-modal-title"
-      @click.self="closeImpactModal"
+      @pointerdown="onImpactOverlayPointerDown"
+      @click="onImpactOverlayClick"
     >
-      <div class="impact-modal-box">
+      <div ref="impactBoxRef" class="impact-modal-box">
         <div class="impact-warn-head">
           <div class="impact-warn-icon" aria-hidden="true">!</div>
-          <div>
+          <div class="impact-warn-head-text">
             <h3 id="impact-modal-title" class="impact-warn-title">
               {{ impactModalTitle(impactWarning) }}
             </h3>
@@ -661,8 +778,12 @@ onBeforeUnmount(() => {
         <div class="impact-warn-body">
           {{ impactBodyDesc(impactWarning) }}，同时会<strong>停止当前评论值守，尚未发送的 {{ impactWarning.count }} 条待处理记录将全部失效无法发出</strong>。
         </div>
+        <div v-if="impactError" class="impact-warn-error" role="alert">
+          {{ impactError }}
+        </div>
         <div class="impact-modal-actions">
           <button
+            ref="impactSafeBtnRef"
             type="button"
             class="impact-btn impact-btn-primary"
             :disabled="impactSubmitting"
@@ -684,7 +805,7 @@ onBeforeUnmount(() => {
             :disabled="busy || impactSubmitting"
             @click="confirmForceMutation"
           >
-            {{ impactForceLabel(impactWarning) }}
+            {{ impactSubmitting ? "处理中…" : impactForceLabel(impactWarning) }}
           </button>
         </div>
       </div>
@@ -786,7 +907,7 @@ onBeforeUnmount(() => {
 }
 .page-count {
   font-size: 12px;
-  color: #727985;
+  color: #5c6472;
 }
 .manuscript-columns {
   display: grid;
@@ -796,7 +917,7 @@ onBeforeUnmount(() => {
   padding: 12px 16px;
   margin-top: 16px;
   font-size: 12px;
-  color: #727985;
+  color: #5c6472;
   border-radius: 4px;
 }
 .manuscript-columns span:last-child {
@@ -871,7 +992,7 @@ onBeforeUnmount(() => {
   font-size: 12px;
   line-height: 18px;
   margin: 0 0 8px;
-  color: #727985;
+  color: #5c6472;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -879,7 +1000,8 @@ onBeforeUnmount(() => {
 .manuscript-date {
   font-size: 11px;
   line-height: 18px;
-  color: #727985;
+  color: #5c6472;
+  font-variant-numeric: tabular-nums;
 }
 .status-label {
   display: inline-flex;
@@ -887,7 +1009,7 @@ onBeforeUnmount(() => {
   gap: 6px;
   font-size: 12px;
   white-space: nowrap;
-  color: #747b85;
+  color: #5c6472;
 }
 .status-label i {
   height: 5px;
@@ -896,17 +1018,17 @@ onBeforeUnmount(() => {
   background: currentColor;
 }
 .status-2 {
-  color: #348469;
+  color: #1f6f54;
 }
 .status-1 {
-  color: #9a7637;
+  color: #856224;
 }
 .manuscript-watch {
   display: flex;
   align-items: center;
 }
 .watch-not-applicable {
-  color: #9ca3af;
+  color: #666d78;
   font-size: 12px;
 }
 .badge-combo {
@@ -920,7 +1042,7 @@ onBeforeUnmount(() => {
   font-weight: 600;
   border: 1px solid #f0cfc3;
   background: #fdf2ee;
-  color: #b45538;
+  color: #a84c31;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -939,7 +1061,7 @@ onBeforeUnmount(() => {
 .badge-combo.badge-amber {
   background: #fffbeb;
   border-color: #fde68a;
-  color: #b45309;
+  color: #92400e;
 }
 .badge-combo.badge-amber:hover {
   background: #fef3c7;
@@ -957,6 +1079,7 @@ onBeforeUnmount(() => {
   border-radius: 999px;
   font-size: 11px;
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
   color: #ffffff;
   line-height: 15px;
 }
@@ -1057,7 +1180,8 @@ onBeforeUnmount(() => {
 .feedback-author {
   display: flex;
   align-items: center;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 6px 16px;
   font-size: 12px;
   line-height: 20px;
 }
@@ -1066,8 +1190,9 @@ onBeforeUnmount(() => {
   color: #49515c;
 }
 .feedback-author time {
-  color: #727985;
+  color: #5c6472;
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 .feedback-content {
   font-size: 14px;
@@ -1080,7 +1205,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 6px;
-  color: #727985;
+  color: #5c6472;
   font-size: 12px;
   line-height: 20px;
 }
@@ -1167,7 +1292,7 @@ onBeforeUnmount(() => {
 }
 .creator-edit-form label {
   display: block;
-  margin: 8px 0 20px;
+  margin: 14px 0 6px;
   color: #434b56;
   font-size: 13px;
 }
@@ -1176,12 +1301,11 @@ onBeforeUnmount(() => {
   display: block;
   box-sizing: border-box;
   width: 100%;
-  margin-top: 8px;
+  margin-bottom: 12px;
   padding: 10px 12px;
   border: 1px solid #dfe3e9;
   border-radius: 6px;
   background: #fff;
-  outline: none;
   font: inherit;
   color: #25272b;
   line-height: 22px;
@@ -1191,10 +1315,14 @@ onBeforeUnmount(() => {
 .creator-edit-form textarea:focus {
   border-color: var(--manage-accent);
 }
+.creator-edit-form :is(input, textarea, button):focus-visible {
+  outline: 2px solid var(--manage-accent);
+  outline-offset: 2px;
+}
 .creator-edit-form > p {
   font-size: 12px;
   line-height: 20px;
-  color: #8a713c;
+  color: #856224;
 }
 .edit-form-actions {
   display: flex;
@@ -1211,6 +1339,10 @@ onBeforeUnmount(() => {
   background: #ffffff;
   color: #25272b;
   font-size: 13px;
+}
+.edit-form-actions button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 .edit-form-actions button:hover:not(:disabled) {
   background: #f5f7fa;
@@ -1230,12 +1362,16 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 3000;
+  z-index: 2100;
   padding: 16px;
+  overscroll-behavior: contain;
 }
 .impact-modal-box {
   width: 100%;
   max-width: 500px;
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: #ffffff;
   border-radius: 10px;
   border: 2px solid #fca5a5;
@@ -1249,12 +1385,15 @@ onBeforeUnmount(() => {
   gap: 12px;
   margin-bottom: 12px;
 }
+.impact-warn-head-text {
+  min-width: 0;
+}
 .impact-warn-icon {
   width: 34px;
   height: 34px;
   border-radius: 8px;
   background: #fef2f2;
-  color: #d93025;
+  color: #c5221f;
   border: 1px solid #fecaca;
   display: flex;
   align-items: center;
@@ -1273,6 +1412,17 @@ onBeforeUnmount(() => {
   font-size: 12px;
   color: #7f1d1d;
   margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+.impact-warn-error {
+  background: #fef2f2;
+  border: 1px solid #f5a8a1;
+  color: #991b1b;
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 12.5px;
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
 }
 .impact-warn-body {
   background: #fef2f2;
@@ -1336,20 +1486,20 @@ onBeforeUnmount(() => {
   outline: 2px solid var(--manage-accent);
   outline-offset: 3px;
 }
-@media (max-width: 1100px) {
+@media (max-width: 1180px) {
+  .creator-manage {
+    padding: 24px 20px;
+  }
   .manuscript-cover {
-    width: 140px;
+    width: 120px;
   }
   .manuscript-row,
   .manuscript-columns {
-    grid-template-columns: minmax(0, 1fr) 80px 142px 176px;
-    gap: 14px;
+    grid-template-columns: minmax(0, 1fr) 72px 150px 168px;
+    gap: 12px;
   }
 }
-@media (max-width: 699px) {
-  .creator-manage {
-    padding: 24px 16px;
-  }
+@media (max-width: 980px) {
   .manuscript-columns {
     display: none;
   }
@@ -1364,11 +1514,25 @@ onBeforeUnmount(() => {
     gap: 12px;
   }
   .manuscript-cover {
-    width: 124px;
+    width: 140px;
   }
   .manuscript-actions {
     grid-column: 1 / -1;
     justify-content: flex-end;
+  }
+}
+@media (max-width: 699px) {
+  .creator-manage {
+    padding: 20px 16px;
+  }
+  .manuscript-cover {
+    width: 124px;
+  }
+  .feedback-row {
+    flex-wrap: wrap;
+  }
+  .feedback-delete {
+    margin-left: auto;
   }
 }
 </style>

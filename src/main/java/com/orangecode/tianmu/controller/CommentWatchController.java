@@ -142,6 +142,41 @@ public class CommentWatchController {
             .body(ResultUtils.success(watch.adoptionSummary(user.requireUserId(), parseOptionalId(videoId), range)));
     }
 
+    @GetMapping("/comment-watch/config")
+    public ResponseEntity<BaseResponse<CommentWatch.CreatorConfigView>> getConfig() {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(ResultUtils.success(watch.getCreatorConfig(user.requireUserId())));
+    }
+
+    @PutMapping("/comment-watch/config")
+    public BaseResponse<CommentWatch.CreatorConfigView> saveConfig(
+            @RequestBody CommentWatch.CreatorConfigInput request) {
+        long actor = user.requireUserId();
+        if (request == null) throw new BusinessException(ErrorCode.PARAMS_ERROR);
+        return ResultUtils.success(watch.saveCreatorConfig(actor, request));
+    }
+
+    @GetMapping("/videos/{videoId}/comment-watch/config")
+    public ResponseEntity<BaseResponse<CommentWatch.VideoConfigView>> getVideoConfig(@PathVariable long videoId) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(ResultUtils.success(watch.getVideoConfig(user.requireUserId(), videoId)));
+    }
+
+    @PutMapping("/videos/{videoId}/comment-watch/config")
+    public BaseResponse<CommentWatch.VideoConfigView> saveVideoConfig(
+            @PathVariable long videoId,
+            @RequestBody CommentWatch.VideoConfigInput request) {
+        long actor = user.requireUserId();
+        if (request == null) throw new BusinessException(ErrorCode.PARAMS_ERROR);
+        return ResultUtils.success(watch.saveVideoConfig(actor, videoId, request));
+    }
+
+    @PostMapping("/comment-watch/preview")
+    public BaseResponse<CommentWatch.PreviewResult> previewConfig(
+            @RequestBody(required = false) CommentWatch.PreviewRequest request) {
+        return ResultUtils.success(watch.previewConfig(user.requireUserId(), request));
+    }
+
     private static Long parseOptionalId(String raw) {
         if (raw == null || raw.isBlank()) return null;
         return parseRequiredId(raw);
