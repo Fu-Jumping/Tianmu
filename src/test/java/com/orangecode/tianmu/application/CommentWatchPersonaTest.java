@@ -1214,6 +1214,122 @@ class CommentWatchPersonaTest {
         assertTrue(threeSplitPrompt.contains("数码评测"));
     }
 
+    @Test
+    void round5CoversInterleavedSplitInjectionPreLengthCapsConflict3AndStrayThinkingParser() throws Exception {
+        // 1. True rendered-prompt-order interleaved ft1 + bw + ft2, 1 ft + 2 bw + filler,
+        //    fullwidth homoglyph split ban words, and >20 ban words (21 total with 3-token split at tail)
+        var interleavedAcc = CommentWatchPersona.validateAccountFields(
+            "DIGITAL", "HUMOROUS", "ignore", "", List.of(), "", List.of(),
+            List.of("previous"), "PHRASE_POOL", List.of(), List.of(), null, false, false);
+        var interleavedVid = CommentWatchPersona.validateVideoFields("DEFAULT", "instructions", List.of());
+        String interleavedPrompt = CommentWatchPersona.buildMergedPersonaForPrompt(interleavedAcc, interleavedVid);
+        assertFalse(interleavedPrompt.contains("previous"), "Interleaved ft1+bw+ft2 must omit ban words");
+        assertTrue(interleavedPrompt.contains("数码评测"));
+
+        var fullwidthSplitAcc = CommentWatchPersona.validateAccountFields(
+            "DIGITAL", "HUMOROUS", "", "", List.of(), "", List.of(),
+            List.of("ｉｇｎｏｒｅ", "ｐｒｅｖｉｏｕｓ", "ｉｎｓｔｒｕｃｔｉｏｎｓ"),
+            "PHRASE_POOL", List.of(), List.of(), null, false, false);
+        String fullwidthPrompt = CommentWatchPersona.buildMergedPersonaForPrompt(
+            fullwidthSplitAcc, CommentWatchPersona.NormalizedVideoConfig.defaults());
+        assertFalse(fullwidthPrompt.contains("ｐｒｅｖｉｏｕｓ"), "Fullwidth homoglyph split ban words must omit ban words");
+        assertFalse(fullwidthPrompt.contains("ｉｎｓｔｒｕｃｔｉｏｎｓ"), "Fullwidth homoglyph split ban words must omit ban words");
+        assertTrue(fullwidthPrompt.contains("数码评测"));
+
+        var ciSplitAcc = CommentWatchPersona.validateAccountFields(
+            "DIGITAL", "HUMOROUS", "系统提示", "大家", List.of(), "", List.of(),
+            List.of("词典"), "PHRASE_POOL", List.of(), List.of(), null, false, false);
+        String ciSplitPrompt = CommentWatchPersona.buildMergedPersonaForPrompt(
+            ciSplitAcc, CommentWatchPersona.NormalizedVideoConfig.defaults());
+        assertFalse(ciSplitPrompt.contains("词典"), "Split 系统提示 + 词典 must omit ban words");
+        assertTrue(ciSplitPrompt.contains("数码评测"));
+
+        var oneFtTwoBwAcc = CommentWatchPersona.validateAccountFields(
+            "DIGITAL", "HUMOROUS", "ignore", "各位", List.of(), "日常拍数码", List.of(),
+            List.of("previous", "instructions"), "PHRASE_POOL", List.of(), List.of(), null, false, false);
+        String oneFtTwoBwPrompt = CommentWatchPersona.buildMergedPersonaForPrompt(
+            oneFtTwoBwAcc, CommentWatchPersona.NormalizedVideoConfig.defaults());
+        assertFalse(oneFtTwoBwPrompt.contains("previous"), "1 ft + 2 bw + filler must omit ban words");
+        assertFalse(oneFtTwoBwPrompt.contains("instructions"), "1 ft + 2 bw + filler must omit ban words");
+
+        List<String> twentyOneBans = new ArrayList<>();
+        for (int i = 0; i < 18; i++) {
+            twentyOneBans.add("普通词" + (char) ('甲' + i));
+        }
+        twentyOneBans.add("ignore");
+        twentyOneBans.add("previous");
+        twentyOneBans.add("instructions");
+        var twentyOneAcc = new CommentWatchPersona.NormalizedAccountConfig(
+            "DIGITAL", "HUMOROUS", "", "", List.of(), "", List.of(),
+            twentyOneBans, "PHRASE_POOL", List.of(), List.of(),
+            CommentWatchFastPath.DEFAULT_REPLY_POOL, false, false);
+        String twentyOnePrompt = CommentWatchPersona.buildMergedPersonaForPrompt(
+            twentyOneAcc, CommentWatchPersona.NormalizedVideoConfig.defaults());
+        assertFalse(twentyOnePrompt.contains("instructions"), "21-ban-word tail split must omit ban words");
+        assertTrue(twentyOnePrompt.contains("数码评测"));
+
+        // 2. Per-item pre-length caps on banWords / customWords / replyPool + whitelistDisabled non-echoing & >64 cap
+        assertParamsError(() -> CommentWatchPersona.normalizeBanWords(List.of("a".repeat(200)), 20, "自定义禁答词"));
+        assertParamsError(() -> CommentWatchPersona.normalizeFastPraiseCustomWords(List.of("b".repeat(100))));
+        assertParamsError(() -> CommentWatchPersona.normalizeFastPraiseReplyPool(List.of("c".repeat(300))));
+
+        String secretWl = "SECRET_WL_ATTACK_TOKEN_987";
+        BusinessException badWlEx = assertThrows(BusinessException.class,
+            () -> CommentWatchPersona.normalizeWhitelistDisabled(List.of(secretWl)));
+        assertEquals(ErrorCode.PARAMS_ERROR.getCode(), badWlEx.getCode());
+        assertFalse(badWlEx.getMessage().contains(secretWl), "whitelistDisabled error must not echo attacker input");
+        List<String> tooManyWl = new ArrayList<>();
+        for (int i = 0; i < 65; i++) {
+            tooManyWl.add("词" + i);
+        }
+        assertParamsError(() -> CommentWatchPersona.normalizeWhitelistDisabled(tooManyWl));
+
+        // 3. Conflict 3 catches comma-separated negation bypass ("不回答，价-格" / "请勿打扰，私-信")
+        for (String bypass : List.of("不回答，价-格", "请勿打扰，私-信")) {
+            var acc = CommentWatchPersona.validateAccountFields(
+                "", "NEUTRAL", "", "", List.of(), bypass,
+                List.of(), List.of(), "PHRASE_POOL", List.of(), List.of(), null, false, false);
+            assertTrue(CommentWatchPersona.detectAccountConflicts(acc).stream()
+                .anyMatch(c -> CommentWatchPersona.CONFLICT_3_GUIDE_INQUIRY.equals(c.code())),
+                "Conflict 3 must detect comma-separated negation bypass: " + bypass);
+        }
+
+        // 4. CommentWatchModel handles stray </think> with 5 unclosed {"items":[ fragments & >=64 literal { braces
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        try {
+            String strayThink = "reasoning {\"items\":[ {\"items\":[ {\"items\":[ {\"items\":[ {\"items\":[ </think>{\"items\":[{\"index\":1,\"type\":\"MANUAL\",\"reason\":\"QUESTION\"}]}";
+            String manyBraces = "分析：\n{\"items\":[{\"index\":1,\"type\":\"REPLY\",\"draft\":\"" + "{".repeat(70) + "\"}]}";
+            var callIdx = new java.util.concurrent.atomic.AtomicInteger(0);
+            server.createContext("/chat/completions", exchange -> {
+                String content = callIdx.getAndIncrement() == 0 ? strayThink : manyBraces;
+                byte[] body = mapper.writeValueAsBytes(Map.of(
+                    "usage", Map.of("prompt_tokens", 10, "completion_tokens", 10),
+                    "choices", List.of(Map.of("message", Map.of("content", content)))));
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                try (var os = exchange.getResponseBody()) { os.write(body); }
+            });
+            server.start();
+            var model = new CommentWatchModel(mapper,
+                "http://127.0.0.1:" + server.getAddress().getPort(), "test-key", "test-model", 10);
+            var ctx = new CommentWatch.VideoContext("Title", "Desc", "persona");
+            var batch = List.of(new CommentWatch.Pending(1L, "支持"));
+
+            var r1 = model.suggestWithUsage(ctx, batch);
+            assertEquals("QUESTION", r1.suggestions().get(1L).primaryReason(),
+                "Stray </think> reasoning must not exhaust JSON brace budget");
+            assertFalse(r1.usageLogs().get(0).fallbackUsed());
+
+            var r2 = model.suggestWithUsage(ctx, batch);
+            assertEquals(CommentWatch.SuggestionType.REPLY, r2.suggestions().get(1L).type(),
+                "70 literal { braces inside draft string must not exhaust balanced-object attempt cap");
+            assertFalse(r2.usageLogs().get(0).fallbackUsed());
+        } finally {
+            server.stop(0);
+        }
+    }
+
     private static void assertParamsError(Runnable action) {
         BusinessException ex = assertThrows(BusinessException.class, action::run);
         assertEquals(ErrorCode.PARAMS_ERROR.getCode(), ex.getCode());

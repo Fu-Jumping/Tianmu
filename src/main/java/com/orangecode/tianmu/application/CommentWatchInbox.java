@@ -3,6 +3,7 @@ package com.orangecode.tianmu.application;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.ConcurrencyFailureException;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -83,6 +84,8 @@ public class CommentWatchInbox {
             if (decision.action() != CommentWatchFastPath.Action.PASS_TO_MODEL) {
                 log.info("comment_watch_fast_path videoId={} ruleType={}", video, decision.action().name());
             }
+        } catch (ConcurrencyFailureException e) {
+            throw e;
         } catch (DataAccessException e) {
             log.warn("comment_watch_capture_failed videoId={} commentId={}", video, comment, e);
         }

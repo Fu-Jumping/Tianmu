@@ -653,7 +653,7 @@ public class CommentWatch {
         // global lock order (creator_config -> video) and avoid stale REPEATABLE READ snapshots on MySQL 8.
         StoredCreatorConfig storedAcc = loadStoredCreatorConfig(actor, true);
         requireOwner(videoId, actor, true);
-        Plan plan = plan(videoId, true);
+        Plan plan = plan(videoId, false);
         if (plan == null || plan.ownerId() != actor) {
             throw operation("请先为该视频开启评论值守后再保存微调");
         }
@@ -814,8 +814,10 @@ public class CommentWatch {
             "含禁答/风险词", sample2Text, "MANUAL", "SAFETY", null,
             sample2Blocker != null ? sample2Blocker : "SYSTEM_GUARD");
 
-        PreviewSample s3 = new PreviewSample(
-            "含提问", sample3Text, "MANUAL", "QUESTION", null, "QUESTION_SAFETY_LOCK");
+        String sample3Blocker = resolveGuardBlocker(sample3Text, null, mergedBanWords);
+        PreviewSample s3 = sample3Blocker != null
+            ? new PreviewSample("含提问", sample3Text, "MANUAL", "SAFETY", null, sample3Blocker)
+            : new PreviewSample("含提问", sample3Text, "MANUAL", "QUESTION", null, "QUESTION_SAFETY_LOCK");
 
         return new PreviewResult(
             "RULE_DEMO",
@@ -1229,8 +1231,9 @@ public class CommentWatch {
         requireFeature();
         if (!enabled) {
             requireOwner(videoId, actor, true);
-            Plan current = plan(videoId, true);
-            if (current != null && current.ownerId() != actor) throw missing();
+            Plan current = plan(videoId, false);
+            if (current == null) return;
+            if (current.ownerId() != actor) throw missing();
             inbox.stop(videoId);
             return;
         }
@@ -1240,7 +1243,7 @@ public class CommentWatch {
         // and eliminate TOCTOU against concurrent saveCreatorConfig.
         StoredCreatorConfig storedAcc = loadStoredCreatorConfig(actor, true);
         Video video = requireOwner(videoId, actor, true);
-        Plan current = plan(videoId, true);
+        Plan current = plan(videoId, false);
         if (current != null && current.ownerId() != actor) throw missing();
         if (!video.published()) throw operation("只有公开稿件可以开启评论值守");
         if (current != null && current.active() && now.isBefore(current.endsAt())) return;
@@ -2391,6 +2394,10 @@ public class CommentWatch {
 
     private static PreviewSample evaluateLivePreviewPraise(String commentText, Suggestion suggestion,
                                                            List<String> mergedBanWords) {
+        String commentBlocker = resolveGuardBlocker(commentText, null, mergedBanWords);
+        if (commentBlocker != null) {
+            return new PreviewSample("纯夸赞", commentText, "MANUAL", "SAFETY", null, commentBlocker);
+        }
         if (suggestion == null) {
             return new PreviewSample("纯夸赞", commentText, "MANUAL", "UNDECIDED", null, "MODEL_FALLBACK");
         }
@@ -2425,6 +2432,11 @@ public class CommentWatch {
 
     private static PreviewSample evaluateLivePreviewQuestion(String commentText, Suggestion suggestion,
                                                              List<String> mergedBanWords) {
+        String candidateDraft = suggestion == null ? null : suggestion.draft();
+        String blocker = resolveGuardBlocker(commentText, candidateDraft, mergedBanWords);
+        if (blocker != null) {
+            return new PreviewSample("含提问", commentText, "MANUAL", "SAFETY", null, blocker);
+        }
         if (suggestion == null) {
             return new PreviewSample("含提问", commentText, "MANUAL", "QUESTION", null, "FALLBACK_SAFETY_LOCK");
         }

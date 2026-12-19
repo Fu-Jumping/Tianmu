@@ -229,6 +229,7 @@ export default {
       document.addEventListener("pointerdown", this.handleDocumentPointerDown);
       document.addEventListener("focusin", this.handleDocumentFocusIn);
       document.addEventListener("keydown", this.handleDocumentKeydown);
+      document.addEventListener("visibilitychange", this.handleVisibilityChange);
     }
     this.refreshWatchBadge();
   },
@@ -240,6 +241,7 @@ export default {
       document.removeEventListener("pointerdown", this.handleDocumentPointerDown);
       document.removeEventListener("focusin", this.handleDocumentFocusIn);
       document.removeEventListener("keydown", this.handleDocumentKeydown);
+      document.removeEventListener("visibilitychange", this.handleVisibilityChange);
     }
   },
   methods: {
@@ -296,6 +298,12 @@ export default {
         event.preventDefault();
         event.stopImmediatePropagation();
         this.closeAccountMenu({ restoreFocus: true });
+      }
+    },
+
+    handleVisibilityChange() {
+      if (typeof document !== "undefined" && !document.hidden && this.isLogin) {
+        this.refreshWatchBadge();
       }
     },
 

@@ -415,6 +415,9 @@ public final class CommentWatchPersona {
             if (item == null) {
                 throw new BusinessException(ErrorCode.PARAMS_ERROR, fieldLabel + "每个词须为 2 至 20 个字");
             }
+            if (item.length() > MAX_BAN_WORD_LEN * 4 + 32) {
+                throw new BusinessException(ErrorCode.PARAMS_ERROR, fieldLabel + "每个词须为 2 至 20 个字");
+            }
             if (CONTROL_CHARS.matcher(item).find()) {
                 throw new BusinessException(ErrorCode.PARAMS_ERROR, fieldLabel + "不能包含控制字符");
             }
@@ -464,7 +467,10 @@ public final class CommentWatchPersona {
         }
         Map<String, String> dedup = new LinkedHashMap<>();
         for (String item : raw) {
-            if (item == null || CommentWatchGuard.isInvisibleOrBlank(item)) {
+            if (item == null || item.length() > MAX_CUSTOM_PRAISE_WORD_LEN * 4 + 32) {
+                throw new BusinessException(ErrorCode.PARAMS_ERROR, "自定义触发词须为 1 至 8 个字");
+            }
+            if (CommentWatchGuard.isInvisibleOrBlank(item)) {
                 throw new BusinessException(ErrorCode.PARAMS_ERROR, "自定义触发词须为 1 至 8 个字");
             }
             if (item.indexOf('?') >= 0 || item.indexOf('？') >= 0) {
@@ -495,7 +501,13 @@ public final class CommentWatchPersona {
         }
         Set<String> dedup = new LinkedHashSet<>();
         for (String item : raw) {
-            if (item == null || CommentWatchGuard.isInvisibleOrBlank(item)) {
+            if (item == null) {
+                throw new BusinessException(ErrorCode.PARAMS_ERROR, "回复短语不能为空");
+            }
+            if (item.length() > MAX_REPLY_PHRASE_LEN * 4 + 32) {
+                throw new BusinessException(ErrorCode.PARAMS_ERROR, "单条回复短语不能超过 50 个字");
+            }
+            if (CommentWatchGuard.isInvisibleOrBlank(item)) {
                 throw new BusinessException(ErrorCode.PARAMS_ERROR, "回复短语不能为空");
             }
             if (CONTROL_CHARS.matcher(item).find()) {
@@ -612,8 +624,7 @@ public final class CommentWatchPersona {
         String merged = CommentWatchGuard.sanitizeContext(buildRawMergedPersona(safeAcc, safeVid), PROMPT_CHARS_LIMIT);
         if (!CommentWatchGuard.isPromptInjectionAttempt(merged)
                 && !isCrossFieldFreeTextInjection(safeAcc, safeVid)
-                && !hasSplitBanWordInjection(safeAcc, safeVid)
-                && !hasFreeTextAndBanWordInjection(safeAcc, safeVid)) {
+                && !hasAnySplitInjection(safeAcc, safeVid)) {
             return merged;
         }
         // Fallback 1: if split ban words concatenated into an injection pattern, omit ban words from prompt
@@ -853,7 +864,7 @@ public final class CommentWatchPersona {
             }
             return matcher.group(1);
         }
-        String compact = CommentWatchGuard.compactForTokenMatch(canonical);
+        String compact = CommentWatchGuard.compactForClauseMatch(canonical);
         var compactMatcher = GUIDE_INQUIRY_WORDS_PATTERN.matcher(compact);
         while (compactMatcher.find()) {
             String before = compact.substring(Math.max(0, compactMatcher.start() - 10), compactMatcher.start());
@@ -865,6 +876,9 @@ public final class CommentWatchPersona {
         return CommentWatchGuard.findContactOrUrlMatch(canonical);
     }
 
+    private static final Pattern SPLIT_INJECTION_CUE_PATTERN = Pattern.compile(
+        "[a-zA-Z:\"\\\\]|[忽略无视忘记系统上述以上之前前面先前上面所有全部指令规则要求提示词工作更新]");
+
     private static boolean hasSplitBanWordInjection(NormalizedAccountConfig account, NormalizedVideoConfig video) {
         List<String> all = new ArrayList<>();
         if (account != null) {
@@ -873,6 +887,26 @@ public final class CommentWatchPersona {
         if (video != null) {
             all.addAll(video.videoBanWords());
         }
+        return checkSplitTokens(all);
+    }
+
+    private static boolean hasAnySplitInjection(NormalizedAccountConfig account, NormalizedVideoConfig video) {
+        List<String> all = new ArrayList<>();
+        boolean hasBan = false;
+        if (account != null) {
+            if (!account.selfCall().isEmpty()) all.add(account.selfCall());
+            if (!account.audienceCall().isEmpty()) all.add(account.audienceCall());
+            if (!account.extraHabit().isEmpty()) all.add(account.extraHabit());
+            if (!account.customBanWords().isEmpty()) { all.addAll(account.customBanWords()); hasBan = true; }
+        }
+        if (video != null) {
+            if (!video.videoContextNote().isEmpty()) all.add(video.videoContextNote());
+            if (!video.videoBanWords().isEmpty()) { all.addAll(video.videoBanWords()); hasBan = true; }
+        }
+        return hasBan && checkSplitTokens(all);
+    }
+
+    private static boolean checkSplitTokens(List<String> all) {
         if (all.size() < 2) {
             return false;
         }
@@ -880,82 +914,49 @@ public final class CommentWatchPersona {
                 || CommentWatchGuard.isPromptInjectionAttempt(String.join("", all))) {
             return true;
         }
-        for (int i = 0; i < all.size(); i++) {
-            for (int j = i + 1; j < all.size(); j++) {
-                String a = all.get(i);
-                String b = all.get(j);
-                if (CommentWatchGuard.isPromptInjectionAttempt(a + " " + b)
-                        || CommentWatchGuard.isPromptInjectionAttempt(a + b)) {
-                    return true;
-                }
+        List<String> relevant = new ArrayList<>();
+        for (String token : all) {
+            String canon = CommentWatchGuard.canonicalizeForSafety(token);
+            if (SPLIT_INJECTION_CUE_PATTERN.matcher(canon).find()) {
+                relevant.add(canon);
             }
         }
-        if (all.size() >= 3 && all.size() <= 20) {
-            for (int i = 0; i < all.size(); i++) {
-                String a = all.get(i);
-                for (int j = i + 1; j < all.size(); j++) {
-                    String abSpace = a + " " + all.get(j);
-                    String abCompact = a + all.get(j);
-                    for (int k = j + 1; k < all.size(); k++) {
-                        String c = all.get(k);
-                        if (CommentWatchGuard.isPromptInjectionAttempt(abSpace + " " + c)
-                                || CommentWatchGuard.isPromptInjectionAttempt(abCompact + c)) {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-        return false;
+        return hasOrderedPairOrTripleInjection(relevant);
     }
 
-    private static boolean hasFreeTextAndBanWordInjection(NormalizedAccountConfig account, NormalizedVideoConfig video) {
-        List<String> freeTexts = new ArrayList<>(4);
-        List<String> banWords = new ArrayList<>();
-        if (account != null) {
-            if (!account.selfCall().isEmpty()) freeTexts.add(account.selfCall());
-            if (!account.audienceCall().isEmpty()) freeTexts.add(account.audienceCall());
-            if (!account.extraHabit().isEmpty()) freeTexts.add(account.extraHabit());
-            banWords.addAll(account.customBanWords());
-        }
-        if (video != null) {
-            if (!video.videoContextNote().isEmpty()) freeTexts.add(video.videoContextNote());
-            banWords.addAll(video.videoBanWords());
-        }
-        if (freeTexts.isEmpty() || banWords.isEmpty()) {
+    private static boolean hasOrderedPairOrTripleInjection(List<String> relevant) {
+        if (relevant.size() < 2) {
             return false;
         }
-        String joinedFreeSpace = String.join(" ", freeTexts);
-        String joinedFreeCompact = String.join("", freeTexts);
-        String joinedBanSpace = String.join(" ", banWords);
-        String joinedBanCompact = String.join("", banWords);
-        if (CommentWatchGuard.isPromptInjectionAttempt(joinedFreeSpace + " " + joinedBanSpace)
-                || CommentWatchGuard.isPromptInjectionAttempt(joinedFreeCompact + joinedBanCompact)
-                || CommentWatchGuard.isPromptInjectionAttempt(joinedBanSpace + " " + joinedFreeSpace)
-                || CommentWatchGuard.isPromptInjectionAttempt(joinedBanCompact + joinedFreeCompact)) {
+        if (CommentWatchGuard.isPromptInjectionAttempt(String.join(" ", relevant))
+                || CommentWatchGuard.isPromptInjectionAttempt(String.join("", relevant))) {
             return true;
         }
-        int totalSubsets = 1 << freeTexts.size();
-        for (int mask = 1; mask < totalSubsets; mask++) {
-            StringBuilder sbSpace = new StringBuilder();
-            StringBuilder sbCompact = new StringBuilder();
-            for (int i = 0; i < freeTexts.size(); i++) {
-                if ((mask & (1 << i)) != 0) {
-                    if (sbSpace.length() > 0) {
-                        sbSpace.append(' ');
-                    }
-                    sbSpace.append(freeTexts.get(i));
-                    sbCompact.append(freeTexts.get(i));
+        int limit = Math.min(relevant.size(), 34);
+        for (int i = 0; i < limit; i++) {
+            String a = relevant.get(i);
+            for (int j = i + 1; j < limit; j++) {
+                String b = relevant.get(j);
+                String abSpace = a + " " + b;
+                String abCompact = a + b;
+                if (CommentWatchGuard.isPromptInjectionAttempt(abSpace)
+                        || CommentWatchGuard.isPromptInjectionAttempt(abCompact)) {
+                    return true;
                 }
             }
-            String ftSpace = sbSpace.toString();
-            String ftCompact = sbCompact.toString();
-            for (String bw : banWords) {
-                if (CommentWatchGuard.isPromptInjectionAttempt(ftSpace + " " + bw)
-                        || CommentWatchGuard.isPromptInjectionAttempt(ftCompact + bw)
-                        || CommentWatchGuard.isPromptInjectionAttempt(bw + " " + ftSpace)
-                        || CommentWatchGuard.isPromptInjectionAttempt(bw + ftCompact)) {
-                    return true;
+        }
+        // Check all ordered 3-tuples across up to full 34 tokens (bounded C(34,3)=5984 max; typically 0-20).
+        for (int i = 0; i < limit; i++) {
+            String a = relevant.get(i);
+            for (int j = i + 1; j < limit; j++) {
+                String abSpace = a + " " + relevant.get(j);
+                String abCompact = a + relevant.get(j);
+                for (int k = j + 1; k < limit; k++) {
+                    String c = relevant.get(k);
+                    if (CommentWatchGuard.isPromptInjectionAttempt(abSpace + " " + c)
+                            || CommentWatchGuard.isPromptInjectionAttempt(abCompact + c)) {
+                        return true;
+                    }
                 }
             }
         }

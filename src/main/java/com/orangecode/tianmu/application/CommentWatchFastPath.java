@@ -164,8 +164,9 @@ public final class CommentWatchFastPath {
             return false;
         }
         String canonical = CommentWatchGuard.canonicalizeForSafety(content);
+        String compact = CommentWatchGuard.compactForTokenMatch(canonical);
         for (String cue : EXPLICIT_QUESTION_CUES) {
-            if (canonical.contains(cue)) {
+            if (canonical.contains(cue) || compact.contains(cue)) {
                 return true;
             }
         }

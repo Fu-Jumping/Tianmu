@@ -232,6 +232,9 @@ function commentWatchBadge(row) {
   ) {
     return { cls: "tag-green", text: "AI 待确认" };
   }
+  if (row.watchItemState === "APPROVED") {
+    return { cls: "tag-amber", text: "待发送" };
+  }
   if (row.authorReplyText || row.watchItemState === "SENT") {
     return { cls: "tag-gray", text: "已回复" };
   }
@@ -279,6 +282,7 @@ function rowWatchTargetTab(row) {
 function isRowHandled(row) {
   return (
     Boolean(row.authorReplyText) ||
+    row.watchItemState === "APPROVED" ||
     row.watchItemState === "SENT" ||
     row.watchItemState === "DISMISSED" ||
     row.watchItemState === "INVALID"
@@ -658,6 +662,7 @@ async function sendQuickReply(row) {
   const localController = new AbortController();
   mutationController = localController;
   actionBusy.value = true;
+  let sendFailed = false;
   try {
     await replyCreatorComment(
       row.itemId,
@@ -685,11 +690,22 @@ async function sendQuickReply(row) {
     }
   } catch (err) {
     if (!isAbortError(err) && !unmounted && mutationController === localController) {
+      sendFailed = true;
       ElMessage.error(extractRequestError(err, "回复发送失败，请重试"));
     }
   } finally {
     if (!unmounted && mutationController === localController) {
       actionBusy.value = false;
+      if (
+        sendFailed &&
+        quickReplyId.value &&
+        typeof document !== "undefined" &&
+        document.activeElement === document.body
+      ) {
+        nextTick(() => {
+          quickReplyInputRef.value?.focus?.();
+        });
+      }
     }
   }
 }
@@ -717,6 +733,15 @@ async function enableWatch(videoId) {
   } finally {
     if (!unmounted && mutationController === localController) {
       actionBusy.value = false;
+      if (typeof document !== "undefined" && document.activeElement === document.body) {
+        nextTick(() => {
+          if (tableScrollWrapRef.value && typeof tableScrollWrapRef.value.focus === "function") {
+            tableScrollWrapRef.value.focus();
+          } else {
+            document.getElementById(activeTab.value === "watch" ? "portal-tab-watch" : "portal-tab-all")?.focus?.();
+          }
+        });
+      }
     }
   }
 }
@@ -789,6 +814,7 @@ async function confirmDeleteComment() {
   mutationController = localController;
   deleting.value = true;
   deleteError.value = "";
+  let deleteFailed = false;
   try {
     await deleteCreatorFeedback("COMMENT", deleteTarget.value.itemId, {
       signal: localController.signal,
@@ -818,6 +844,7 @@ async function confirmDeleteComment() {
     }
   } catch (err) {
     if (!isAbortError(err) && !unmounted && mutationController === localController) {
+      deleteFailed = true;
       const msg = extractRequestError(err, "删除评论失败，请重试");
       deleteError.value = msg;
       ElMessage.error(msg);
@@ -825,6 +852,16 @@ async function confirmDeleteComment() {
   } finally {
     if (!unmounted && mutationController === localController) {
       deleting.value = false;
+      if (
+        deleteFailed &&
+        deleteTarget.value &&
+        typeof document !== "undefined" &&
+        document.activeElement === document.body
+      ) {
+        nextTick(() => {
+          deleteCancelBtnRef.value?.focus?.();
+        });
+      }
     }
   }
 }
@@ -919,6 +956,7 @@ onMounted(() => {
     }
   });
   if (typeof document !== "undefined") {
+    document.addEventListener("pointerdown", handleDocumentPointerDown);
     document.addEventListener("mousedown", handleDocumentPointerDown);
     document.addEventListener("focusin", handleDocumentFocusIn);
     document.addEventListener("keydown", handleDocumentKeydown);
@@ -934,6 +972,7 @@ onBeforeUnmount(() => {
   unsubscribeWatch?.();
   syncDeleteScrollLock(false);
   if (typeof document !== "undefined") {
+    document.removeEventListener("pointerdown", handleDocumentPointerDown);
     document.removeEventListener("mousedown", handleDocumentPointerDown);
     document.removeEventListener("focusin", handleDocumentFocusIn);
     document.removeEventListener("keydown", handleDocumentKeydown);

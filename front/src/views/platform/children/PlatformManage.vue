@@ -64,6 +64,8 @@ const VIDEO_STATUS_TABS = [
 
 let controller;
 let generation = 0;
+let scopeGeneration = 0;
+const confirming = ref(false);
 let unsubscribeWatch = null;
 let selfEmittingWatchUpdate = false;
 
@@ -198,9 +200,10 @@ async function executeMutation(action, successText = "已保存") {
 }
 
 async function mutateWithNormalConfirm(action, confirmation, successText = "已保存") {
-  const version = generation;
-  if (busy.value || impactSubmitting.value) return;
+  const scope = scopeGeneration;
+  if (busy.value || impactSubmitting.value || confirming.value) return;
   if (confirmation) {
+    confirming.value = true;
     try {
       await ElMessageBox.confirm(confirmation, "确认操作", {
         type: "warning",
@@ -209,14 +212,16 @@ async function mutateWithNormalConfirm(action, confirmation, successText = "已�
       });
     } catch {
       return;
+    } finally {
+      confirming.value = false;
     }
   }
-  if (version !== generation || !users.isLogin) return;
+  if (scope !== scopeGeneration || !users.isLogin) return;
   await executeMutation(action, successText);
 }
 
 async function guardVideoMutation({ videoId, title, mode, normalConfirmation, successText = "已保存", action }) {
-  if (busy.value || impactSubmitting.value) return;
+  if (busy.value || impactSubmitting.value || confirming.value) return;
   const triggerSnapshot = typeof document !== "undefined" ? document.activeElement : null;
   const version = generation;
   busy.value = true;
@@ -353,6 +358,15 @@ async function confirmForceMutation() {
     }
   } finally {
     impactSubmitting.value = false;
+    if (
+      impactWarning.value &&
+      typeof document !== "undefined" &&
+      document.activeElement === document.body
+    ) {
+      nextTick(() => {
+        impactSafeBtnRef.value?.focus?.();
+      });
+    }
   }
 }
 
@@ -509,6 +523,7 @@ watch(
 watch(
   () => [props.kind, users.user?.userId, users.isLogin],
   () => {
+    scopeGeneration++;
     page.value = 1;
     statusFilter.value = "all";
     impactWarning.value = null;
@@ -523,6 +538,7 @@ function refreshQuietly() {
     props.kind !== "videos" ||
     !users.isLogin ||
     busy.value ||
+    confirming.value ||
     editing.value ||
     impactWarning.value ||
     impactSubmitting.value
@@ -550,6 +566,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  scopeGeneration++;
   generation++;
   controller?.abort();
   unsubscribeWatch?.();
@@ -988,9 +1005,13 @@ onBeforeUnmount(() => {
   cursor: pointer;
   white-space: nowrap;
 }
-.status-seg-btn:hover {
+.status-seg-btn:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.72);
   color: #181b20;
+}
+.status-seg-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 .status-seg-btn.active {
   background: #ffffff;

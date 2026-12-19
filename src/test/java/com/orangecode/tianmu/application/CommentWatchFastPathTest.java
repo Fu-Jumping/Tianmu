@@ -759,4 +759,86 @@ class CommentWatchFastPathTest {
         assertTrue(CommentWatchFastPath.hasExplicitQuestionCue("请问这个哪里买"));
         assertFalse(CommentWatchFastPath.hasExplicitQuestionCue("讲得非常清晰，谢谢UP"));
     }
+
+    @Test
+    void round5HardensUrlContactEmojiAndEliminatesBenignFalsePositives() {
+        // Blocked Round-5 bypasses
+        for (String blocked : List.of(
+            "138.00,138000",
+            "电话 138.12,3456.78",
+            "myshop.Me",
+            "t.Me/abc",
+            "wa.Me/123",
+            "shop . Me",
+            "v\uD83D\uDC4D\uD83C\uDFFB" + "x",
+            "138\uD83D\uDC4D\uD83C\uDFFB" + "0013\uD83D\uDC4D\uD83C\uDFFB" + "8000",
+            "b23\uD83D\uDC4D\uD83C\uDFFB" + "tv/abc",
+            "138[0]013[8]000",
+            "138【0】013【8】000",
+            "example[.]com/deal",
+            "example【.】com/deal",
+            "q群12345678",
+            "q号12345678",
+            "discord.gg/abc123",
+            "discord . gg / abc",
+            "公式 = t * me / abc",
+            "a[.]。x.COM",
+            "a[   .   ]。scamvip.COM",
+            "PM 138.00,138000",
+            "DM 138.00,138000",
+            "138.00,138000 msg",
+            "model 138.00,138000"
+        )) {
+            assertTrue(CommentWatchGuard.hasUnsafeComment(blocked),
+                "Round-5 must block bypass (comment): " + blocked);
+            assertTrue(CommentWatchGuard.hasUnsafeDraft(blocked),
+                "Round-5 must block bypass (draft): " + blocked);
+        }
+
+        // Benign Round-5 fixes (keeping Nice video.Me too! & 金额 138.00，138000 元 allowed)
+        for (String allowed : List.of(
+            "手机三围 152.5, 76.25, 8.25 mm 手感真好",
+            "great video. top tier editing!",
+            "love it. me too!",
+            "用了python.\nai写代码太爽了",
+            "太赞了up. ai剪辑太强了",
+            "调用 btn.click() 就触发",
+            "检查 navigator.onLine 和 window.top",
+            "读取 pos.xyz 与 normal.xyz",
+            "打开 logo.ai 和 main.cc 与 Xcode.app",
+            "速度公式 v_x = 10",
+            "刚入手a7m4。ai 对焦太强了",
+            "win11。NET环境配置好了",
+            "vscode。CN镜像真快",
+            "emacs。ORG模式好用",
+            "Nice video.Me too!",
+            "金额 138.00，138000 元",
+            "ISO 1600, 800, 3200",
+            "1920 x 1080 / 144Hz",
+            "form.invalid",
+            "速度公式 x = t * me / 2",
+            "实测 1.5, 2.0 m",
+            "test x。AI很强"
+        )) {
+            assertFalse(CommentWatchGuard.hasUnsafeComment(allowed),
+                "Round-5 must NOT false-positive benign comment: " + allowed);
+            assertFalse(CommentWatchGuard.hasUnsafeDraft(allowed),
+                "Round-5 must NOT false-positive benign draft: " + allowed);
+        }
+
+        // FastPath spaced question cue + 4 new hostile emojis
+        var fastCfg = new CommentWatchFastPath.CreatorFastConfig(
+            CommentWatchFastPath.MODE_PHRASE_POOL, Set.of(), Set.of(),
+            CommentWatchFastPath.DEFAULT_REPLY_POOL, true, List.of());
+        assertTrue(CommentWatchFastPath.hasExplicitQuestionCue("讲得真好，请 问 怎么 买"));
+        assertEquals(CommentWatchFastPath.Action.PASS_TO_MODEL,
+            CommentWatchFastPath.evaluate(1001L, "讲得真好，请 问 怎么 买", fastCfg, List.of()).action());
+        for (String emojiComment : List.of("不错\uD83D\uDDD1\uFE0F", "太棒了\uD83D\uDE45", "真好\uD83D\uDD2B", "点赞\uD83D\uDEA9")) {
+            assertTrue(CommentWatchGuard.containsHostileEmoji(emojiComment),
+                "Hostile emoji must be detected: " + emojiComment);
+            assertEquals(CommentWatchFastPath.Action.PASS_TO_MODEL,
+                CommentWatchFastPath.evaluate(1002L, emojiComment, fastCfg, List.of()).action(),
+                "FastPath must reject hostile emoji: " + emojiComment);
+        }
+    }
 }

@@ -73,7 +73,7 @@ docker compose --env-file /opt/tianmu-site/config/release.env -f deploy/site/com
 
 页面中主动点击「停止值守」仅暂停后续新评论收集（状态置为 `PAUSED`），保留既有待处理条目与 10 秒撤回期批次并可随时重新开启；修改已发布稿件重审、下架、删除稿件或删除原评论（以及未在界面暴露的旧 `PUT .../comment-watch` `enabled=false` 接口置为 `STOPPED`）才会使相关未发回复失效。自然到期（`ENDED`）只结束新评论收集，已收集的评论仍可处理。
 
-本地可运行 `mvn -B -ntp -Dtest=CommentWatchTest,CommentWatchPersonaTest,CommentWatchFastPathTest,CreatorWorkspaceTest,CommentServiceImplTest test` 与 `npm --prefix front run test:agent` 验证事务、恢复、解析、安全规则与界面交互。使用独立本机 MySQL 实例时，可设置 `COMMENT_WATCH_MYSQL_IT_URL`（如 `jdbc:mysql://127.0.0.1:33368/`）、`COMMENT_WATCH_MYSQL_IT_USER` 和 `COMMENT_WATCH_MYSQL_IT_PASSWORD`（仅 `CommentWatchTest` 会为每个用例自动创建并清理独立数据库）。真实 HTTP 联调可通过同时设置 `COMMENT_WATCH_HTTP_IT=true`、`COMMENT_WATCH_HTTP_JDBC`（须为本机独立 `comment_watch_http_it` 库地址）、`COMMENT_WATCH_HTTP_PASSWORD` 和 `COMMENT_WATCH_HTTP_REDIS_PORT` 运行 `CommentWatchHttpIntegrationTest`。
+本地可运行 `mvn -B -ntp -Dtest=CommentWatchTest,CommentWatchPersonaTest,CommentWatchFastPathTest,CreatorWorkspaceTest,CommentServiceImplTest,VideoServiceImplTest test` 与 `npm --prefix front run test:agent` 验证事务、恢复、解析、安全规则与界面交互。使用独立本机 MySQL 实例时，可设置 `COMMENT_WATCH_MYSQL_IT_URL`（如 `jdbc:mysql://127.0.0.1:33368/`）、`COMMENT_WATCH_MYSQL_IT_USER` 和 `COMMENT_WATCH_MYSQL_IT_PASSWORD`（仅 `CommentWatchTest` 会为每个用例自动创建并清理独立数据库）。真实 HTTP 联调须先在本机启动无密码 Redis、提前创建独立 `comment_watch_http_it` 库（测试内固定使用 `root` 账号连接 `127.0.0.1`，勿填 `localhost`），再同时设置 `COMMENT_WATCH_HTTP_IT=true`、`COMMENT_WATCH_HTTP_JDBC`、`COMMENT_WATCH_HTTP_PASSWORD` 和 `COMMENT_WATCH_HTTP_REDIS_PORT` 并执行 `mvn -B -ntp -Dtest=CommentWatchHttpIntegrationTest test`。
 
 Agent 与业务容器共享网络命名空间，使鉴权桥接保持 `http://127.0.0.1:8101/api`，满足桥接仅允许 loopback HTTP 或外部 HTTPS 的规则。**更换或重建业务容器时，要同时重建 Agent：**
 

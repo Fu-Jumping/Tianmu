@@ -155,6 +155,7 @@ let drawerMetaSyncController = null;
 let drawerSeq = 0;
 let drawerPreviewSeq = 0;
 let drawerEditSeq = 0;
+let pendingDrawerSyncTopic = "";
 let bodyScrollLocked = false;
 
 function syncBodyScrollLock(shouldLock) {
@@ -648,9 +649,10 @@ function pushReceiptToast(text, kind = "receipt") {
 }
 
 function restoreFocusAfterToastClose(event) {
+  const triggerEl = event?.currentTarget || null;
   nextTick(() => {
     const active = typeof document !== "undefined" ? document.activeElement : null;
-    if (active && active !== document.body && active !== event?.currentTarget) {
+    if (active && active !== document.body && active !== triggerEl) {
       return;
     }
     if (drawerOpen.value && drawerPanelRef.value) {
@@ -738,8 +740,14 @@ async function load(targetSession = session, quiet = false, notifyOnPollChange =
   targetSession.loadController = loadController;
   const seq = ++loadSeq;
   const prevTotal = data.value ? totalPendingCount.value : null;
+  const hasPendingViewSwitch =
+    (requestedTab.value !== "auto" &&
+      Boolean(loadedQueue.value) &&
+      loadedQueue.value !== requestedTab.value) ||
+    (requestedTab.value === "history" && loadedHistoryFilter.value !== historyFilter.value);
+  const effectiveQuiet = quiet && !hasPendingViewSwitch;
 
-  if (!quiet) {
+  if (!effectiveQuiet) {
     loading.value = true;
     loadError.value = "";
   }
@@ -804,10 +812,10 @@ async function load(targetSession = session, quiet = false, notifyOnPollChange =
         emitWatchUpdate();
       }
     }
-    if (!quiet) loadError.value = "";
+    if (!effectiveQuiet) loadError.value = "";
   } catch (failure) {
     if (isAbortError(failure) || session !== targetSession || seq !== loadSeq) return;
-    if (!quiet) {
+    if (!effectiveQuiet) {
       loadError.value = extractRequestError(failure, "加载失败，请重试");
     }
   } finally {
@@ -818,6 +826,7 @@ async function load(targetSession = session, quiet = false, notifyOnPollChange =
 }
 
 function switchQueueTab(tabId) {
+  if (saving.value || undoingKeys.size > 0) return;
   if (!QUEUE_TABS.some((q) => q.id === tabId)) return;
   if (tabId === activeQueue.value && requestedTab.value === tabId && !loadError.value) {
     return;
@@ -852,6 +861,7 @@ function onQueueKeydown(event, index) {
 
 async function toggleHidePlayerReplied() {
   if (loading.value || saving.value || undoingKeys.size > 0) return;
+  const triggerEl = typeof document !== "undefined" ? document.activeElement : null;
   const prevHide = hidePlayerReplied.value;
   const prevPage = page.value;
   const targetSession = session;
@@ -863,9 +873,20 @@ async function toggleHidePlayerReplied() {
     hidePlayerReplied.value = prevHide;
     page.value = prevPage;
   }
+  if (session === targetSession && typeof document !== "undefined" && document.activeElement === document.body) {
+    nextTick(() => {
+      if (triggerEl && !triggerEl.disabled && document.contains?.(triggerEl)) {
+        triggerEl.focus?.();
+      } else {
+        const idx = QUEUE_TABS.findIndex((q) => q.id === activeQueue.value);
+        (idx >= 0 ? queueBtnRefs.value[idx] : queueBtnRefs.value[0])?.focus?.();
+      }
+    });
+  }
 }
 
 function selectHistoryFilter(filterId) {
+  if (saving.value || undoingKeys.size > 0) return;
   if (historyFilter.value === filterId && !loadError.value) return;
   historyFilter.value = filterId;
   page.value = 1;
@@ -990,6 +1011,7 @@ function resetDrawerState() {
   drawerAddingBan.value = false;
   drawerBanInput.value = "";
   drawerBanError.value = "";
+  pendingDrawerSyncTopic = "";
 }
 
 function applyVideoConfigData(d) {
@@ -1065,6 +1087,7 @@ function closeFineTuneDrawer() {
   drawerAddingBan.value = false;
   drawerBanInput.value = "";
   drawerBanError.value = "";
+  pendingDrawerSyncTopic = "";
   drawerBackdropPointerInside = false;
   const target = drawerTriggerEl;
   drawerTriggerEl = null;
@@ -1113,6 +1136,7 @@ async function loadVideoFineTuneConfig() {
   } finally {
     if (session === current && seq === drawerSeq) {
       drawerLoading.value = false;
+      flushPendingDrawerSync(current);
     }
   }
 }
@@ -1259,6 +1283,16 @@ function drawerSampleReason(sample) {
     return "→ 转人工 · 含提问";
   }
   return "→ 转人工处理";
+}
+
+function flushPendingDrawerSync(current) {
+  if (!pendingDrawerSyncTopic || !current || session !== current || !drawerOpen.value) return;
+  if (drawerSaving.value || drawerLoading.value || drawerPreviewing.value || drawerLoadError.value) {
+    return;
+  }
+  const topic = pendingDrawerSyncTopic;
+  pendingDrawerSyncTopic = "";
+  syncDrawerMetaSilently(current, topic);
 }
 
 function syncDrawerMetaSilently(current, topic = "") {
@@ -1408,10 +1442,16 @@ async function runDrawerPreview() {
   } finally {
     if (session === current && pSeq === drawerPreviewSeq) {
       drawerPreviewing.value = false;
+      if (shouldResyncMeta && !pendingDrawerSyncTopic && drawerOpen.value && !drawerLoadError.value) {
+        pendingDrawerSyncTopic = "queue";
+      }
+      flushPendingDrawerSync(current);
+      if (drawerOpen.value && typeof document !== "undefined" && document.activeElement === document.body) {
+        nextTick(() => {
+          drawerCloseBtnRef.value?.focus?.();
+        });
+      }
     }
-  }
-  if (shouldResyncMeta) {
-    syncDrawerMetaSilently(current);
   }
 }
 
@@ -1428,6 +1468,7 @@ async function saveFineTuneDrawer() {
   drawerPreviewing.value = false;
   drawerSaving.value = true;
   drawerError.value = "";
+  let saveFailed = false;
   try {
     const res = await saveVideoCommentWatchConfig(
       current.videoId,
@@ -1449,6 +1490,7 @@ async function saveFineTuneDrawer() {
     drawerAddingBan.value = false;
     drawerBanInput.value = "";
     drawerBanError.value = "";
+    pendingDrawerSyncTopic = "";
     const target = drawerTriggerEl;
     drawerTriggerEl = null;
     nextTick(() => {
@@ -1458,11 +1500,23 @@ async function saveFineTuneDrawer() {
     emitWatchUpdate();
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
+      saveFailed = true;
       drawerError.value = extractRequestError(failure, "保存微调失败，请重试");
     }
   } finally {
     if (session === current) {
       drawerSaving.value = false;
+      flushPendingDrawerSync(current);
+      if (
+        saveFailed &&
+        drawerOpen.value &&
+        typeof document !== "undefined" &&
+        document.activeElement === document.body
+      ) {
+        nextTick(() => {
+          drawerCloseBtnRef.value?.focus?.();
+        });
+      }
     }
   }
 }
@@ -1488,7 +1542,17 @@ async function enableOrResumeWatch() {
       await load(current, true);
     }
   } finally {
-    if (session === current) saving.value = false;
+    if (session === current) {
+      saving.value = false;
+      if (typeof document !== "undefined" && document.activeElement === document.body) {
+        nextTick(() => {
+          const topBtns = topActionsRef.value?.querySelectorAll?.("button:not([disabled])");
+          const fallbackBtn =
+            topBtns && topBtns.length > 0 ? topBtns[topBtns.length - 1] : queueBtnRefs.value[0];
+          fallbackBtn?.focus?.();
+        });
+      }
+    }
   }
 }
 
@@ -1533,6 +1597,7 @@ async function confirmClearChat() {
   saving.value = true;
   clearChatError.value = "";
   actionError.value = "";
+  let clearFailed = false;
   try {
     const res = await batchDismissCommentWatch(
       current.videoId,
@@ -1560,13 +1625,26 @@ async function confirmClearChat() {
     });
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
+      clearFailed = true;
       const msg = extractRequestError(failure, "清理闲聊失败，请重试");
       clearChatError.value = msg;
       emitWatchUpdate();
       await load(current, true);
     }
   } finally {
-    if (session === current) saving.value = false;
+    if (session === current) {
+      saving.value = false;
+      if (
+        clearFailed &&
+        clearChatModalOpen.value &&
+        typeof document !== "undefined" &&
+        document.activeElement === document.body
+      ) {
+        nextTick(() => {
+          clearChatCancelBtnRef.value?.focus?.();
+        });
+      }
+    }
   }
 }
 
@@ -1611,6 +1689,7 @@ async function confirmStopWatch() {
   saving.value = true;
   stopWatchError.value = "";
   actionError.value = "";
+  let stopFailed = false;
   try {
     const res = await stopVideoCommentWatch(current.videoId, {
       signal: current.controller.signal,
@@ -1636,13 +1715,26 @@ async function confirmStopWatch() {
     });
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
+      stopFailed = true;
       const msg = extractRequestError(failure, "停止值守失败，请重试");
       stopWatchError.value = msg;
       emitWatchUpdate();
       await load(current, true);
     }
   } finally {
-    if (session === current) saving.value = false;
+    if (session === current) {
+      saving.value = false;
+      if (
+        stopFailed &&
+        stopModalOpen.value &&
+        typeof document !== "undefined" &&
+        document.activeElement === document.body
+      ) {
+        nextTick(() => {
+          stopWatchCancelBtnRef.value?.focus?.();
+        });
+      }
+    }
   }
 }
 
@@ -2184,16 +2276,18 @@ function handleDocumentKeydown(event) {
 }
 
 function handleVisibilityChange() {
-  if (
-    typeof document !== "undefined" &&
-    !document.hidden &&
-    session &&
-    !loading.value &&
-    !saving.value &&
-    undoingKeys.size === 0
-  ) {
-    nowMs.value = Date.now();
-    load(session, true, true);
+  if (typeof document !== "undefined" && !document.hidden && session) {
+    if (!loading.value && !saving.value && undoingKeys.size === 0) {
+      nowMs.value = Date.now();
+      load(session, true, true);
+    }
+    if (drawerOpen.value && !drawerLoadError.value) {
+      if (drawerSaving.value || drawerLoading.value || drawerPreviewing.value) {
+        pendingDrawerSyncTopic = pendingDrawerSyncTopic || "queue";
+      } else {
+        syncDrawerMetaSilently(session, "");
+      }
+    }
   }
 }
 
@@ -2280,11 +2374,17 @@ onMounted(() => {
     if (session && !loading.value && !saving.value && !drawerSaving.value && undoingKeys.size === 0) {
       load(session, true, false);
     }
-    if (session && drawerOpen.value && !drawerSaving.value && !drawerLoading.value) {
-      syncDrawerMetaSilently(session, topic);
+    if (session && drawerOpen.value && !drawerLoadError.value) {
+      if (drawerSaving.value || drawerLoading.value || drawerPreviewing.value) {
+        pendingDrawerSyncTopic =
+          topic === "config" || pendingDrawerSyncTopic === "config" ? "config" : topic || "queue";
+      } else {
+        syncDrawerMetaSilently(session, topic);
+      }
     }
   });
   if (typeof document !== "undefined") {
+    document.addEventListener("pointerdown", handleDocumentPointerDown);
     document.addEventListener("mousedown", handleDocumentPointerDown);
     document.addEventListener("focusin", handleDocumentFocusIn);
     document.addEventListener("keydown", handleDocumentKeydown);
@@ -2357,6 +2457,7 @@ onBeforeUnmount(() => {
   clearReceiptToasts();
   syncBodyScrollLock(false);
   if (typeof document !== "undefined") {
+    document.removeEventListener("pointerdown", handleDocumentPointerDown);
     document.removeEventListener("mousedown", handleDocumentPointerDown);
     document.removeEventListener("focusin", handleDocumentFocusIn);
     document.removeEventListener("keydown", handleDocumentKeydown);
@@ -2478,6 +2579,7 @@ onBeforeUnmount(() => {
               type="button"
               class="queue-btn"
               :aria-pressed="activeQueue === q.id"
+              :disabled="saving || undoingKeys.size > 0"
               @click="switchQueueTab(q.id)"
               @keydown="onQueueKeydown($event, idx)"
             >
@@ -2646,6 +2748,7 @@ onBeforeUnmount(() => {
               class="seg-btn"
               :class="{ active: historyFilter === f.id }"
               :aria-pressed="historyFilter === f.id"
+              :disabled="saving || undoingKeys.size > 0"
               @click="selectHistoryFilter(f.id)"
             >
               {{
@@ -3077,6 +3180,7 @@ onBeforeUnmount(() => {
                   <input
                     class="reply-input"
                     :class="{ 'is-invalid': selectedDraftIds.has(String(item.commentId)) && (!replyFor(item).trim() || replyFor(item).length > 500) }"
+                    :aria-invalid="selectedDraftIds.has(String(item.commentId)) && (!replyFor(item).trim() || replyFor(item).length > 500) ? 'true' : undefined"
                     maxlength="500"
                     :disabled="saving"
                     :aria-label="`编辑对 ${item.authorNickname || '用户'} 的回复草稿`"
@@ -3471,6 +3575,7 @@ onBeforeUnmount(() => {
                     :aria-invalid="drawerBanError ? 'true' : undefined"
                     :aria-describedby="drawerBanError ? 'drawer-ban-error' : undefined"
                     placeholder="输入 2～20 字…"
+                    @input="drawerBanError = ''"
                     @keydown="onDrawerBanKeydown"
                   />
                   <button

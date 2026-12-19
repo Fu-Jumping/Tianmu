@@ -73,11 +73,12 @@
                   <button
                     type="button"
                     class="operation-trigger"
+                    :data-comment-op-id="String(item.commentId)"
                     aria-label="更多操作"
                     aria-haspopup="menu"
                     :aria-expanded="openMenuCommentId === String(item.commentId)"
                     @click.stop="toggleOperationMenu(item.commentId)"
-                    @keydown.escape.stop="closeOperationMenu"
+                    @keydown.escape.stop="closeOperationMenu({ restoreFocus: true })"
                   >
                     <i
                       class="svg-icon operation-icon"
@@ -105,7 +106,7 @@
                     class="operation-list"
                     role="menu"
                     :class="{ 'is-open': openMenuCommentId === String(item.commentId) }"
-                    @keydown.escape.stop="closeOperationMenu"
+                    @keydown.escape.stop="closeOperationMenu({ restoreFocus: true })"
                   >
                     <li
                       class="operation-option-item"
@@ -192,6 +193,7 @@ import FeedbackLikeButton from "@/components/Comment/FeedbackLikeButton.vue";
 import ReplyTextarea from "@/components/Comment/ReplyTextarea.vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { fetchCommentList, fetchDeleteComment } from "@/api/video.js";
+import { isImeComposing } from "@/api/commentWatch";
 import { handleNum, formatStandardDateTime } from "@/lib/utils.js";
 import { useUserStore } from "@/store/user";
 import { mapState, mapActions } from "pinia";
@@ -264,6 +266,7 @@ export default {
     ...mapActions(useUserStore, ["updateDialogVisible"]),
     changePage(page) {
       this.page = Math.max(1, Math.min(page, this.pageCount));
+      this.openMenuCommentId = "";
       this.commentInfo.rootCommentId = '';
       this.commentInfo.parentCommentId = '';
       this.replyPlaceHolder = '';
@@ -277,8 +280,20 @@ export default {
       const id = String(commentId);
       this.openMenuCommentId = this.openMenuCommentId === id ? "" : id;
     },
-    closeOperationMenu() {
+    closeOperationMenu({ restoreFocus = false } = {}) {
+      const prevId = this.openMenuCommentId;
       this.openMenuCommentId = "";
+      if (restoreFocus && prevId) {
+        this.$nextTick(() => {
+          const btns = this.$el?.querySelectorAll?.(".operation-trigger") || [];
+          for (const btn of btns) {
+            if (btn?.getAttribute?.("data-comment-op-id") === prevId) {
+              btn.focus?.();
+              break;
+            }
+          }
+        });
+      }
     },
     handleDocumentClick(event) {
       if (!this.openMenuCommentId) return;
@@ -290,9 +305,21 @@ export default {
         this.openMenuCommentId = "";
       }
     },
-    handleDocumentKeydown(event) {
-      if (event?.key === "Escape" && this.openMenuCommentId) {
+    handleDocumentFocusIn(event) {
+      if (!this.openMenuCommentId) return;
+      if (!this.$el || !this.$el.contains?.(event?.target)) {
         this.openMenuCommentId = "";
+        return;
+      }
+      if (!event?.target?.closest?.(".reply-operation-wrap")) {
+        this.openMenuCommentId = "";
+      }
+    },
+    handleDocumentKeydown(event) {
+      if (isImeComposing(event)) return;
+      if (event?.key === "Escape" && this.openMenuCommentId) {
+        event.preventDefault?.();
+        this.closeOperationMenu({ restoreFocus: true });
       }
     },
     // 获取评论列表
@@ -500,18 +527,23 @@ export default {
   },
   mounted() {
     window.addEventListener("scroll", this.handleScroll);
+    document.addEventListener("pointerdown", this.handleDocumentClick);
     document.addEventListener("click", this.handleDocumentClick);
+    document.addEventListener("focusin", this.handleDocumentFocusIn);
     document.addEventListener("keydown", this.handleDocumentKeydown);
   },
   beforeUnmount() {
     this.loadSeq = (this.loadSeq || 0) + 1;
     window.removeEventListener("scroll", this.handleScroll);
+    document.removeEventListener("pointerdown", this.handleDocumentClick);
     document.removeEventListener("click", this.handleDocumentClick);
+    document.removeEventListener("focusin", this.handleDocumentFocusIn);
     document.removeEventListener("keydown", this.handleDocumentKeydown);
   },
   watch: {
     "$route.params.videoId"(nextId, prevId) {
       if (String(nextId ?? "") === String(prevId ?? "")) return;
+      this.openMenuCommentId = "";
       this.commentList = [];
       this.page = 1;
       this.commentInfo.content = "";

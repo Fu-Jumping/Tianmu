@@ -393,8 +393,14 @@ public class CommentWatchModel {
         // First strip paired/stray/unclosed thinking blocks (<think>, <reasoning>, <thought>, <redacted_thinking>).
         StripResult stripResult = stripThinkingBlocks(text);
         if (stripResult.budgetExhausted()) {
-            // Fail closed if brace parsing budget was exhausted so thinking tags inside drafts can never be laundered.
-            return null;
+            int strayEnd = findLastStrayClosingThinkingTagEnd(text);
+            if (strayEnd > 0 && strayEnd < text.length()) {
+                stripResult = stripThinkingBlocks(text.substring(strayEnd));
+            }
+            if (stripResult.budgetExhausted()) {
+                // Fail closed if brace parsing budget was exhausted so thinking tags inside drafts can never be laundered.
+                return null;
+            }
         }
         String cleaned = stripResult.text().strip();
         if (!cleaned.isEmpty()) {
@@ -542,7 +548,7 @@ public class CommentWatchModel {
             if (nextBrace >= 0 && nextBrace < i) {
                 nextBrace = text.indexOf('{', i);
             }
-            int nextSpecial = minPositive(nextLt, nextFence, nextBrace);
+            int nextSpecial = nextLt < 0 ? -1 : minPositive(nextLt, nextFence, nextBrace);
             if (nextSpecial < 0) {
                 out.append(text, i, len);
                 break;
@@ -1115,6 +1121,15 @@ public class CommentWatchModel {
             int start = text.lastIndexOf('{', searchFrom);
             if (start < 0) {
                 break;
+            }
+            int firstNonWs = start + 1;
+            while (firstNonWs < text.length() && Character.isWhitespace(text.charAt(firstNonWs))) {
+                firstNonWs++;
+            }
+            char nextNonWs = firstNonWs < text.length() ? text.charAt(firstNonWs) : '\0';
+            if (nextNonWs != '"' && nextNonWs != '}') {
+                searchFrom = start - 1;
+                continue;
             }
             attempts++;
             int end = findBalancedObjectEnd(text, start, 32, stepBudget);

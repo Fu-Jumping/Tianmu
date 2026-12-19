@@ -182,6 +182,31 @@ class CommentServiceImplTest {
     }
 
     @Test
+    void createCommentVideoPropagatesConcurrencyFailureFromCommentWatchCapture() {
+        var service = spy(new CommentServiceImpl());
+        var currentUser = mock(com.orangecode.tianmu.application.CurrentUser.class);
+        var lookup = mock(com.orangecode.tianmu.application.VideoLookup.class);
+        var deadlockedDb = mock(org.springframework.jdbc.core.JdbcTemplate.class);
+        when(deadlockedDb.query(anyString(), any(org.springframework.jdbc.core.RowMapper.class), any(), any(), any()))
+            .thenThrow(new org.springframework.dao.DeadlockLoserDataAccessException("deadlock", new java.sql.SQLException("Deadlock found")));
+        var inbox = new com.orangecode.tianmu.application.CommentWatchInbox(deadlockedDb, true);
+        ReflectionTestUtils.setField(service, "currentUser", currentUser);
+        ReflectionTestUtils.setField(service, "videoLookup", lookup);
+        ReflectionTestUtils.setField(service, "commentWatchInbox", inbox);
+        when(currentUser.requireMatchingUser(2L)).thenReturn(2L);
+        var expected = new com.orangecode.tianmu.model.vo.video.CommentResponse();
+        expected.setContent("主评论遇锁冲突");
+        doReturn(expected).when(service).createAuthorComment(any(), anyLong());
+
+        var req = new com.orangecode.tianmu.model.dto.video.CreateCommentRequest();
+        req.setVideoId(99L);
+        req.setUserId(2L);
+        req.setContent("主评论遇锁冲突");
+        assertThrows(org.springframework.dao.DeadlockLoserDataAccessException.class,
+            () -> service.createCommentVideo(req));
+    }
+
+    @Test
     void createAuthorCommentReplaysSameStableIdWithoutDoubleIncrementingCount() {
         var service = spy(new CommentServiceImpl());
         var lookup = mock(com.orangecode.tianmu.application.VideoLookup.class);

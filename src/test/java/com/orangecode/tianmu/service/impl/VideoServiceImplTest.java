@@ -10,6 +10,7 @@ import com.orangecode.tianmu.service.FileService;
 import com.orangecode.tianmu.service.UserService;
 import com.orangecode.tianmu.service.UserStatsService;
 import com.orangecode.tianmu.service.VideoStatsService;
+import com.orangecode.tianmu.utils.BitMapBloomUtil;
 import com.orangecode.tianmu.utils.MinioUtil;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockMultipartFile;
@@ -85,9 +86,14 @@ class VideoServiceImplTest {
         req.setFileUrl("/video/test.mp4");
         req.setFile(new MockMultipartFile("file", "cover.jpg", "image/jpeg", new byte[]{1, 2, 3}));
 
-        long before = System.currentTimeMillis();
-        assertTrue(service.submit(req));
-        long after = System.currentTimeMillis();
+        long before;
+        long after;
+        try (var bloom = mockStatic(BitMapBloomUtil.class)) {
+            before = System.currentTimeMillis();
+            assertTrue(service.submit(req));
+            after = System.currentTimeMillis();
+            bloom.verify(() -> BitMapBloomUtil.add(anyString()));
+        }
 
         assertNotNull(saved.get());
         assertNotNull(saved.get().getCreateTime());

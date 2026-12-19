@@ -199,6 +199,8 @@ function setPoolInputRef(idx, el) {
   }
 }
 
+const backBtnRef = ref(null);
+
 function restoreAfterActionError() {
   nextTick(() => {
     if (previewBtnRef.value && !previewBtnRef.value.disabled) {
@@ -207,6 +209,10 @@ function restoreAfterActionError() {
     }
     if (saveBtnRef.value && !saveBtnRef.value.disabled) {
       saveBtnRef.value.focus?.();
+      return;
+    }
+    if (backBtnRef.value && typeof backBtnRef.value.focus === "function") {
+      backBtnRef.value.focus();
       return;
     }
     if (typeof document !== "undefined") {
@@ -315,13 +321,14 @@ function pushToast(text, kind = "receipt") {
 }
 
 function closeToast(id, event) {
+  const triggerEl = event?.currentTarget || null;
   clearTimeout(toastTimers.get(id));
   toastTimers.delete(id);
   toasts.value = toasts.value.filter((t) => t.id !== id);
   if (event) {
     nextTick(() => {
       const active = typeof document !== "undefined" ? document.activeElement : null;
-      if (!active || active === document.body || active === event.currentTarget) {
+      if (!active || active === document.body || active === triggerEl) {
         restoreAfterActionError();
       }
     });
@@ -1321,6 +1328,9 @@ async function handleRunPreview() {
     if (seq === loadSeq && previewController === controller) {
       previewing.value = false;
       flushPendingRemoteConfigSync();
+      if (typeof document !== "undefined" && document.activeElement === document.body) {
+        restoreAfterActionError();
+      }
     }
   }
 }
@@ -1366,6 +1376,9 @@ async function handleSave() {
     if (seq === loadSeq && saveController === controller) {
       saving.value = false;
       flushPendingRemoteConfigSync();
+      if (typeof document !== "undefined" && document.activeElement === document.body) {
+        restoreAfterActionError();
+      }
     }
   }
 }
@@ -1481,8 +1494,9 @@ onBeforeUnmount(() => {
     <div class="ws-breadcrumb-bar">
       <div class="ws-title-wrap">
         <button
+          ref="backBtnRef"
           type="button"
-          class="btn btn-icon"
+          class="btn btn-icon ws-back-btn"
           :aria-label="backLabel"
           :title="backLabel"
           @click="goBackToPortal"
@@ -1774,6 +1788,7 @@ onBeforeUnmount(() => {
                     :aria-invalid="banWordError ? 'true' : undefined"
                     :aria-describedby="banWordError ? 'ws-ban-word-error' : undefined"
                     placeholder="输入 2～20 字…"
+                    @input="banWordError = ''"
                     @keydown="onBanWordKeydown"
                   />
                   <button
@@ -2745,6 +2760,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
   height: 34px;
   padding: 0 10px;
   background: #f0f3f8;
@@ -3624,17 +3640,23 @@ onBeforeUnmount(() => {
   }
 }
 
-@media (max-width: 699px) {
-  .watch-settings-page {
-    padding: 0 0 20px;
+@media (max-width: 900px) {
+  .inline-input-pair,
+  .rule-link-grid {
+    grid-template-columns: 1fr;
   }
+}
+
+@media (max-width: 820px) {
   .setting-row {
     grid-template-columns: 1fr;
     gap: 8px;
   }
-  .inline-input-pair,
-  .rule-link-grid {
-    grid-template-columns: 1fr;
+}
+
+@media (max-width: 699px) {
+  .watch-settings-page {
+    padding: 0 0 20px;
   }
   .risk-word-confirm {
     flex-direction: column;

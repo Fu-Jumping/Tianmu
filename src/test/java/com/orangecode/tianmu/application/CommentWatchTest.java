@@ -2758,8 +2758,53 @@ class CommentWatchTest {
             for (int wave = 0; wave < 2; wave++) {
                 long concurrentActor = wave == 0 ? 2L : 1L;
                 if (wave == 1) {
-                    db.update("UPDATE comment_watch_creator_config SET preview_count_today=9, preview_date=?, last_preview_at=? WHERE user_id=1",
-                        java.time.LocalDate.now(ZoneOffset.UTC), LocalDateTime.now(ZoneOffset.UTC).minusSeconds(15));
+                    int wave1Attempts = 0;
+                    while (true) {
+                        wave1Attempts++;
+                        java.time.LocalDate utcStart = java.time.LocalDate.now(ZoneOffset.UTC);
+                        db.update("UPDATE comment_watch_creator_config SET preview_count_today=9, preview_date=?, last_preview_at=? WHERE user_id=1",
+                            utcStart, LocalDateTime.now(ZoneOffset.UTC).minusSeconds(15));
+                        var ready = new java.util.concurrent.CountDownLatch(4);
+                        var start = new java.util.concurrent.CountDownLatch(1);
+                        var succeeded = new java.util.concurrent.atomic.AtomicInteger(0);
+                        var throttled = new java.util.concurrent.atomic.AtomicInteger(0);
+                        var throttledMessages = new java.util.concurrent.ConcurrentLinkedQueue<String>();
+                        var unexpected = new AtomicReference<Throwable>();
+                        List<java.util.concurrent.Future<?>> futures = new java.util.ArrayList<>();
+                        for (int t = 0; t < 4; t++) {
+                            futures.add(pool.submit(() -> {
+                                ready.countDown();
+                                try {
+                                    start.await();
+                                    watch.previewConfig(concurrentActor, null);
+                                    succeeded.incrementAndGet();
+                                } catch (BusinessException be) {
+                                    if (be.getCode() == ErrorCode.OPERATION_ERROR.getCode()) {
+                                        throttled.incrementAndGet();
+                                        throttledMessages.add(be.getMessage());
+                                    } else {
+                                        unexpected.compareAndSet(null, be);
+                                    }
+                                } catch (Throwable err) {
+                                    unexpected.compareAndSet(null, err);
+                                }
+                            }));
+                        }
+                        ready.await();
+                        start.countDown();
+                        for (var f : futures) f.get();
+                        assertNull(unexpected.get());
+                        assertEquals(1, succeeded.get());
+                        assertEquals(3, throttled.get());
+                        if (java.time.LocalDate.now(ZoneOffset.UTC).equals(utcStart) || wave1Attempts >= 2) {
+                            assertEquals(10, db.queryForObject(
+                                "SELECT preview_count_today FROM comment_watch_creator_config WHERE user_id=1", Integer.class));
+                            assertTrue(throttledMessages.stream().allMatch(m -> m.contains("10 次上限")),
+                                "Wave-1 throttled calls must report daily 10 limit, got: " + throttledMessages);
+                            break;
+                        }
+                    }
+                    continue;
                 }
                 var ready = new java.util.concurrent.CountDownLatch(4);
                 var start = new java.util.concurrent.CountDownLatch(1);
@@ -3718,6 +3763,110 @@ class CommentWatchTest {
             exec.shutdownNow();
         }
         assertNull(unexpected.get(), "Concurrent creator/video/enable operations must never deadlock or fail unexpectedly");
+    }
+
+    @Test
+    void round5CoversTwoCreatorConcurrentSetEnabledLiveQuestionEmojiPausedCapAndPreviewPriority() {
+        // 1. Two distinct creators concurrently enabling watch on brand-new videos (zero InnoDB gap-lock deadlock)
+        db.update("INSERT INTO video(video_id,user_id,title,description,cover_url,duration,status,is_delete) VALUES (96,2,'Creator2Vid','Brief','/cover/96.jpg',60,2,0)");
+        db.update("INSERT INTO video_stats VALUES (96,0)");
+        db.update("INSERT INTO video(video_id,user_id,title,description,cover_url,duration,status,is_delete) VALUES (97,1,'Creator1Vid','Brief','/cover/97.jpg',60,2,0)");
+        db.update("INSERT INTO video_stats VALUES (97,0)");
+        var exec = java.util.concurrent.Executors.newFixedThreadPool(2);
+        var unexpected = new AtomicReference<Throwable>();
+        try {
+            for (int round = 0; round < 12; round++) {
+                var ready = new java.util.concurrent.CountDownLatch(2);
+                var start = new java.util.concurrent.CountDownLatch(1);
+                var f1 = exec.submit(() -> {
+                    ready.countDown();
+                    try {
+                        start.await();
+                        watch.setEnabled(1L, 97L, true);
+                    } catch (Throwable t) {
+                        unexpected.compareAndSet(null, t);
+                    }
+                });
+                var f2 = exec.submit(() -> {
+                    ready.countDown();
+                    try {
+                        start.await();
+                        watch.setEnabled(2L, 96L, true);
+                    } catch (Throwable t) {
+                        unexpected.compareAndSet(null, t);
+                    }
+                });
+                ready.await();
+                start.countDown();
+                f1.get();
+                f2.get();
+                if (round < 11) {
+                    db.update("DELETE FROM comment_watch_plan WHERE video_id IN (96, 97)");
+                }
+            }
+        } catch (Exception e) {
+            unexpected.compareAndSet(null, e);
+        } finally {
+            exec.shutdownNow();
+        }
+        assertNull(unexpected.get(), "Two-creator concurrent setEnabled(true) must never deadlock: " + unexpected.get());
+
+        // 2. Live process() forces QUESTION when comment contains ? / ？ / 🤔 even if model replies REPLY
+        watch.setEnabled(1L, 10L, true);
+        post(9501L, 2L, "讲得真好？");
+        post(9502L, 2L, "太强了\uD83E\uDD14");
+        db.update("UPDATE comment_watch_plan SET next_run_at=? WHERE video_id=10", past());
+        var qBatch = watch.claimReviewBatch(10L);
+        assertNotNull(qBatch);
+        watch.process(10L, qBatch, Map.of(
+            9501L, new CommentWatch.Suggestion(CommentWatch.SuggestionType.REPLY, "谢谢！", null, null),
+            9502L, new CommentWatch.Suggestion(CommentWatch.SuggestionType.REPLY, "感谢！", null, null)));
+        assertEquals("MANUAL", db.queryForObject("SELECT category FROM comment_watch_item WHERE comment_id=9501", String.class));
+        assertEquals("QUESTION", db.queryForObject("SELECT primary_reason FROM comment_watch_item WHERE comment_id=9501", String.class));
+        assertEquals("MANUAL", db.queryForObject("SELECT category FROM comment_watch_item WHERE comment_id=9502", String.class));
+        assertEquals("QUESTION", db.queryForObject("SELECT primary_reason FROM comment_watch_item WHERE comment_id=9502", String.class));
+
+        // 3. Re-enabling a PAUSED video whose merged persona exceeds 200 chars throws BusinessException
+        db.update("INSERT INTO video(video_id,user_id,title,description,cover_url,duration,status,is_delete) VALUES (98,1,'PausedCapVid','Brief','/cover/98.jpg',60,2,0)");
+        db.update("INSERT INTO video_stats VALUES (98,0)");
+        watch.setEnabled(1L, 98L, true);
+        watch.saveVideoConfig(1L, 98L, new CommentWatch.VideoConfigInput("COLLAB", "长".repeat(120), List.of("旧词甲", "旧词乙")));
+        watch.stopWatch(1L, 98L);
+        watch.saveCreatorConfig(1L, new CommentWatch.CreatorConfigInput(
+            "DIGITAL", "HUMOROUS", "老张评测室", "各位观众", List.of("LESS_EXCLAMATION", "NO_CS_CLICHE"),
+            "习惯".repeat(18), List.of(), List.of(),
+            "PHRASE_POOL", List.of(), List.of(), CommentWatchFastPath.DEFAULT_REPLY_POOL, false, false));
+        assertThrows(BusinessException.class, () -> watch.setEnabled(1L, 98L, true));
+
+        // 4. previewConfig SAFETY > QUESTION / UNDECIDED ban-word priority parity (RULE_DEMO & LIVE_MODEL)
+        var banPriorityReq = new CommentWatch.PreviewRequest(
+            "", "NEUTRAL", "", "大家", List.of(), "",
+            List.of(), List.of("收藏三连", "设备型号"),
+            "PHRASE_POOL", List.of(), List.of(), CommentWatchFastPath.DEFAULT_REPLY_POOL, false, false,
+            null, null, null, null);
+        db.update("DELETE FROM comment_watch_creator_config WHERE user_id=1");
+        var ruleRes = watch.previewConfig(1L, banPriorityReq);
+        assertEquals("SAFETY", ruleRes.samples().get(0).reasonCode());
+        assertEquals("BAN_WORD:收藏三连", ruleRes.samples().get(0).blockedBy());
+        assertEquals("SAFETY", ruleRes.samples().get(2).reasonCode());
+        assertEquals("BAN_WORD:设备型号", ruleRes.samples().get(2).blockedBy());
+
+        var mockModel = mock(CommentWatchModel.class);
+        when(mockModel.enabled()).thenReturn(true);
+        when(mockModel.suggestWithUsage(any(), any())).thenReturn(new CommentWatchModel.SuggestResult(
+            Map.of(
+                1L, new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, "UNDECIDED", null),
+                2L, new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, "SAFETY", null),
+                3L, new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, "QUESTION", null)),
+            List.of()));
+        var liveWatch = createService(mockModel, ZoneOffset.UTC);
+        db.update("UPDATE comment_watch_creator_config SET last_preview_at=? WHERE user_id=1",
+            LocalDateTime.now(ZoneOffset.UTC).minusSeconds(15));
+        var liveRes = liveWatch.previewConfig(1L, banPriorityReq);
+        assertEquals("SAFETY", liveRes.samples().get(0).reasonCode());
+        assertEquals("BAN_WORD:收藏三连", liveRes.samples().get(0).blockedBy());
+        assertEquals("SAFETY", liveRes.samples().get(2).reasonCode());
+        assertEquals("BAN_WORD:设备型号", liveRes.samples().get(2).blockedBy());
     }
 
     private CommentWatch createService() {
