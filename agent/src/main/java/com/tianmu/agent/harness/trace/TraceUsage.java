@@ -11,6 +11,8 @@ import java.util.concurrent.atomic.LongAdder;
 public final class TraceUsage {
     public static final ContextKey<TraceUsage> KEY = ContextKey.named("tianmu.trace.usage");
     public static final ContextKey<String> RUN_ID = ContextKey.named("tianmu.trace.run_id");
+    private final PrefixTracker prefix=new PrefixTracker();
+    public PrefixTracker prefix(){return prefix;}
     private final LongAdder input = new LongAdder(), output = new LongAdder(), calls = new LongAdder();
     private final LongAdder unreported = new LongAdder();
     private final LongAdder external = new LongAdder();

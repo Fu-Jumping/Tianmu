@@ -86,7 +86,14 @@ public final class AgentTypes {
                                Set<String> activeSkills, List<ToolResult> observations,
                                List<ToolDefinition> availableTools, int remainingSteps,
                                boolean finalizing, String systemDirective, PreparedRequest preparation, PreparedTask task, MemoryTypes.View memory, List<ToolExchange> exchanges, ReportTaskState reportState,
-                               CapabilityDirectory capabilities) {
+                               CapabilityDirectory capabilities, ModelInstructions instructions) {
+        public ModelContext(String message, LocalDate date, AccessScope scope, Set<String> skills, List<ToolResult> results,
+                            List<ToolDefinition> tools, int remaining, boolean finalizing, String directive,
+                            PreparedRequest preparation, PreparedTask task, MemoryTypes.View memory, List<ToolExchange> exchanges,
+                            ReportTaskState reportState, CapabilityDirectory capabilities) {
+            this(message, date, scope, skills, results, tools, remaining, finalizing, directive, preparation, task, memory,
+                    exchanges, reportState, capabilities, ModelInstructions.automatic());
+        }
         public ModelContext(String message, LocalDate date, AccessScope scope, Set<String> skills, List<ToolResult> results,
                             List<ToolDefinition> tools, int remaining, boolean finalizing, String directive,
                             PreparedRequest preparation, PreparedTask task, MemoryTypes.View memory, List<ToolExchange> exchanges, ReportTaskState reportState) {
@@ -122,10 +129,31 @@ public final class AgentTypes {
             availableTools = List.copyOf(availableTools);
             exchanges = List.copyOf(exchanges);
             capabilities = Objects.requireNonNull(capabilities);
+            instructions = Objects.requireNonNullElse(instructions, ModelInstructions.automatic());
+            if ((instructions.toolChoice() != ModelInstructions.ToolChoice.AUTO || instructions.parallelToolCalls())
+                    && (finalizing || availableTools.isEmpty()))
+                throw new AgentException("INVALID_DECISION", "Tool instructions need an active tool catalog");
+            if (instructions.toolChoice() == ModelInstructions.ToolChoice.REQUIRE_NAMED) {
+                String required = instructions.toolName();
+                if (availableTools.stream().noneMatch(tool -> tool.name().equals(required)))
+                    throw new AgentException("INVALID_DECISION", "Required tool is not exposed");
+            }
+        }
+        public ModelContext restrictTo(String name,ModelInstructions options) {
+            var allowed=availableTools.stream().filter(t->t.name().equals(name)).toList();
+            if(allowed.size()!=1 || finalizing || instructions.toolChoice()!=ModelInstructions.ToolChoice.AUTO)
+                throw new AgentException("INVALID_DECISION","Invalid tool restriction");
+            var directory=new CapabilityDirectory(capabilities.publicTools().stream().filter(t->t.name().equals(name)).toList(),List.of());
+            return new ModelContext(message,businessDate,scope,activeSkills,observations,allowed,remainingSteps,
+                    false,systemDirective,preparation,task,memory,exchanges,reportState,directory,options);
         }
         public ModelContext withCapabilities(CapabilityDirectory directory) {
             return new ModelContext(message,businessDate,scope,activeSkills,observations,availableTools,remainingSteps,
-                    finalizing,systemDirective,preparation,task,memory,exchanges,reportState,directory);
+                    finalizing,systemDirective,preparation,task,memory,exchanges,reportState,directory,instructions);
+        }
+        public ModelContext withInstructions(ModelInstructions value) {
+            return new ModelContext(message,businessDate,scope,activeSkills,observations,availableTools,remainingSteps,
+                    finalizing,systemDirective,preparation,task,memory,exchanges,reportState,capabilities,value);
         }
     }
     public record ToolExchange(ToolCall call,ToolResult result) {}

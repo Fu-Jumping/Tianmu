@@ -11,6 +11,7 @@ public enum SpanType {
         return switch (name) {
             case "agent.preparation" -> PRE_ROUTE;
             case "agent.prepare.validate" -> CLARIFICATION_CHECK;
+            case "agent.prepare.joint" -> QUERY_UNDERSTANDING;
             case "agent.prepare.clarification" -> CLARIFICATION_CHECK;
             case "agent.prepare.readiness" -> TASK_READINESS;
             case "agent.prepare.merge" -> PREPARATION_MERGE;

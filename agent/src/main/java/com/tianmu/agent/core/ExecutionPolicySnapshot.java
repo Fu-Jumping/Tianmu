@@ -30,11 +30,22 @@ public record ExecutionPolicySnapshot(String schemaVersion,String semanticsVersi
     public record Context(int maxInputBytes,int maxHistoryBytes,int recentMessages,int recentBytes,
             String envelopeVersion,String projectionVersion,String slotPolicyVersion,
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-            VideoContent.Sampling videoSampling) {
+            VideoContent.Sampling videoSampling,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) AdaptivePolicy adaptive) {
         public Context(int maxInputBytes,int maxHistoryBytes,int recentMessages,int recentBytes,
-                String envelopeVersion,String projectionVersion,String slotPolicyVersion) {
-            this(maxInputBytes,maxHistoryBytes,recentMessages,recentBytes,envelopeVersion,projectionVersion,slotPolicyVersion,null);
+                       String envelopeVersion,String projectionVersion,String slotPolicyVersion) {
+            this(maxInputBytes,maxHistoryBytes,recentMessages,recentBytes,envelopeVersion,projectionVersion,slotPolicyVersion,null,null);
         }
+        public Context(int maxInputBytes,int maxHistoryBytes,int recentMessages,int recentBytes,
+                       String envelopeVersion,String projectionVersion,String slotPolicyVersion,VideoContent.Sampling videoSampling) {
+            this(maxInputBytes,maxHistoryBytes,recentMessages,recentBytes,envelopeVersion,projectionVersion,slotPolicyVersion,videoSampling,null);
+        }
+        public static final String OPTIMIZED_PROJECTION = "chat_native_v11";
+        public static final String PLANNED_PROJECTION = "chat_native_v10";
+        public static boolean scoped(String projection){
+            return SCOPED_PROJECTION.equals(projection) || PLANNED_PROJECTION.equals(projection) || OPTIMIZED_PROJECTION.equals(projection);
+        }
+        public static final String SCOPED_PROJECTION = "chat_native_v9";
         public static final String LEGACY_PROJECTION = "chat_native_v1";
         public static final String PREVIOUS_PROJECTION = "chat_native_v2";
         public static final String DATE_TAIL_PROJECTION = "chat_native_v3";
@@ -48,7 +59,7 @@ public record ExecutionPolicySnapshot(String schemaVersion,String semanticsVersi
             return STABLE_TOOL_ORDER_PROJECTION.equals(projection) || usesCompactPreparation(projection);
         }
         public static boolean usesCompactPreparation(String projection) {
-            return PREVIOUS_COMPACT_PROJECTION.equals(projection) || CURRENT_PROJECTION.equals(projection);
+            return PREVIOUS_COMPACT_PROJECTION.equals(projection) || CURRENT_PROJECTION.equals(projection) || scoped(projection);
         }
     }
     public record Business(long reportWindowMillis,String conditionsVersion,String completionVersion,Map<String,String> resources) {
@@ -72,12 +83,27 @@ public record ExecutionPolicySnapshot(String schemaVersion,String semanticsVersi
         return new ExecutionPolicySnapshot(schemaVersion,semanticsVersion,calculatedHash(),acceptedAt,initialDeadline,effectiveDeadline,windowReason,foreground,timeouts,context,business,model);
     }
     public void verify() {
-        if(!"1".equals(schemaVersion) || !"agent-execution-v1".equals(semanticsVersion)
+        var features=context.adaptive();
+        boolean scoped=features!=null && features.projection()==AdaptivePolicy.Projection.SCOPED;
+        boolean tuned=features!=null && features.tuning()!=null;
+        boolean planned=tuned && features.response()!=null;
+        boolean optimized=planned && features.response().performance()!=null;
+        boolean calls=optimized && features.response().performance().calls()!=null;
+        if(!(features==null ? "1".equals(schemaVersion) && "agent-execution-v1".equals(semanticsVersion)
+                : (calls ? "6".equals(schemaVersion) && "agent-execution-v6".equals(semanticsVersion)
+                         : optimized ? "5".equals(schemaVersion) && "agent-execution-v5".equals(semanticsVersion)
+                : planned ? "4".equals(schemaVersion) && "agent-execution-v4".equals(semanticsVersion)
+                         : tuned ? "3".equals(schemaVersion) && "agent-execution-v3".equals(semanticsVersion)
+                         : "2".equals(schemaVersion) && "agent-execution-v2".equals(semanticsVersion))
+                && (!timeouts.deterministicRouting() || features.routing()==AdaptivePolicy.Routing.LEGACY))
+                || scoped!=Context.scoped(context.projectionVersion())
+                || optimized!=Context.OPTIMIZED_PROJECTION.equals(context.projectionVersion())
+                || (planned && !optimized)!=Context.PLANNED_PROJECTION.equals(context.projectionVersion())
                 || !"analysis-turns-v1".equals(foreground.turnRuleVersion()) || !"1.0".equals(context.envelopeVersion())
                 || !(Context.LEGACY_PROJECTION.equals(context.projectionVersion())
                      || Context.PREVIOUS_PROJECTION.equals(context.projectionVersion())
                      || Context.usesDateTail(context.projectionVersion()))
-                || !"slots-v1".equals(context.slotPolicyVersion())
+                || !(calls?"slots-v6":optimized?"slots-v5":planned?"slots-v4":tuned?"slots-v3":scoped?"slots-v2":"slots-v1").equals(context.slotPolicyVersion())
                 || !"conditions-v1".equals(business.conditionsVersion()) || !"completion-v1".equals(business.completionVersion())
                 || !"chat-native-v1".equals(model.adapterVersion()))throw new AgentException("POLICY_VERSION_UNAVAILABLE","Execution policy version is unavailable");
         if(!Objects.equals(contentHash,calculatedHash()) || !initialDeadline.isAfter(acceptedAt) || !effectiveDeadline.isAfter(acceptedAt)

@@ -23,6 +23,16 @@ public class ModelBudget {
     }
     public synchronized com.tianmu.agent.core.PendingOperation.Budget snapshot(){return new com.tianmu.agent.core.PendingOperation.Budget(limit,reservation,charged,reported,unknown,exhausted);}
 
+    /** This is an advisory check only. The actual payload still goes through atomic reserve. */
+    public synchronized boolean canRetryWithHeadroom() {
+        return !exhausted && unknown==0 && (limit==0 || (limit-charged)/2>=reservation);
+    }
+    /** Advisory only. Unknown usage keeps its reservation and disables optional expansion. */
+    public synchronized boolean canExpand(long estimate) {
+        if (estimate < 0 || exhausted || unknown != 0) return false;
+        return limit == 0 || (charged <= limit && Math.max(estimate,reservation) <= limit - charged);
+    }
+
     protected synchronized long reserve(long estimate, Runnable beforeDispatch) {
         long reserved=Math.max(reservation,estimate);
         if (exhausted || limit > 0 && (charged > limit || reserved > limit - charged))
