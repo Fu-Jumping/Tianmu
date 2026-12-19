@@ -310,8 +310,8 @@ class CreatorWorkspaceTest {
         var commentFb = enabledCreator.feedback(1, "COMMENT", 1, 11L, "all", null).items().get(0);
         assertEquals(shCommentTime.atZone(shZone).toInstant().toString(), commentFb.createdAt());
 
-        // 3. status(2->0), deleteFeedback("COMMENT"), and deleteVideo each cascade-invalidate watch items
-        db.update("INSERT INTO video(video_id,user_id,title,duration,status) VALUES (14,1,'withdraw_v',60,2),(15,1,'delete_v',60,2)");
+        // 3. status(2->0), deleteFeedback("COMMENT"), and deleteVideo each cascade-invalidate watch items and advance CST update_time
+        db.update("INSERT INTO video(video_id,user_id,title,duration,status,update_time) VALUES (14,1,'withdraw_v',60,2,?),(15,1,'delete_v',60,2,?)", shPast, shPast);
         db.update("INSERT INTO video_stats(video_id,comment_count) VALUES (14,2),(15,1)");
         db.update("UPDATE user_stats SET video_count=3 WHERE user_id=1");
         db.update("INSERT INTO comment_watch_plan(video_id,owner_id,state,started_at,ends_at,next_run_at) VALUES (14,1,'ACTIVE',?,?,?),(15,1,'ACTIVE',?,?,?)",
@@ -329,11 +329,19 @@ class CreatorWorkspaceTest {
         txTemplate.executeWithoutResult(s -> enabledCreator.status(1, 14, 2, 0));
         assertEquals("STOPPED", db.queryForObject("SELECT state FROM comment_watch_plan WHERE video_id=14", String.class));
         assertEquals("INVALID", db.queryForObject("SELECT state FROM comment_watch_item WHERE comment_id=712", String.class));
+        var statusUpdatedAt = db.queryForObject("SELECT update_time FROM video WHERE video_id=14", java.time.LocalDateTime.class);
+        assertNotNull(statusUpdatedAt);
+        assertTrue(statusUpdatedAt.isAfter(java.time.LocalDateTime.now(shZone).minusSeconds(30)),
+            "status update_time must advance to current Asia/Shanghai wall-clock, got " + statusUpdatedAt);
 
         // deleteVideo stops plan 15 and invalidates 715
         txTemplate.executeWithoutResult(s -> enabledCreator.deleteVideo(1, 15));
         assertEquals("STOPPED", db.queryForObject("SELECT state FROM comment_watch_plan WHERE video_id=15", String.class));
         assertEquals("INVALID", db.queryForObject("SELECT state FROM comment_watch_item WHERE comment_id=715", String.class));
+        var delUpdatedAt = db.queryForObject("SELECT update_time FROM video WHERE video_id=15", java.time.LocalDateTime.class);
+        assertNotNull(delUpdatedAt);
+        assertTrue(delUpdatedAt.isAfter(java.time.LocalDateTime.now(shZone).minusSeconds(30)),
+            "deleteVideo update_time must advance to current Asia/Shanghai wall-clock, got " + delUpdatedAt);
     }
 
     @Test void feedbackReturnsVideoStatusAndScopesAuthorRepliesByVideoId() {

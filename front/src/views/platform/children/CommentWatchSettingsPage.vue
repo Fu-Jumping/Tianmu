@@ -162,12 +162,19 @@ const INVALID_TRIGGER_CHAR_PATTERN = /[\s\p{Z}\p{P}\p{S}?？]/u;
 
 const loading = ref(false);
 const configLoaded = ref(false);
+const watchAvailable = ref(true);
 const saving = ref(false);
 const previewing = ref(false);
 const loadError = ref("");
 const actionError = ref("");
 const toasts = ref([]);
 const livePoliteAnnouncement = ref("");
+let pendingRemoteConfigSync = false;
+
+const backLabel = computed(() => {
+  const from = String(router?.currentRoute?.value?.query?.from || "").trim();
+  return from === "watch" ? "返回 AI 值守中心" : "返回评论管理";
+});
 
 const builtinPraiseWords = ref([...DEFAULT_BUILTIN_PRAISE_WORDS]);
 const defaultReplyPool = ref([...DEFAULT_REPLY_POOL]);
@@ -456,7 +463,7 @@ const conflict3Info = computed(() => {
       return {
         fieldLabel: f.label,
         matchedWord: hit,
-        message: `${f.label}疑似含问价或联系方式引导词「${hit}」，系统安全规则仍会拦截外链与联系方式并将提问转交人工。`,
+        message: `${f.label}疑似包含问价或引导私聊词汇「${hit}」，安全守门程序仍会将提问与联系方式转交人工`,
       };
     }
   }
@@ -468,7 +475,7 @@ const conflict3Info = computed(() => {
         matchedWord: serverHit.matchedWord || "",
         message:
           serverHit.message ||
-          "账号人设疑似含问价或联系方式引导词，系统安全规则仍会拦截外链与联系方式并将提问转交人工。",
+          "账号人设疑似包含问价或引导私聊词汇，安全守门程序仍会将提问与联系方式转交人工",
       };
     }
   }
@@ -566,6 +573,9 @@ function sampleTagInfo(sample) {
 }
 
 function sampleFallbackLine(sample) {
+  if (sample.blockedBy === "QUESTION_SAFETY_LOCK_OVERRIDE" || sample.blockedBy === "FALLBACK_SAFETY_LOCK") {
+    return `→ 转人工 · 含提问（${getPreviewBlockerLabel(sample.blockedBy)}）`;
+  }
   if (sample.reasonCode === "SAFETY") {
     const label = formatGuardBlockerLabel(sample.blockedBy);
     return label
@@ -573,12 +583,6 @@ function sampleFallbackLine(sample) {
       : "→ 转人工 · 安全/禁答词拦截";
   }
   if (sample.reasonCode === "QUESTION") {
-    if (
-      sample.blockedBy === "QUESTION_SAFETY_LOCK_OVERRIDE" ||
-      sample.blockedBy === "FALLBACK_SAFETY_LOCK"
-    ) {
-      return `→ 转人工 · 含提问（${getPreviewBlockerLabel(sample.blockedBy)}）`;
-    }
     return "→ 转人工 · 含提问";
   }
   return "→ 转人工处理";
@@ -603,6 +607,7 @@ function applyServerMetadataOnly(d) {
 
 function applyServerConfig(d) {
   if (!d || typeof d !== "object") return;
+  watchAvailable.value = d.available !== false;
   if (Array.isArray(d.builtinPraiseWords) && d.builtinPraiseWords.length > 0) {
     builtinPraiseWords.value = d.builtinPraiseWords.map(String);
   }
@@ -673,6 +678,8 @@ function resetUserScopedState() {
   previewController = null;
   metaSyncController = null;
   configLoaded.value = false;
+  watchAvailable.value = true;
+  pendingRemoteConfigSync = false;
   saving.value = false;
   previewing.value = false;
   formDirty.value = false;
@@ -749,6 +756,7 @@ async function loadConfig() {
   } finally {
     if (seq === loadSeq) {
       loading.value = false;
+      flushPendingRemoteConfigSync();
     }
   }
 }
@@ -825,22 +833,33 @@ function onSingleLineInputEnter(event) {
   event.preventDefault();
 }
 
+function focusBanWordInput() {
+  nextTick(() => {
+    banWordInputRef.value?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    banWordInputRef.value?.focus?.();
+  });
+}
+
 function confirmAddBanWord() {
   if (hasControlChars(banWordInput.value)) {
     banWordError.value = "自定义禁答词不可包含控制字符";
+    focusBanWordInput();
     return false;
   }
   const val = collapseSpaces(banWordInput.value);
   if (val.length < 2 || val.length > 20) {
     banWordError.value = "自定义禁答词需为 2～20 个字";
+    focusBanWordInput();
     return false;
   }
   if (form.customBanWords.length >= 20) {
     banWordError.value = "自定义禁答词最多 20 个";
+    focusBanWordInput();
     return false;
   }
   if (form.customBanWords.some((w) => w.toLowerCase() === val.toLowerCase())) {
     banWordError.value = "该禁答词已存在";
+    focusBanWordInput();
     return false;
   }
   form.customBanWords.push(val);
@@ -867,6 +886,15 @@ function confirmAddBanWord() {
 function removeBanWord(index) {
   form.customBanWords.splice(index, 1);
   markPromptDirty();
+  nextTick(() => {
+    const removeBtns = banWordsComposerRef.value?.querySelectorAll?.(".token-remove");
+    if (removeBtns && removeBtns.length > 0) {
+      const target = removeBtns[Math.min(index, removeBtns.length - 1)];
+      target?.focus?.();
+    } else {
+      addBanWordBtnRef.value?.focus?.();
+    }
+  });
 }
 
 // Modal 1: Trigger Wordlist Management
@@ -1095,14 +1123,33 @@ function savePhrasePoolModal() {
 function emitConfigUpdate() {
   selfEmittingConfigUpdate = true;
   try {
-    notifyCommentWatchUpdated();
+    notifyCommentWatchUpdated("config");
   } finally {
     selfEmittingConfigUpdate = false;
   }
 }
 
+function flushPendingRemoteConfigSync() {
+  if (!pendingRemoteConfigSync || unmounted || !user.isLogin) return;
+  if (saving.value || previewing.value || loading.value) return;
+  pendingRemoteConfigSync = false;
+  if (formDirty.value || wordlistModalOpen.value || phrasePoolModalOpen.value || addingBanWord.value) {
+    remoteConfigUpdated.value = true;
+    return;
+  }
+  silentReloadConfig();
+}
+
 async function silentReloadConfig() {
-  if (unmounted || !user.isLogin || saving.value || previewing.value || loading.value) return;
+  if (unmounted || !user.isLogin) return;
+  if (saving.value || previewing.value || loading.value) {
+    pendingRemoteConfigSync = true;
+    return;
+  }
+  if (wordlistModalOpen.value || phrasePoolModalOpen.value || addingBanWord.value) {
+    remoteConfigUpdated.value = true;
+    return;
+  }
   metaSyncController?.abort();
   const syncCtrl = new AbortController();
   metaSyncController = syncCtrl;
@@ -1114,8 +1161,17 @@ async function silentReloadConfig() {
       authUserId: user.user?.userId,
     });
     if (unmounted || seq !== loadSeq || metaSyncController !== syncCtrl) return;
-    if (saving.value || previewing.value) return;
-    if (formDirty.value || editSeq !== startEditSeq) {
+    if (saving.value || previewing.value) {
+      pendingRemoteConfigSync = true;
+      return;
+    }
+    if (
+      formDirty.value ||
+      editSeq !== startEditSeq ||
+      wordlistModalOpen.value ||
+      phrasePoolModalOpen.value ||
+      addingBanWord.value
+    ) {
       remoteConfigUpdated.value = true;
       return;
     }
@@ -1167,19 +1223,19 @@ async function handleRunPreview() {
       previewRemainingToday.value = Math.max(0, previewRemainingToday.value - 1);
     }
     setPreviewCooldown(typeof d.cooldownSeconds === "number" ? d.cooldownSeconds : 10);
-    if (editSeq !== runEditSeq) {
-      previewStale.value = true;
-      pushToast("配置在试跑途中已改动，可冷却结束后重新试跑");
-      return;
-    }
+    const modifiedMidRun = editSeq !== runEditSeq;
     previewHasRun.value = true;
-    previewStale.value = false;
+    previewStale.value = modifiedMidRun;
     previewMode.value = String(d.mode || "RULE_DEMO");
     previewNotice.value = String(d.notice || "");
     if (Array.isArray(d.samples)) {
       previewSamples.value = d.samples;
     }
-    pushToast(`已完成 3 条样例试跑（今日剩余 ${previewRemainingToday.value} / 10 次）`);
+    if (modifiedMidRun) {
+      pushToast("配置在试跑途中已改动，当前展示修改前结果，可冷却结束后重新试跑");
+    } else {
+      pushToast(`已完成 3 条样例试跑（今日剩余 ${previewRemainingToday.value} / 10 次）`);
+    }
   } catch (err) {
     if (!isAbortError(err) && seq === loadSeq) {
       const msg = extractRequestError(err, "试跑失败，请稍后重试");
@@ -1200,6 +1256,7 @@ async function handleRunPreview() {
   } finally {
     if (seq === loadSeq && previewController === controller) {
       previewing.value = false;
+      flushPendingRemoteConfigSync();
     }
   }
 }
@@ -1244,6 +1301,7 @@ async function handleSave() {
   } finally {
     if (seq === loadSeq && saveController === controller) {
       saving.value = false;
+      flushPendingRemoteConfigSync();
     }
   }
 }
@@ -1278,7 +1336,7 @@ function handleDocumentKeydown(event) {
   } else if (phrasePoolModalOpen.value) {
     event.preventDefault();
     closePhrasePoolModal();
-  } else if (addingBanWord.value) {
+  } else if (addingBanWord.value && !saving.value) {
     event.preventDefault();
     cancelAddBanWord({ restoreFocus: true });
   }
@@ -1302,15 +1360,26 @@ watch(
 
 onMounted(() => {
   unmounted = false;
-  unsubscribeWatch = subscribeCommentWatchUpdates(() => {
-    if (selfEmittingConfigUpdate || unmounted || !user.isLogin) return;
-    if (saving.value || previewing.value || loading.value) return;
-    if (!formDirty.value) {
-      silentReloadConfig();
-    } else {
-      remoteConfigUpdated.value = true;
-    }
-  });
+  unsubscribeWatch = subscribeCommentWatchUpdates(
+    () => {
+      if (selfEmittingConfigUpdate || unmounted || !user.isLogin) return;
+      if (saving.value || previewing.value || loading.value) {
+        pendingRemoteConfigSync = true;
+        return;
+      }
+      if (
+        !formDirty.value &&
+        !wordlistModalOpen.value &&
+        !phrasePoolModalOpen.value &&
+        !addingBanWord.value
+      ) {
+        silentReloadConfig();
+      } else {
+        remoteConfigUpdated.value = true;
+      }
+    },
+    { topics: ["config"] }
+  );
   if (typeof document !== "undefined") {
     document.addEventListener("keydown", handleDocumentKeydown);
   }
@@ -1350,8 +1419,8 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="btn btn-icon"
-          aria-label="返回评论管理"
-          title="返回评论管理"
+          :aria-label="backLabel"
+          :title="backLabel"
           @click="goBackToPortal"
         >
           <svg
@@ -1370,12 +1439,13 @@ onBeforeUnmount(() => {
         </button>
         <h1 class="ws-page-title">AI 值守设置</h1>
         <span class="tag tag-gray">账号默认配置</span>
+        <span v-if="formDirty && watchAvailable" class="tag tag-amber">有未保存修改</span>
       </div>
     </div>
 
     <div v-if="loadError" class="ws-error-banner" role="alert">
       <span>{{ loadError }}</span>
-      <button type="button" class="btn btn-sm" @click="loadConfig">重试</button>
+      <button type="button" class="btn btn-sm" :disabled="loading" @click="loadConfig">重试</button>
     </div>
 
     <div
@@ -1401,6 +1471,13 @@ onBeforeUnmount(() => {
 
     <div v-else-if="loading" class="ws-loading-box" role="status">
       正在加载 AI 值守配置…
+    </div>
+
+    <div v-else-if="configLoaded && !watchAvailable" class="ws-loading-box ws-auth-box" role="status">
+      <p class="ws-auth-msg">此站点尚未启用评论值守</p>
+      <button type="button" class="btn btn-primary btn-sm ws-auth-link" @click="goBackToPortal">
+        {{ backLabel }}
+      </button>
     </div>
 
     <div v-else-if="configLoaded" class="settings-workspace">
@@ -1862,7 +1939,7 @@ onBeforeUnmount(() => {
           </span>
         </div>
 
-        <div class="preview-sample-list">
+        <div class="preview-sample-list" aria-live="polite">
           <div
             v-for="(sample, idx) in displaySamples"
             :key="`sample-${idx}`"
@@ -1896,6 +1973,14 @@ onBeforeUnmount(() => {
 
         <div v-if="actionError" class="conflict-box hard-red" role="alert">
           <span>{{ actionError }}</span>
+          <button
+            type="button"
+            class="btn btn-sm"
+            aria-label="关闭错误提示"
+            @click="actionError = ''"
+          >
+            关闭
+          </button>
         </div>
 
         <div class="preview-panel-footer">
@@ -2266,7 +2351,9 @@ onBeforeUnmount(() => {
 .ws-title-wrap {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 8px 10px;
 }
 
 .ws-page-title {
@@ -2957,6 +3044,7 @@ onBeforeUnmount(() => {
 }
 
 .preview-mode-notice.is-override-warn {
+  flex: 1 1 100%;
   padding: 6px 9px;
   border-radius: 6px;
   background: var(--red-soft);

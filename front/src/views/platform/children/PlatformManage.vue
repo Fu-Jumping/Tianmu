@@ -20,6 +20,7 @@ import { mediaUrl } from "@/lib/media";
 import {
   extractRequestError,
   fetchCommentWatchPendingImpact,
+  fetchCommentWatchVideos,
   formatRemainingHours,
   isAbortError,
   isImeComposing,
@@ -39,6 +40,7 @@ const page = ref(1);
 const hasMore = ref(false);
 const busy = ref(false);
 const error = ref("");
+const watchAvailable = ref(true);
 const editing = ref(null);
 const statusFilter = ref("all");
 const impactWarning = ref(null);
@@ -113,15 +115,26 @@ async function load() {
             ...(activeStatusParam() !== undefined ? { status: activeStatusParam() } : {}),
           }
         : { page: page.value, source: props.kind };
-    const result = await request({
+    const mainReq = request({
       url: props.kind === "videos" ? "/creator/videos" : "/creator/feedback",
       params,
       signal: controller.signal,
       authUserId: users.user?.userId,
     });
+    const overviewReq =
+      props.kind === "videos"
+        ? fetchCommentWatchVideos({
+            signal: controller.signal,
+            authUserId: users.user?.userId,
+          }).catch(() => null)
+        : Promise.resolve(null);
+    const [result, overviewRes] = await Promise.all([mainReq, overviewReq]);
     if (version === generation) {
       items.value = Array.isArray(result?.data?.items) ? result.data.items : [];
       hasMore.value = Boolean(result?.data?.hasMore);
+      if (props.kind === "videos" && overviewRes?.data && typeof overviewRes.data.available === "boolean") {
+        watchAvailable.value = overviewRes.data.available;
+      }
     }
   } catch (failure) {
     if (!isAbortError(failure) && version === generation) {
@@ -626,7 +639,10 @@ onBeforeUnmount(() => {
               >
             </div>
             <div class="manuscript-watch">
-              <template v-if="item.status === 2">
+              <template v-if="item.status === 2 && !watchAvailable">
+                <span class="watch-not-applicable">—</span>
+              </template>
+              <template v-else-if="item.status === 2">
                 <button
                   v-if="!item.watchState || item.watchState === 'NONE' || item.watchState === 'STOPPED'"
                   type="button"
@@ -773,6 +789,7 @@ onBeforeUnmount(() => {
           maxlength="255"
           required
           placeholder="给视频起个标题"
+          @keydown.enter="isImeComposing($event) && $event.preventDefault()"
         />
         <label for="creator-edit-desc">简介</label>
         <textarea
@@ -922,6 +939,7 @@ onBeforeUnmount(() => {
   border-radius: 5px;
   padding: 5px 12px;
   cursor: pointer;
+  white-space: nowrap;
 }
 .status-seg-btn:hover {
   background: rgba(255, 255, 255, 0.72);

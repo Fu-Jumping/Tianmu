@@ -6,6 +6,30 @@ DROP PROCEDURE IF EXISTS migrate_comment_watch_p1$$
 CREATE PROCEDURE migrate_comment_watch_p1()
 BEGIN
   IF NOT EXISTS (
+    SELECT 1 FROM information_schema.tables
+    WHERE table_schema = DATABASE()
+      AND table_name = 'comment_watch_item'
+  ) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Missing table comment_watch_item in target database';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.tables
+    WHERE table_schema = DATABASE()
+      AND table_name = 'comment_watch_plan'
+  ) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Missing table comment_watch_plan in target database';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.tables
+    WHERE table_schema = DATABASE()
+      AND table_name = 'comment'
+  ) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Missing table comment in target database';
+  END IF;
+
+  IF NOT EXISTS (
     SELECT 1 FROM information_schema.columns
     WHERE table_schema = DATABASE()
       AND table_name = 'comment_watch_item'
@@ -59,14 +83,6 @@ BEGIN
       AND column_name = 'video_ban_words'
   ) THEN
     ALTER TABLE comment_watch_plan ADD COLUMN video_ban_words VARCHAR(300) NULL;
-  END IF;
-
-  IF NOT EXISTS (
-    SELECT 1 FROM information_schema.tables
-    WHERE table_schema = DATABASE()
-      AND table_name = 'comment'
-  ) THEN
-    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Missing table comment in target database';
   END IF;
 
   IF NOT EXISTS (

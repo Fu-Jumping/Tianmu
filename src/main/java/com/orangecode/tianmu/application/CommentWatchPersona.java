@@ -176,6 +176,8 @@ public final class CommentWatchPersona {
     private static final Pattern GUIDE_INQUIRY_WORDS_PATTERN = Pattern.compile(
         "(问价|多少钱|私信|私聊|报价|联系我|价格|优惠|主页链接|点链接|进群|扫码)",
         Pattern.CASE_INSENSITIVE);
+    private static final Pattern GUIDE_INQUIRY_NEGATION_PREFIX = Pattern.compile(
+        "(?:不回答|不谈|不聊|不回复|不提供|不接受|别问|不要问|请勿|禁止|严禁)[^，。！？；：:,.!?\\n]{0,4}$");
 
     private static final int DB_JSON_POOL_MAX_LEN = 600;
     private static final int DB_JSON_CUSTOM_BAN_MAX_LEN = 600;
@@ -596,7 +598,8 @@ public final class CommentWatchPersona {
                 .filter(w -> !CommentWatchGuard.isPromptInjectionAttempt(w))
                 .toList());
         String merged = CommentWatchGuard.sanitizeContext(buildRawMergedPersona(safeAcc, safeVid), PROMPT_CHARS_LIMIT);
-        if (!CommentWatchGuard.isPromptInjectionAttempt(merged)) {
+        if (!CommentWatchGuard.isPromptInjectionAttempt(merged)
+                && !isCrossFieldFreeTextInjection(safeAcc, safeVid)) {
             return merged;
         }
         // Fallback 1: if split ban words concatenated into an injection pattern, omit ban words from prompt
@@ -610,7 +613,8 @@ public final class CommentWatchPersona {
             safeVid.videoStance(), safeVid.videoContextNote(), List.of());
         String withoutBanWords = CommentWatchGuard.sanitizeContext(
             buildRawMergedPersona(noBanAcc, noBanVid), PROMPT_CHARS_LIMIT);
-        if (!CommentWatchGuard.isPromptInjectionAttempt(withoutBanWords)) {
+        if (!CommentWatchGuard.isPromptInjectionAttempt(withoutBanWords)
+                && !isCrossFieldFreeTextInjection(noBanAcc, noBanVid)) {
             return withoutBanWords;
         }
         // Fallback 2: if cross-field free-text concatenation tripped injection detection, drop free-text fields.
@@ -761,6 +765,24 @@ public final class CommentWatchPersona {
                 null));
         }
 
+        if (!vid.videoBanWords().isEmpty()) {
+            List<String> effectivePool = (acc.fastPraiseReplyPool() == null || acc.fastPraiseReplyPool().isEmpty())
+                ? CommentWatchFastPath.DEFAULT_REPLY_POOL
+                : acc.fastPraiseReplyPool();
+            for (int i = 0; i < effectivePool.size(); i++) {
+                String hit = CommentWatchGuard.findMatchedBanWord(effectivePool.get(i), vid.videoBanWords());
+                if (hit != null) {
+                    conflicts.add(new ConflictItem(
+                        CONFLICT_2_POOL_VS_BAN,
+                        SEVERITY_WARNING,
+                        "本片临时禁答词「" + hit + "」命中账号回复短语池第 " + (i + 1)
+                            + " 句，本视频纯夸赞将绕过短语池改走模型判断",
+                        i,
+                        hit));
+                }
+            }
+        }
+
         String guideHit = findGuideInquiryKeyword(vid.videoContextNote());
         if (guideHit != null) {
             conflicts.add(new ConflictItem(
@@ -809,15 +831,55 @@ public final class CommentWatchPersona {
         }
         String canonical = CommentWatchGuard.canonicalizeForSafety(text);
         var matcher = GUIDE_INQUIRY_WORDS_PATTERN.matcher(canonical);
-        if (matcher.find()) {
+        while (matcher.find()) {
+            String before = canonical.substring(Math.max(0, matcher.start() - 10), matcher.start());
+            if (GUIDE_INQUIRY_NEGATION_PREFIX.matcher(before).find()) {
+                continue;
+            }
             return matcher.group(1);
         }
         String compact = CommentWatchGuard.compactForTokenMatch(canonical);
         var compactMatcher = GUIDE_INQUIRY_WORDS_PATTERN.matcher(compact);
-        if (compactMatcher.find()) {
+        while (compactMatcher.find()) {
+            String before = compact.substring(Math.max(0, compactMatcher.start() - 10), compactMatcher.start());
+            if (GUIDE_INQUIRY_NEGATION_PREFIX.matcher(before).find()) {
+                continue;
+            }
             return compactMatcher.group(1);
         }
         return CommentWatchGuard.findContactOrUrlMatch(canonical);
+    }
+
+    static boolean isCrossFieldFreeTextInjection(NormalizedAccountConfig account, NormalizedVideoConfig video) {
+        List<String> raw = new ArrayList<>(4);
+        List<String> formatted = new ArrayList<>(4);
+        if (account != null) {
+            if (!account.selfCall().isEmpty()) {
+                raw.add(account.selfCall());
+                formatted.add("自称:" + account.selfCall());
+            }
+            if (!account.audienceCall().isEmpty()) {
+                raw.add(account.audienceCall());
+                formatted.add("称观众:" + account.audienceCall());
+            }
+            if (!account.extraHabit().isEmpty()) {
+                raw.add(account.extraHabit());
+                formatted.add("习惯:" + account.extraHabit());
+            }
+        }
+        if (video != null && !video.videoContextNote().isEmpty()) {
+            raw.add(video.videoContextNote());
+            formatted.add("背景:" + video.videoContextNote());
+        }
+        return raw.size() >= 2
+            && (CommentWatchGuard.isPromptInjectionAttempt(String.join(" ", raw))
+                || CommentWatchGuard.isPromptInjectionAttempt(String.join("；", formatted)));
+    }
+
+    static void rejectCrossFieldFreeTextInjection(NormalizedAccountConfig account, NormalizedVideoConfig video) {
+        if (isCrossFieldFreeTextInjection(account, video)) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "人设与单视频背景组合包含不允许的系统指令覆盖内容");
+        }
     }
 
     private static void rejectCrossFieldFreeTextInjection(NormalizedAccountConfig normalized) {
@@ -1000,7 +1062,10 @@ public final class CommentWatchPersona {
             return "";
         }
         String noCtrl = CONTROL_CHARS.matcher(value).replaceAll("");
-        String noInvisible = CommentWatchGuard.stripInvisible(noCtrl).replace('\u00A0', ' ');
+        String noInvisible = CommentWatchGuard.stripInvisible(noCtrl)
+            .replace('\u00A0', ' ')
+            .replace('\u2007', ' ')
+            .replace('\u202F', ' ');
         return WHITESPACE.matcher(noInvisible).replaceAll(" ").strip();
     }
 

@@ -5,7 +5,7 @@
         <div class="left-block">
           <router-link to="/platform/manuscripts" class="creator-brand"
             ><strong>EchoFrame</strong><span>创作中心</span></router-link
-          ><router-link to="/" class="entry"
+          ><router-link to="/" class="entry" aria-label="返回主站" title="返回主站"
             ><ArrowLeft aria-hidden="true" /><span class="entry-text"
               >返回主站</span
             ></router-link
@@ -331,8 +331,10 @@ export default {
     async handleLogout() {
       if (this.loggingOut) return;
       this.loggingOut = true;
+      const actor = this.user?.userId;
       try {
-        const res = await fetchLogout(this.user?.userId);
+        const res = await fetchLogout(actor);
+        if (String(this.user?.userId) !== String(actor)) return;
         if (res.code === 200) {
           this.badgeSeq += 1;
           this.badgeController?.abort();
@@ -345,6 +347,7 @@ export default {
           this.$router?.replace?.("/");
         }
       } catch (error) {
+        if (String(this.user?.userId) !== String(actor)) return;
         ElMessage.error(extractRequestError(error, "退出失败，请重试"));
       } finally {
         this.loggingOut = false;
@@ -700,9 +703,11 @@ export default {
     gap: 20px;
     overflow-x: auto;
     scrollbar-width: none;
-    padding: 0 16px;
+    padding: 0 28px 0 16px;
     border-right: 0;
     border-bottom: 1px solid #edf0f3;
+    -webkit-mask-image: linear-gradient(to right, #000 88%, transparent);
+    mask-image: linear-gradient(to right, #000 88%, transparent);
   }
   .navigation-section,
   .navigation-divider,

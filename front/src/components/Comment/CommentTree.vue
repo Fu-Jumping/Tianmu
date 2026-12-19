@@ -69,36 +69,45 @@
                 v-if="this.user.userId === item.userId"
               >
                 <div class="reply-operation">
-                  <i
-                    class="svg-icon operation-icon"
-                    style="width: 16px; height: 16px"
+                  <button
+                    type="button"
+                    class="operation-trigger"
+                    aria-label="更多操作"
                   >
-                    <svg
-                      t="1709522739467"
-                      class="icon"
-                      viewBox="0 0 1024 1024"
-                      version="1.1"
-                      xmlns="http://www.w3.org/2000/svg"
-                      p-id="4290"
-                      width="100%"
-                      height="100%"
+                    <i
+                      class="svg-icon operation-icon"
+                      style="width: 16px; height: 16px"
+                      aria-hidden="true"
                     >
-                      <path
-                        d="M413.602909 831.301818a97.000727 97.000727 0 1 0 194.094546 0 97.000727 97.000727 0 0 0-194.094546 0z m0-309.480727a97.000727 97.000727 0 1 0 194.094546 0 97.000727 97.000727 0 0 0-194.094546 0z m0-328.797091a97.000727 97.000727 0 1 0 194.094546 0 97.000727 97.000727 0 0 0-194.094546 0z"
-                        p-id="4291"
-                      ></path>
-                    </svg>
-                  </i>
-                  <ul
-                    class="operation-list"
-                    :style="{ display: true ? '' : 'none' }"
-                  >
+                      <svg
+                        t="1709522739467"
+                        class="icon"
+                        viewBox="0 0 1024 1024"
+                        version="1.1"
+                        xmlns="http://www.w3.org/2000/svg"
+                        p-id="4290"
+                        width="100%"
+                        height="100%"
+                      >
+                        <path
+                          d="M413.602909 831.301818a97.000727 97.000727 0 1 0 194.094546 0 97.000727 97.000727 0 0 0-194.094546 0z m0-309.480727a97.000727 97.000727 0 1 0 194.094546 0 97.000727 97.000727 0 0 0-194.094546 0z m0-328.797091a97.000727 97.000727 0 1 0 194.094546 0 97.000727 97.000727 0 0 0-194.094546 0z"
+                          p-id="4291"
+                        ></path>
+                      </svg>
+                    </i>
+                  </button>
+                  <ul class="operation-list">
                     <li
-                      class="operation-option"
+                      class="operation-option-item"
                       v-if="this.user.userId === item.userId"
-                      @click="deleteComment(item.commentId)"
                     >
-                      <span class="option-title"> 删除 </span>
+                      <button
+                        type="button"
+                        class="operation-option"
+                        @click="deleteComment(item.commentId)"
+                      >
+                        <span class="option-title">删除</span>
+                      </button>
                     </li>
                   </ul>
                 </div>
@@ -153,13 +162,14 @@
     >
       {{ pageCount > 1 && isLogin ? '每页显示 20 条主评论' : '已显示全部评论' }}
     </div>
-    <div
+    <button
+      type="button"
       class="login-prompt"
       v-if="!isLogin && commentList.length >= 2"
       @click="toLogin"
     >
       登录后查看 {{ commentList.length }}+ 条评论
-    </div>
+    </button>
   </div>
 </template>
 
@@ -242,6 +252,9 @@ export default {
     changePage(page) {
       this.page = Math.max(1, Math.min(page, this.pageCount));
       this.commentInfo.rootCommentId = '';
+      this.commentInfo.parentCommentId = '';
+      this.replyPlaceHolder = '';
+      this.lastClickCmtId = '';
       this.$nextTick(() => this.$el.closest('.comment')?.scrollIntoView({ block: 'start', behavior: 'auto' }));
     },
     toLogin() {
@@ -604,10 +617,19 @@ export default {
 
 .root-reply .reply-info .reply-btn {
   cursor: pointer;
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--v_graph_bg_thick, #e3e5e7);
+  background: transparent;
+  font-size: 12px;
+  transition: background-color 0.15s, border-color 0.15s, color 0.15s;
 }
 
-.root-reply .reply-info .reply-btn:hover {
+.root-reply .reply-info .reply-btn:hover,
+.root-reply .reply-info .reply-btn:focus-visible {
   color: var(--main-color);
+  border-color: var(--main-color);
+  background-color: var(--v_brand_blue_thin, rgba(0, 174, 236, 0.08));
 }
 
 .reply-operation-wrap {
@@ -616,11 +638,28 @@ export default {
   display: none;
 }
 
-.root-reply-container:hover .reply-operation-wrap {
+.root-reply-container:hover .reply-operation-wrap,
+.root-reply-container:focus-within .reply-operation-wrap {
   display: block;
 }
-.reply-operation-wrap:hover .operation-list {
+.reply-operation-wrap:hover .operation-list,
+.reply-operation-wrap:focus-within .operation-list {
   display: flex;
+}
+.operation-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+.operation-trigger:hover,
+.operation-trigger:focus-visible {
+  border-color: var(--v_graph_bg_thick, #e3e5e7);
+  background: var(--bg3);
 }
 .icon {
   fill: #9499a0;
@@ -662,15 +701,26 @@ export default {
   box-shadow: 0 0 5px #0003;
 }
 
+.operation-list .operation-option-item {
+  list-style: none;
+}
+
 .operation-list .operation-option {
   display: flex;
   align-items: center;
+  width: 100%;
   height: 36px;
   padding: 0 15px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font-size: 14px;
+  color: inherit;
   cursor: pointer;
 }
 
-.operation-list .operation-option:hover {
+.operation-list .operation-option:hover,
+.operation-list .operation-option:focus-visible {
   background-color: var(--bg3);
   color: var(--main-color);
 }
@@ -706,11 +756,16 @@ export default {
   width: calc(100% - 80px);
   height: 50px;
   margin: 16px 0 0 auto;
+  border: 1px solid var(--main-color);
   border-radius: 6px;
   font-size: 14px;
   color: var(--main-color);
   background-color: var(--v_brand_blue_thin);
   transition: 0.2s;
   cursor: pointer;
+}
+.login-prompt:focus-visible {
+  outline: 2px solid var(--main-color);
+  outline-offset: 2px;
 }
 </style>

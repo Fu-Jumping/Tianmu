@@ -957,7 +957,7 @@ test('PlatformManage preserves DANMAKU mode, renders composite watch badges only
     assert.deepEqual(statusBtns.map((b) => b.textContent.trim()), ['全部', '已发布', '审核中', '已下架'])
     statusBtns[1].click()
     await flushUi()
-    assert.equal(calls.at(-1).params.status, 2)
+    assert.equal(calls.filter((c) => c.url === '/creator/videos').at(-1)?.params?.status, 2)
 
     const rows = root.querySelectorAll('.manuscript-row')
     assert.equal(rows.length, 5)
@@ -1073,7 +1073,9 @@ test('CommentWatchPage covers 4 queues, keyboard nav, no batch-send in manual/fa
     let watchState = 'ACTIVE'
     const grace1 = new Date(Date.now() + 8000).toISOString()
     const grace2 = new Date(Date.now() + 9000).toISOString()
-    let activeBatches = []
+    let activeBatches = [
+      { batchKey: grace1, graceEndsAt: grace1, commentIds: ['509'], count: 1 },
+    ]
 
     const longPlayerReply =
       '测试统一固定中增益 60% 音量，完整对比表已补在置顶评论里；高码率模式下地铁低频稳噪提升大概 15%，如果平时只是日常语音通话选标准档更省电而且发热更低，非常感谢大家仔细对比支持！'
@@ -1216,15 +1218,15 @@ test('CommentWatchPage covers 4 queues, keyboard nav, no batch-send in manual/fa
       }
       if (cfg.url === '/creator/videos/9001/comment-watch/batch-approve' && cfg.method === 'POST') {
         activeBatches = [
-          { batchKey: grace1, graceEndsAt: grace1, commentIds: ['501'], count: 1 },
-          { batchKey: grace2, graceEndsAt: grace2, commentIds: ['502'], count: 1 },
+          ...activeBatches,
+          { batchKey: grace2, graceEndsAt: grace2, commentIds: ['501', '502'], count: 2 },
         ]
         return Promise.resolve({
           code: 200,
           data: {
             queuedCount: 2,
             queuedIds: ['501', '502'],
-            graceEndsAt: grace1,
+            graceEndsAt: grace2,
             skippedItems: [
               { commentId: '598', reason: 'DELETED' },
               { commentId: '599', reason: 'PLAYER_REPLIED' },
@@ -1463,7 +1465,7 @@ test('CommentWatchPage covers 4 queues, keyboard nav, no batch-send in manual/fa
     // Bottom-right toast stack shows 2 active 10s batch countdown toasts + partial-skip receipt toast!
     const stackText = root.querySelector('.wb-toast-stack').textContent
     assert.match(stackText, /第 1 批（1 条）/)
-    assert.match(stackText, /第 2 批（1 条）/)
+    assert.match(stackText, /第 2 批（2 条）/)
     assert.match(stackText, /已排队 2 条，跳过 2 条（已删 1 · 播放页已回 1）/)
 
     // Close batch 1 toast via × button -> batch 1 toast disappears from bottom-right, but remains in 已处理 backup undo!
@@ -1495,7 +1497,7 @@ test('CommentWatchPage covers 4 queues, keyboard nav, no batch-send in manual/fa
         (c) =>
           c.url === '/creator/videos/9001/comment-watch/batch-undo' &&
           c.data.opType === 'approve' &&
-          c.data.commentIds.includes('501')
+          c.data.commentIds.includes('509')
       )
     )
 
@@ -1514,7 +1516,7 @@ test('CommentWatchPage covers 4 queues, keyboard nav, no batch-send in manual/fa
     await flushUi()
 
     assert.ok(calls.some((c) => c.url === '/creator/videos/9001/comment-watch/stop' && c.method === 'POST'))
-    assert.match(root.querySelector('.wb-breadcrumb-bar').textContent, /已停止值守/)
+    assert.match(root.querySelector('.wb-breadcrumb-bar').textContent, /已暂停值守/)
     assert.match(root.querySelector('.wb-top-actions').textContent, /重新开启/)
     assert.match(root.querySelector('.stopped-banner-strip').textContent, /重新开启值守/)
 
@@ -3267,7 +3269,7 @@ test('PR3 hardening: settings load-fail guard, trigger emoji block, UNSAFE_DRAFT
     await flushUi()
     assert.match(drawer.textContent, /请先为该视频开启评论值守后再保存微调/)
     const saveDrawerBtn = Array.from(drawer.querySelectorAll('.drawer-footer-actions button')).find((b) => b.textContent.includes('保存微调'))
-    const previewDrawerBtn = Array.from(drawer.querySelectorAll('.drawer-footer-actions button')).find((b) => b.textContent.includes('今日次数已用完'))
+    const previewDrawerBtn = Array.from(drawer.querySelectorAll('.drawer-footer-actions button')).find((b) => b.textContent.includes('次数已用完'))
     assert.equal(saveDrawerBtn.disabled, true)
     assert.ok(previewDrawerBtn && previewDrawerBtn.disabled)
 
@@ -5034,6 +5036,64 @@ test('PR3 interceptor contract: request.js handles null response.data, business-
       return true
     }
   )
+
+  // 7. VM-50: HTTP 403, HTTP 500, timeout (ECONNABORTED), and business code 40101 do NOT expire session
+  const beforeNoExpire = expireCalls
+  await assert.rejects(
+    () =>
+      request({
+        url: '/admin/comment-watch/monitor',
+        method: 'GET',
+        adapter: async () => {
+          const e = new Error('Request failed with status code 403')
+          e.response = { status: 403, data: { message: '拒绝访问' } }
+          throw e
+        },
+      }),
+    () => true
+  )
+  await assert.rejects(
+    () =>
+      request({
+        url: '/admin/comment-watch/monitor',
+        method: 'GET',
+        adapter: async () => {
+          const e = new Error('Request failed with status code 500')
+          e.response = { status: 500, data: { message: '服务端异常' } }
+          throw e
+        },
+      }),
+    () => true
+  )
+  await assert.rejects(
+    () =>
+      request({
+        url: '/admin/comment-watch/monitor',
+        method: 'GET',
+        adapter: async () => {
+          const e = new Error('timeout of 10000ms exceeded')
+          e.code = 'ECONNABORTED'
+          throw e
+        },
+      }),
+    () => true
+  )
+  await assert.rejects(
+    () =>
+      request({
+        url: '/admin/comment-watch/monitor',
+        method: 'GET',
+        adapter: async (cfg) => ({
+          config: cfg,
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          data: { code: 40101, message: '仅站点管理员可访问系统监控' },
+        }),
+      }),
+    (err) => err === '仅站点管理员可访问系统监控'
+  )
+  assert.equal(expireCalls, beforeNoExpire, '403/500/timeout/40101 must NOT expire login session')
 })
 
 test('PR3 safety & helper parity: invisible/C1 chars, false-positive exclusions, obfuscated blocks & localStorage same-ms monotonic fallback', () => {
@@ -5804,7 +5864,8 @@ test('PR3 Stage 2 CommentWatchPage regressions: unauth/unavailable actions, ?tab
     })
     await flushUi()
     assert.match(root.querySelector('.wb-toast-stack')?.textContent || '', /微调配置在试跑途中已改动/)
-    assert.equal(root.querySelector('.drawer-preview-box')?.textContent.includes('旧立场草稿'), false)
+    assert.equal(root.querySelector('.drawer-preview-box')?.textContent.includes('旧立场草稿'), true)
+    assert.equal(root.querySelector('.drawer-preview-box')?.textContent.includes('配置已修改，可重新试跑'), true)
 
     // Drawer preview throttle error silently resyncs video /config metadata without overwriting unsaved videoContextNote
     noteEl.value = '保留抽屉未保存背景说明'
@@ -6491,8 +6552,8 @@ test('P1 final VM-10/11/12/15/17/18: workbench archive, hidePlayerReplied all qu
     app.mount(root)
     await flushUi()
 
-    // VM-11: top pill displays 含 3 条播放页已回 and failed/manual/draft all expose hidePlayerReplied toggle
-    assert.match(root.querySelector('.wb-command-bar').textContent, /含 3 条播放页已回/)
+    // VM-11: top pill displays 另有 3 条播放页已回 and failed/manual/draft all expose hidePlayerReplied toggle
+    assert.match(root.querySelector('.wb-command-bar').textContent, /另有 3 条播放页已回/)
 
     // Toggle hidePlayerReplied on failed queue
     const failedHideBtn = Array.from(root.querySelectorAll('.wb-command-bar button')).find((b) =>
@@ -6537,6 +6598,17 @@ test('P1 final VM-10/11/12/15/17/18: workbench archive, hidePlayerReplied all qu
     assert.equal(requests.at(-1).params.hidePlayerReplied, true)
     Array.from(root.querySelectorAll('.wb-command-bar button')).find((b) => b.textContent.includes('显示已回')).click()
     await flushUi()
+    const draftArchiveBtn = root.querySelector('.archive-replied-btn')
+    assert.ok(draftArchiveBtn, 'draft queue must render archive button on playerReplied item 13')
+    const reqCountBeforeDraftArchive = requests.length
+    draftArchiveBtn.click()
+    await flushUi()
+    assert.ok(
+      requests.slice(reqCountBeforeDraftArchive).some(
+        (r) => r.url === '/creator/videos/9550/comment-watch/items/13/archive' && r.method === 'POST'
+      ),
+      'clicking archive on draft item 13 must POST /items/13/archive'
+    )
 
     // VM-18: loadError and actionError render simultaneously (not mutually exclusive) + red error toast card
     // Switch to manual (hidePlayerReplied=false), then fail reload on toggle so manual item '12' stays mounted under loadError
@@ -6558,8 +6630,9 @@ test('P1 final VM-10/11/12/15/17/18: workbench archive, hidePlayerReplied all qu
     assert.equal(bothBanners.length, 2, 'loadError and actionError banners must both render simultaneously')
     assert.match(bothBanners[0].textContent, /列表刷新失败/)
     assert.match(bothBanners[1].textContent, /归档失败：请刷新重试/)
-    const errToast = root.querySelector('.toast-card.toast-error[role="alert"]')
-    assert.ok(errToast, 'action error must push a red role="alert" toast card')
+    const errToast = root.querySelector('.toast-card.toast-error')
+    assert.ok(errToast, 'action error must push a red error toast card')
+    assert.equal(errToast.getAttribute('role'), null, 'error toast must not duplicate role="alert" alongside top banner')
     assert.match(errToast.textContent, /归档失败：请刷新重试/)
 
     // VM-12 & VM-15 & VM-17: open fine-tune drawer while error toast is visible
@@ -6709,7 +6782,7 @@ test('P1 final VM-15/16: CommentWatchSettingsPage cross-tab auto-refresh vs dirt
     // VM-15 clean form: cross-tab broadcast auto-refreshes latest config silently
     serverTone = 'CONCISE'
     serverHabit = '其他页签已更新'
-    window.dispatchEvent(new CustomEvent('echoframe:watch-updated'))
+    window.dispatchEvent(new CustomEvent('echoframe:watch-updated', { detail: { topic: 'config' } }))
     await flushUi()
     const habitInput = root.querySelector('input[placeholder*="25 字内"]')
     assert.equal(habitInput.value, '其他页签已更新')
@@ -6720,7 +6793,7 @@ test('P1 final VM-15/16: CommentWatchSettingsPage cross-tab auto-refresh vs dirt
     habitInput.dispatchEvent(new Event('input'))
     await flushUi()
     serverHabit = '最新远端版本'
-    window.dispatchEvent(new CustomEvent('echoframe:watch-updated'))
+    window.dispatchEvent(new CustomEvent('echoframe:watch-updated', { detail: { topic: 'config' } }))
     await flushUi()
     assert.equal(habitInput.value, '本地未保存修改', 'dirty form must not be silently overwritten')
     assert.match(root.textContent, /其他标签页|重新加载最新配置/)
@@ -6844,4 +6917,125 @@ test('PARITY-06 & PARITY-07: JS rejects evil.asp.net and SettingsPage highlights
     if (app) app.unmount()
     env.restore()
   }
+})
+
+test('Goal hardening JS parity, cross-tab topic isolation, mobile drawer toast z-index & CommentTree a11y', () => {
+  const api = loadApiModule(() => Promise.resolve({ code: 200, data: {} }))
+
+  // Leading-zero IPv4 phones must be blocked
+  assert.ok(api.findUnsafeCommentMatch('138.001.38.000'))
+  assert.ok(api.findGuideInquiryMatch('138.001.38.000'))
+  assert.equal(api.findUnsafeCommentMatch('192.168.10.100'), null)
+  assert.equal(api.findUnsafeCommentMatch('金额 138.00，138000 元'), null)
+
+  // VX/WX exemptions aligned strictly with Java
+  assert.ok(api.findUnsafeCommentMatch('VX1000: abc'))
+  assert.ok(api.findUnsafeCommentMatch('VX1000号'))
+  assert.ok(api.findUnsafeCommentMatch('找VX1000'))
+  assert.ok(api.findUnsafeCommentMatch('对比 VX 123456'))
+  assert.equal(api.findUnsafeCommentMatch('索尼 VX1000 体验不错'), null)
+
+  // URL false positives eliminated & obfuscations blocked
+  assert.equal(api.findUnsafeCommentMatch('R5. Top 级画质'), null)
+  assert.equal(api.findUnsafeCommentMatch('10. VIP 会员免广告'), null)
+  assert.equal(api.findUnsafeCommentMatch('Great. Top!'), null)
+  assert.ok(api.findUnsafeCommentMatch('evil。asp.net'))
+  assert.ok(api.findUnsafeCommentMatch('b 2 3 . t v/abc'))
+  assert.ok(api.findUnsafeCommentMatch('t*me/abc'))
+  assert.ok(api.findUnsafeCommentMatch('evil . a p p'))
+  assert.ok(api.findUnsafeDraftMatch('json object'))
+  assert.ok(api.looksLikeForgedJsonInstruction('{"index":1,"type":"R\\u0415PLY"}'))
+
+  // Guide inquiry includes 私聊 and exempts negated policy statement
+  assert.equal(api.findGuideInquiryMatch('支持私聊沟通'), '私聊')
+  assert.equal(api.findGuideInquiryMatch('不回答价格问题'), null)
+
+  // Cross-tab update topic filtering
+  const savedWindow = globalThis.window
+  const savedCustomEvent = globalThis.CustomEvent
+  const savedBC = globalThis.BroadcastChannel
+  try {
+    const listeners = new Map()
+    globalThis.CustomEvent = class {
+      constructor(type, init) {
+        this.type = type
+        this.detail = init?.detail
+      }
+    }
+    globalThis.BroadcastChannel = undefined
+    globalThis.window = {
+      addEventListener(name, fn) {
+        if (!listeners.has(name)) listeners.set(name, new Set())
+        listeners.get(name).add(fn)
+      },
+      removeEventListener(name, fn) {
+        listeners.get(name)?.delete(fn)
+      },
+      dispatchEvent(evt) {
+        for (const fn of listeners.get(evt.type) || []) fn(evt)
+      },
+    }
+    let configHits = 0
+    let queueHits = 0
+    const offConfig = api.subscribeCommentWatchUpdates(() => { configHits += 1 }, { topics: ['config'] })
+    const offAll = api.subscribeCommentWatchUpdates(() => { queueHits += 1 })
+    api.notifyCommentWatchUpdated('queue')
+    assert.equal(configHits, 0)
+    assert.equal(queueHits, 1)
+    api.notifyCommentWatchUpdated('config')
+    assert.equal(configHits, 1)
+    assert.equal(queueHits, 2)
+    offConfig()
+    offAll()
+  } finally {
+    globalThis.window = savedWindow
+    globalThis.CustomEvent = savedCustomEvent
+    globalThis.BroadcastChannel = savedBC
+  }
+
+  // formatWatchTime shows 今天 HH:mm for same day
+  assert.match(api.formatWatchTime(new Date().toISOString()), /^今天 \d{2}:\d{2}$/)
+
+  // Static SFC contracts for narrow drawer toast z-index, archived playerReplied green badge, CommentTree button & PlatformView aria-label
+  const watchSfc = fs.readFileSync(new URL('../src/views/platform/children/CommentWatchPage.vue', import.meta.url), 'utf8')
+  const mobileMedia = watchSfc.match(/@media \(max-width: 1080px\)\s*\{[\s\S]*?\.wb-toast-stack\.drawer-shifted\s*\{[^}]*\}/)?.[0] || ''
+  assert.match(mobileMedia, /z-index:\s*1210/, '<=1080px drawer-shifted toast must stay at z-index 1210 above backdrop')
+  assert.match(watchSfc, /item\.playerReplied\s*\?\s*\{\s*cls:\s*"tag-green",\s*text:\s*"播放页已回"\s*\}/)
+  assert.match(watchSfc, /另有 \{\{ counts\.playerReplied \}\} 条播放页已回/)
+  assert.match(watchSfc, /drawerAddingBan\.value && !drawerSaving\.value/)
+
+  const portalSfc = fs.readFileSync(new URL('../src/views/platform/children/CommentManagePortal.vue', import.meta.url), 'utf8')
+  assert.match(portalSfc, /Promise\.allSettled/)
+  assert.match(portalSfc, /暂不可回复/)
+  assert.match(portalSfc, /\.portal-tabs-bar\s*\{[^}]*flex-wrap:\s*wrap/)
+
+  const settingsSfc = fs.readFileSync(new URL('../src/views/platform/children/CommentWatchSettingsPage.vue', import.meta.url), 'utf8')
+  assert.match(settingsSfc, /topics:\s*\["config"\]/)
+  assert.match(settingsSfc, /configLoaded && !watchAvailable/)
+  assert.match(settingsSfc, /安全守门程序/)
+
+  const platformViewSfc = fs.readFileSync(new URL('../src/views/platform/PlatformView.vue', import.meta.url), 'utf8')
+  assert.match(platformViewSfc, /aria-label="返回主站"/)
+
+  const commentTreeSfc = fs.readFileSync(new URL('../src/components/Comment/CommentTree.vue', import.meta.url), 'utf8')
+  assert.match(commentTreeSfc, /<button[\s\S]*?class="login-prompt"/)
+  assert.match(commentTreeSfc, /this\.lastClickCmtId\s*=\s*''/)
+  assert.match(commentTreeSfc, /:focus-within\s+\.reply-operation-wrap/)
+
+  const adminSfc = fs.readFileSync(new URL('../src/views/platform/children/CommentWatchAdminPage.vue', import.meta.url), 'utf8')
+  assert.match(adminSfc, /输入 \/ 输出 Token/)
+  assert.match(adminSfc, /参考估算/)
+
+  // Post-review parity checks: Greek lookalikes, narrow decimal-pair phone exemption, tracking prefix, strict hasJsonKey, colon negation
+  assert.ok(api.findUnsafeCommentMatch('yo\u03BCtu.be/abc'))
+  assert.ok(api.findUnsafeCommentMatch('example.c\u03B7'))
+  assert.ok(api.findUnsafeCommentMatch('138.0013,8000'))
+  assert.ok(api.findUnsafeCommentMatch('138,0013.8000'))
+  assert.equal(api.findUnsafeCommentMatch('单号是13800138000'), null)
+  assert.equal(api.looksLikeForgedJsonInstruction('my_type: reply, index: 1'), false)
+  assert.equal(api.looksLikeForgedJsonInstruction('type": "reply", "index: 1'), false)
+  assert.equal(api.findGuideInquiryMatch('不回答：请私聊'), '私聊')
+  assert.match(watchSfc, /function isVisibleFocusable\(el\)/)
+  assert.doesNotMatch(watchSfc, /liveAlertAnnouncement/)
+  assert.match(platformViewSfc, /catch \(error\)\s*\{\s*if \(String\(this\.user\?\.userId\) !== String\(actor\)\) return;/)
 })

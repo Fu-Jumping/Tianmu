@@ -284,7 +284,7 @@ onBeforeUnmount(() => {
 
       <div v-if="error" class="admin-error-box" role="alert">
         <span>{{ error }}</span>
-        <button type="button" class="btn btn-sm" @click="loadMonitor">重试</button>
+        <button type="button" class="btn btn-sm" :disabled="loading" @click="loadMonitor">重试</button>
       </div>
 
       <div v-if="loading && !report" class="admin-empty-box" role="status">
@@ -338,19 +338,19 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="kpi-cell">
-            <div class="kpi-label">输入 / 输出字数</div>
+            <div class="kpi-label">输入 / 输出 Token</div>
             <div class="kpi-val">
               {{ formatCompactTokens(summary.promptTokens) }} /
               {{ formatCompactTokens(summary.completionTokens) }}
             </div>
             <div class="kpi-sub">
               调用 {{ formatNumber(summary.modelBatchCount) }} 批 · 均耗时
-              {{ formatNumber(summary.avgDurationMs) }}ms
+              {{ formatNumber(summary.avgDurationMs) }} 毫秒
             </div>
           </div>
 
           <div class="kpi-cell">
-            <div class="kpi-label">千条成本 / 退回</div>
+            <div class="kpi-label">千条成本（参考估算）/ 退回</div>
             <div class="kpi-val kpi-brand">
               ¥ {{ formatCurrency(summary.estimatedCostPerThousand) }}
             </div>
@@ -391,9 +391,9 @@ onBeforeUnmount(() => {
                 <th scope="col">主评 / 拟稿</th>
                 <th scope="col">直采 / 改字</th>
                 <th scope="col">高危拦截</th>
-                <th scope="col">输入 / 输出</th>
+                <th scope="col">输入 / 输出 (Token)</th>
                 <th scope="col">耗时 / 退回</th>
-                <th scope="col">估算成本</th>
+                <th scope="col">估算成本（参考）</th>
               </tr>
             </thead>
             <tbody>
@@ -420,7 +420,7 @@ onBeforeUnmount(() => {
                   {{ formatNumber(row.completionTokens) }}
                 </td>
                 <td>
-                  {{ formatNumber(row.avgDurationMs) }}ms /
+                  {{ formatNumber(row.avgDurationMs) }} 毫秒 /
                   {{ formatNumber(row.fallbackCount) }} 次
                 </td>
                 <td>¥ {{ formatCurrency(row.estimatedCost) }}</td>

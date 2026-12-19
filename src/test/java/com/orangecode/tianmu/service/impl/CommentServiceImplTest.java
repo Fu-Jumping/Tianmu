@@ -178,6 +178,7 @@ class CommentServiceImplTest {
         req.setContent("主评论正常发布");
         var actual = assertDoesNotThrow(() -> service.createCommentVideo(req));
         assertSame(expected, actual);
+        verify(brokenDb).query(anyString(), any(org.springframework.jdbc.core.RowMapper.class), eq(99L), eq(2L), any());
     }
 
     private Comment comment(long id, Long parentId, long userId) {

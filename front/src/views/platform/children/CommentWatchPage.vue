@@ -174,7 +174,7 @@ const receiptToasts = ref([]);
 const errorToasts = ref([]);
 const receiptToastTimers = new Map();
 const livePoliteAnnouncement = ref("");
-const liveAlertAnnouncement = ref("");
+const toastStackRef = ref(null);
 
 let session = null;
 let loadSeq = 0;
@@ -313,6 +313,10 @@ const visibleBatchToasts = computed(() =>
   liveBatches.value.filter((b) => !closedBatchKeys.has(b.batchKey))
 );
 
+const liveBatchCommentCount = computed(() =>
+  liveBatches.value.reduce((sum, b) => sum + b.count, 0)
+);
+
 const liveDismissUndoToasts = computed(() =>
   dismissUndoToasts.value
     .map((t) => ({
@@ -330,7 +334,10 @@ const statusPill = computed(() => {
       text: `值守中 · ${formatRemainingHours(data.value?.endsAt, nowMs.value)}`,
     };
   }
-  if (st === "PAUSED" || st === "STOPPED") {
+  if (st === "PAUSED") {
+    return { cls: "tag-gray", text: "已暂停值守" };
+  }
+  if (st === "STOPPED") {
     return { cls: "tag-gray", text: "已停止值守" };
   }
   if (st === "ENDED") {
@@ -396,7 +403,7 @@ const drawerHasConflict1 = computed(
 const drawerConflict3Message = computed(() => {
   const hit = findGuideInquiryMatch(drawerForm.videoContextNote);
   if (hit) {
-    return `补充背景疑似含问价或联系方式引导词「${hit}」，系统安全规则仍会将提问与联系方式转交人工。`;
+    return `补充背景疑似包含问价或引导私聊词汇「${hit}」，安全守门程序仍会将提问与联系方式转交人工`;
   }
   if (!drawerDirty.value && drawerServerConflict3Msg.value) {
     return drawerServerConflict3Msg.value;
@@ -571,7 +578,11 @@ function historyStateBadge(item) {
     }
     return { cls: "tag-gray", text: "已忽略" };
   }
-  if (item.state === "INVALID") return { cls: "tag-amber", text: "已失效" };
+  if (item.state === "INVALID") {
+    return item.playerReplied
+      ? { cls: "tag-green", text: "播放页已回" }
+      : { cls: "tag-amber", text: "已失效" };
+  }
   return { cls: "tag-gray", text: item.state || "已处理" };
 }
 
@@ -645,13 +656,27 @@ function clearErrorToasts() {
 }
 
 function closeErrorToast(id) {
+  const target = errorToasts.value.find((t) => t.id === id);
   errorToasts.value = errorToasts.value.filter((t) => t.id !== id);
+  if (target && actionError.value === target.text) {
+    actionError.value = "";
+  }
+}
+
+function dismissActionErrorBanner() {
+  const text = actionError.value;
+  actionError.value = "";
+  if (text) {
+    errorToasts.value = errorToasts.value.filter((t) => t.text !== text);
+  }
+  nextTick(() => {
+    queueBtnRefs.value[0]?.focus?.();
+  });
 }
 
 function reportActionError(message) {
   const msg = String(message || "操作失败，请重试");
   actionError.value = msg;
-  liveAlertAnnouncement.value = msg;
   const id = `err_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   errorToasts.value = [
     { id, text: msg },
@@ -760,7 +785,6 @@ async function load(targetSession = session, quiet = false, notifyOnPollChange =
     if (isAbortError(failure) || session !== targetSession || seq !== loadSeq) return;
     if (!quiet) {
       loadError.value = extractRequestError(failure, "加载失败，请重试");
-      liveAlertAnnouncement.value = loadError.value;
     }
   } finally {
     if (session === targetSession && seq === loadSeq) {
@@ -802,11 +826,19 @@ function onQueueKeydown(event, index) {
   switchQueueTab(nextTab.id);
 }
 
-function toggleHidePlayerReplied() {
-  hidePlayerReplied.value = !hidePlayerReplied.value;
+async function toggleHidePlayerReplied() {
+  if (loading.value || saving.value || undoingKeys.size > 0) return;
+  const prevHide = hidePlayerReplied.value;
+  const prevPage = page.value;
+  const targetSession = session;
+  hidePlayerReplied.value = !prevHide;
   page.value = 1;
   clearPageSelections();
-  load(session);
+  await load(targetSession);
+  if (loadError.value && session === targetSession) {
+    hidePlayerReplied.value = prevHide;
+    page.value = prevPage;
+  }
 }
 
 function selectHistoryFilter(filterId) {
@@ -983,7 +1015,9 @@ async function openFineTuneDrawer(event) {
   drawerAddingBan.value = false;
   drawerBanInput.value = "";
   drawerBanError.value = "";
+  const targetSession = session;
   await nextTick();
+  if (!drawerOpen.value || session !== targetSession) return;
   drawerCloseBtnRef.value?.focus?.();
   await loadVideoFineTuneConfig();
 }
@@ -1086,7 +1120,7 @@ function cancelAddDrawerBan({ restoreFocus = false } = {}) {
 }
 
 function onDrawerBanKeydown(event) {
-  if (isImeComposing(event)) return;
+  if (isImeComposing(event) || drawerSaving.value) return;
   if (event.key === "Enter") {
     event.preventDefault();
     confirmAddDrawerBan();
@@ -1097,22 +1131,33 @@ function onDrawerBanKeydown(event) {
   }
 }
 
+function focusDrawerBanInput() {
+  nextTick(() => {
+    drawerBanInputRef.value?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    drawerBanInputRef.value?.focus?.();
+  });
+}
+
 function confirmAddDrawerBan() {
   if (hasControlChars(drawerBanInput.value)) {
     drawerBanError.value = "临时禁答词不可包含控制字符";
+    focusDrawerBanInput();
     return false;
   }
   const val = collapseDrawerSpaces(drawerBanInput.value);
   if (val.length < 2 || val.length > 20) {
     drawerBanError.value = "临时禁答词需为 2～20 个字";
+    focusDrawerBanInput();
     return false;
   }
   if (drawerForm.videoBanWords.length >= 10) {
     drawerBanError.value = "临时禁答词最多 10 个";
+    focusDrawerBanInput();
     return false;
   }
   if (drawerForm.videoBanWords.some((w) => w.toLowerCase() === val.toLowerCase())) {
     drawerBanError.value = "该临时禁答词已存在";
+    focusDrawerBanInput();
     return false;
   }
   drawerForm.videoBanWords.push(val);
@@ -1139,6 +1184,15 @@ function confirmAddDrawerBan() {
 function removeDrawerBan(index) {
   drawerForm.videoBanWords.splice(index, 1);
   markDrawerDirty();
+  nextTick(() => {
+    const removeBtns = drawerBanComposerRef.value?.querySelectorAll?.(".token-remove");
+    if (removeBtns && removeBtns.length > 0) {
+      const target = removeBtns[Math.min(index, removeBtns.length - 1)];
+      target?.focus?.();
+    } else {
+      drawerAddBanBtnRef.value?.focus?.();
+    }
+  });
 }
 
 function formatPreviewBlockerLabel(blockedBy) {
@@ -1179,7 +1233,16 @@ function drawerSampleReason(sample) {
 }
 
 function syncDrawerMetaSilently(current) {
-  if (!current || !drawerOpen.value || drawerSaving.value || drawerLoading.value) return;
+  if (
+    !current ||
+    !drawerOpen.value ||
+    drawerSaving.value ||
+    drawerLoading.value ||
+    drawerPreviewing.value ||
+    Boolean(drawerLoadError.value)
+  ) {
+    return;
+  }
   drawerMetaSyncController?.abort();
   const syncCtrl = new AbortController();
   drawerMetaSyncController = syncCtrl;
@@ -1193,6 +1256,7 @@ function syncDrawerMetaSilently(current) {
         session !== current ||
         !drawerOpen.value ||
         drawerSaving.value ||
+        drawerPreviewing.value ||
         drawerMetaSyncController !== syncCtrl ||
         !syncRes?.data
       ) {
@@ -1252,6 +1316,7 @@ async function runDrawerPreview() {
   const runStanceLabel = drawerStanceLabel.value;
   drawerPreviewing.value = true;
   drawerError.value = "";
+  let shouldResyncMeta = false;
   try {
     const res = await previewCommentWatchConfig(
       {
@@ -1275,29 +1340,29 @@ async function runDrawerPreview() {
       typeof d.cooldownSeconds === "number" ? Math.max(0, d.cooldownSeconds) : 10;
     drawerPreviewCooldown.value = cd;
     drawerPreviewCooldownUntil = cd > 0 ? Date.now() + cd * 1000 : 0;
-    if (drawerEditSeq !== runEditSeq) {
-      drawerPreviewStale.value = true;
-      pushReceiptToast("微调配置在试跑途中已改动，可冷却结束后重新试跑");
-      return;
-    }
+    const modifiedMidRun = drawerEditSeq !== runEditSeq;
     drawerPreviewVisible.value = true;
-    drawerPreviewStale.value = false;
+    drawerPreviewStale.value = modifiedMidRun;
     drawerPreviewedStanceLabel.value = runStanceLabel;
     drawerPreviewMode.value = String(d.mode || "RULE_DEMO");
     drawerPreviewNotice.value = String(d.notice || "");
     drawerPreviewSamples.value = Array.isArray(d.samples) ? d.samples : [];
+    if (modifiedMidRun) {
+      pushReceiptToast("微调配置在试跑途中已改动，当前展示修改前结果，可冷却结束后重新试跑");
+    }
   } catch (failure) {
     if (!isAbortError(failure) && session === current && pSeq === drawerPreviewSeq) {
       const msg = extractRequestError(failure, "试跑失败，请稍后重试");
       drawerError.value = msg;
-      if (isPreviewThrottleError(msg)) {
-        syncDrawerMetaSilently(current);
-      }
+      shouldResyncMeta = isPreviewThrottleError(msg);
     }
   } finally {
     if (session === current && pSeq === drawerPreviewSeq) {
       drawerPreviewing.value = false;
     }
+  }
+  if (shouldResyncMeta) {
+    syncDrawerMetaSilently(current);
   }
 }
 
@@ -1370,6 +1435,8 @@ async function enableOrResumeWatch() {
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
       reportActionError(extractRequestError(failure, "开启值守失败，请重试"));
+      emitWatchUpdate();
+      await load(current, true);
     }
   } finally {
     if (session === current) saving.value = false;
@@ -1446,7 +1513,8 @@ async function confirmClearChat() {
     if (!isAbortError(failure) && session === current) {
       const msg = extractRequestError(failure, "清理闲聊失败，请重试");
       clearChatError.value = msg;
-      reportActionError(msg);
+      emitWatchUpdate();
+      await load(current, true);
     }
   } finally {
     if (session === current) saving.value = false;
@@ -1521,7 +1589,8 @@ async function confirmStopWatch() {
     if (!isAbortError(failure) && session === current) {
       const msg = extractRequestError(failure, "停止值守失败，请重试");
       stopWatchError.value = msg;
-      reportActionError(msg);
+      emitWatchUpdate();
+      await load(current, true);
     }
   } finally {
     if (session === current) saving.value = false;
@@ -1549,6 +1618,12 @@ async function sendSingleItem(item) {
     pushReceiptToast(`已提交对「${item.authorNickname || "观众"}」的回复`);
     emitWatchUpdate();
     await load(current);
+    clearErrorToasts();
+    nextTick(() => {
+      if (typeof document !== "undefined" && document.activeElement === document.body) {
+        queueBtnRefs.value[QUEUE_TABS.findIndex((q) => q.id === activeQueue.value)]?.focus?.();
+      }
+    });
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
       reportActionError(extractRequestError(failure, "发送失败，请重试"));
@@ -1578,6 +1653,12 @@ async function retryFailedItem(item) {
     pushReceiptToast(`已重新提交「${item.authorNickname || "观众"}」的回复`);
     emitWatchUpdate();
     await load(current);
+    clearErrorToasts();
+    nextTick(() => {
+      if (typeof document !== "undefined" && document.activeElement === document.body) {
+        queueBtnRefs.value[QUEUE_TABS.findIndex((q) => q.id === activeQueue.value)]?.focus?.();
+      }
+    });
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
       reportActionError(extractRequestError(failure, "重新发送失败，请重试"));
@@ -1606,6 +1687,12 @@ async function dismissSingleItem(item) {
     pushDismissUndoToast([cid], 1);
     emitWatchUpdate();
     await load(current);
+    clearErrorToasts();
+    nextTick(() => {
+      if (typeof document !== "undefined" && document.activeElement === document.body) {
+        queueBtnRefs.value[QUEUE_TABS.findIndex((q) => q.id === activeQueue.value)]?.focus?.();
+      }
+    });
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
       reportActionError(extractRequestError(failure, "忽略失败，请重试"));
@@ -1635,7 +1722,13 @@ async function archivePlayerRepliedItem(item) {
     uncheckOverrideIds.delete(cid);
     pushReceiptToast("已移入已处理（播放页已回）");
     emitWatchUpdate();
-    await load(current, true);
+    await load(current);
+    clearErrorToasts();
+    nextTick(() => {
+      if (typeof document !== "undefined" && document.activeElement === document.body) {
+        queueBtnRefs.value[QUEUE_TABS.findIndex((q) => q.id === activeQueue.value)]?.focus?.();
+      }
+    });
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
       reportActionError(extractRequestError(failure, "归档失败，请重试"));
@@ -1684,6 +1777,8 @@ async function batchDismissSelected(mode) {
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
       reportActionError(extractRequestError(failure, "批量忽略失败，请重试"));
+      emitWatchUpdate();
+      await load(current, true);
     }
   } finally {
     if (session === current) saving.value = false;
@@ -1749,12 +1844,15 @@ async function confirmBatchApprove() {
       const sentCount = skipped.filter((s) => s.reason === "ALREADY_SENT").length;
       const queuedAlreadyCount = skipped.filter((s) => s.reason === "ALREADY_QUEUED").length;
       const stateChangedCount = skipped.filter((s) => s.reason === "STATE_CHANGED").length;
-      const parts = [`已删 ${deletedCount}`, `播放页已回 ${repliedCount}`];
+      const parts = [];
+      if (deletedCount > 0) parts.push(`已删 ${deletedCount}`);
+      if (repliedCount > 0) parts.push(`播放页已回 ${repliedCount}`);
       if (sentCount > 0) parts.push(`已发出 ${sentCount}`);
       if (queuedAlreadyCount > 0) parts.push(`已在排队中 ${queuedAlreadyCount}`);
       if (stateChangedCount > 0) parts.push(`状态已变更 ${stateChangedCount}`);
+      const detail = parts.length > 0 ? `（${parts.join(" · ")}）` : "";
       pushReceiptToast(
-        `已排队 ${Number(result.queuedCount) || 0} 条，跳过 ${skipped.length} 条（${parts.join(" · ")}）`
+        `已排队 ${Number(result.queuedCount) || 0} 条，跳过 ${skipped.length} 条${detail}`
       );
     } else if (Number(result.queuedCount) > 0) {
       livePoliteAnnouncement.value = `已排队 ${Number(result.queuedCount)} 条回复，10 秒内可撤销`;
@@ -1790,6 +1888,8 @@ async function confirmBatchApprove() {
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
       reportActionError(extractRequestError(failure, "批量发送失败，请重试"));
+      emitWatchUpdate();
+      await load(current, true);
     }
   } finally {
     if (session === current) saving.value = false;
@@ -1817,8 +1917,12 @@ async function undoApproveBatch(batch) {
     closedBatchKeys.delete(batch.batchKey);
     const reverted = Number(res?.data?.revertedCount) || 0;
     const alreadySent = Number(res?.data?.alreadySentCount) || 0;
-    if (alreadySent > 0) {
-      pushReceiptToast(`已撤回 ${reverted} 条，另有 ${alreadySent} 条已发出`);
+    const skippedUndo = Number(res?.data?.skippedCount) || 0;
+    if (alreadySent > 0 || skippedUndo > 0) {
+      const extras = [];
+      if (alreadySent > 0) extras.push(`${alreadySent} 条已发出`);
+      if (skippedUndo > 0) extras.push(`${skippedUndo} 条已进入发送重试或无法撤回`);
+      pushReceiptToast(`已撤回 ${reverted} 条，另有 ${extras.join("、")}`);
     } else if (reverted === 0) {
       pushReceiptToast("该批次已无可撤回的记录");
     } else {
@@ -1829,6 +1933,8 @@ async function undoApproveBatch(batch) {
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
       reportActionError(extractRequestError(failure, "撤回批次失败，请重试"));
+      emitWatchUpdate();
+      await load(current, true);
     }
   } finally {
     if (session === current) undoingKeys.delete(batch.batchKey);
@@ -1861,6 +1967,8 @@ async function undoDismissToast(toast) {
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
       reportActionError(extractRequestError(failure, "撤销忽略失败，请重试"));
+      emitWatchUpdate();
+      await load(current, true);
     }
   } finally {
     if (session === current) undoingKeys.delete(toast.id);
@@ -1898,11 +2006,51 @@ function handleDocumentFocusIn(event) {
   }
 }
 
+function isVisibleFocusable(el) {
+  if (!el || el.getAttribute?.("aria-hidden") === "true") return false;
+  if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+    try {
+      const style = window.getComputedStyle(el);
+      if (style && (style.display === "none" || style.visibility === "hidden")) return false;
+    } catch {
+      // ignore in mock DOM environments
+    }
+  }
+  return true;
+}
+
+function trapDrawerAndToastTab(event) {
+  const focusableSelector =
+    'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  const drawerEls = drawerPanelRef.value
+    ? Array.from(drawerPanelRef.value.querySelectorAll(focusableSelector)).filter(isVisibleFocusable)
+    : [];
+  const toastEls = toastStackRef.value
+    ? Array.from(toastStackRef.value.querySelectorAll(focusableSelector)).filter(isVisibleFocusable)
+    : [];
+  const items = [...drawerEls, ...toastEls];
+  if (items.length === 0) {
+    trapDialogTabKey(drawerPanelRef.value, event);
+    return;
+  }
+  const active = typeof document !== "undefined" ? document.activeElement : null;
+  const idx = items.indexOf(active);
+  if (event.shiftKey) {
+    if (idx <= 0) {
+      event.preventDefault();
+      items[items.length - 1].focus();
+    }
+  } else if (idx === -1 || idx >= items.length - 1) {
+    event.preventDefault();
+    items[0].focus();
+  }
+}
+
 function handleDocumentKeydown(event) {
   if (event.defaultPrevented || isImeComposing(event)) return;
   if (event.key === "Tab") {
     if (drawerOpen.value) {
-      trapDialogTabKey(drawerPanelRef.value, event);
+      trapDrawerAndToastTab(event);
     } else if (clearChatModalOpen.value) {
       trapDialogTabKey(clearChatModalCardRef.value, event);
     } else if (stopModalOpen.value) {
@@ -1911,7 +2059,7 @@ function handleDocumentKeydown(event) {
     return;
   }
   if (event.key === "Escape") {
-    if (drawerAddingBan.value) {
+    if (drawerAddingBan.value && !drawerSaving.value) {
       event.preventDefault();
       cancelAddDrawerBan({ restoreFocus: true });
     } else if (drawerOpen.value && !drawerSaving.value) {
@@ -2189,12 +2337,12 @@ onBeforeUnmount(() => {
 
     <div v-if="loadError" class="wb-error-banner" role="alert">
       <span>{{ loadError }}</span>
-      <button type="button" class="btn btn-sm" @click="load(session)">重试</button>
+      <button type="button" class="btn btn-sm" :disabled="loading" @click="load(session)">重试</button>
     </div>
 
     <div v-if="actionError" class="wb-error-banner" role="alert">
       <span>{{ actionError }}</span>
-      <button type="button" class="btn btn-sm" @click="actionError = ''">关闭</button>
+      <button type="button" class="btn btn-sm" @click="dismissActionErrorBanner">关闭</button>
     </div>
 
     <div v-if="!user.isLogin" class="wb-loading-box wb-state-box" role="alert">
@@ -2230,8 +2378,8 @@ onBeforeUnmount(() => {
               <span class="q-count" :class="q.dotClass">{{ counts[q.countKey] }}</span>
             </button>
           </div>
-          <span v-if="counts.playerReplied > 0" class="tag tag-green wb-replied-pill">
-            含 {{ counts.playerReplied }} 条播放页已回
+          <span v-if="activeQueue !== 'history' && counts.playerReplied > 0" class="tag tag-green wb-replied-pill">
+            另有 {{ counts.playerReplied }} 条播放页已回
           </span>
         </div>
 
@@ -2243,7 +2391,7 @@ onBeforeUnmount(() => {
             class="btn btn-sm"
             :class="{ 'btn-soft-brand': hidePlayerReplied }"
             :aria-pressed="hidePlayerReplied"
-            :disabled="loading || saving"
+            :disabled="loading || saving || undoingKeys.size > 0"
             @click="toggleHidePlayerReplied"
           >
             {{ hidePlayerReplied ? "显示已回" : "隐藏已回" }}
@@ -2257,7 +2405,7 @@ onBeforeUnmount(() => {
               class="cb-modern"
               :checked="isAllManualSelected"
               :indeterminate.prop="isManualIndeterminate"
-              :disabled="selectableManualItems.length === 0 || saving"
+              :disabled="selectableManualItems.length === 0 || saving || undoingKeys.size > 0"
               @change="toggleSelectAllManual($event.target.checked)"
             />
             <span>全选本页</span>
@@ -2284,7 +2432,7 @@ onBeforeUnmount(() => {
             class="btn btn-sm"
             :class="{ 'btn-soft-brand': hidePlayerReplied }"
             :aria-pressed="hidePlayerReplied"
-            :disabled="loading || saving"
+            :disabled="loading || saving || undoingKeys.size > 0"
             @click="toggleHidePlayerReplied"
           >
             {{ hidePlayerReplied ? "显示已回" : "隐藏已回" }}
@@ -2298,7 +2446,7 @@ onBeforeUnmount(() => {
               class="cb-modern"
               :checked="isAllDraftsSelected"
               :indeterminate.prop="isDraftIndeterminate"
-              :disabled="selectableDraftItems.length === 0 || saving"
+              :disabled="selectableDraftItems.length === 0 || saving || undoingKeys.size > 0"
               @change="toggleSelectAllDrafts($event.target.checked)"
             />
             <span>全选本页</span>
@@ -2374,7 +2522,7 @@ onBeforeUnmount(() => {
             class="btn btn-sm"
             :class="{ 'btn-soft-brand': hidePlayerReplied }"
             :aria-pressed="hidePlayerReplied"
-            :disabled="loading || saving"
+            :disabled="loading || saving || undoingKeys.size > 0"
             @click="toggleHidePlayerReplied"
           >
             {{ hidePlayerReplied ? "显示已回" : "隐藏已回" }}
@@ -2393,8 +2541,8 @@ onBeforeUnmount(() => {
               @click="selectHistoryFilter(f.id)"
             >
               {{
-                f.id === "pending_send" && liveBatches.length > 0
-                  ? `待发送 (${liveBatches.length})`
+                f.id === "pending_send" && liveBatchCommentCount > 0
+                  ? `待发送 (${liveBatchCommentCount})`
                   : f.label
               }}
             </button>
@@ -2492,6 +2640,7 @@ onBeforeUnmount(() => {
               v-if="(activeQueue === 'failed' || activeQueue === 'manual' || activeQueue === 'draft') && hidePlayerReplied"
               type="button"
               class="btn btn-sm"
+              :disabled="loading || saving || undoingKeys.size > 0"
               @click="toggleHidePlayerReplied"
             >
               显示已回
@@ -2537,32 +2686,35 @@ onBeforeUnmount(() => {
             </div>
             <p class="comment-body">{{ item.content ?? "原评论已删除" }}</p>
             <div v-if="item.playerReplied" class="player-reply-box">
-              <span>
+              <span class="player-reply-text">
                 <strong>播放页已回{{ item.playerReplyAt ? `（${formatWatchTime(item.playerReplyAt)}）` : "" }}：</strong>{{ formattedPlayerReplyText(item) }}
               </span>
-              <button
-                v-if="isLongPlayerReply(item)"
-                type="button"
-                class="btn btn-icon-xs expand-reply-btn"
-                :class="{ expanded: isReplyExpanded(item.commentId) }"
-                :aria-expanded="isReplyExpanded(item.commentId)"
-                :aria-label="isReplyExpanded(item.commentId) ? '收起完整回复' : '展开完整回复'"
-                :title="isReplyExpanded(item.commentId) ? '收起完整回复' : '展开完整回复'"
-                @click="toggleReplyExpand(item.commentId)"
-              >
-                <svg aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2">
-                  <path d="m6 9 6 6 6-6" />
-                </svg>
-              </button>
-              <button
-                type="button"
-                class="btn btn-xs archive-replied-btn"
-                :disabled="saving || undoingKeys.size > 0"
-                title="移入已处理（播放页已回）"
-                @click="archivePlayerRepliedItem(item)"
-              >
-                归档
-              </button>
+              <div class="player-reply-actions">
+                <button
+                  v-if="isLongPlayerReply(item)"
+                  type="button"
+                  class="btn btn-icon-xs expand-reply-btn"
+                  :class="{ expanded: isReplyExpanded(item.commentId) }"
+                  :aria-expanded="isReplyExpanded(item.commentId)"
+                  :aria-label="isReplyExpanded(item.commentId) ? '收起完整回复' : '展开完整回复'"
+                  :title="isReplyExpanded(item.commentId) ? '收起完整回复' : '展开完整回复'"
+                  @click="toggleReplyExpand(item.commentId)"
+                >
+                  <svg aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <path d="m6 9 6 6 6-6" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-xs archive-replied-btn"
+                  :disabled="saving || undoingKeys.size > 0"
+                  :aria-label="`归档 ${item.authorNickname || '用户'} 的已回评论`"
+                  title="移入已处理（播放页已回）"
+                  @click="archivePlayerRepliedItem(item)"
+                >
+                  归档
+                </button>
+              </div>
             </div>
             <div class="fail-reason-strip">
               <span><strong>失败原因：</strong>{{ item.failReason || "发送请求失败，请修改或重试" }}</span>
@@ -2624,7 +2776,7 @@ onBeforeUnmount(() => {
                     type="checkbox"
                     class="cb-modern"
                     :aria-label="`选择 ${item.authorNickname || '用户'} 的评论`"
-                    :disabled="item.playerReplied || saving"
+                    :disabled="item.playerReplied || saving || undoingKeys.size > 0"
                     :checked="!item.playerReplied && selectedManualIds.has(String(item.commentId))"
                     @change="onManualCheckboxChange(item, $event.target.checked)"
                   />
@@ -2650,32 +2802,35 @@ onBeforeUnmount(() => {
             <p class="comment-body">{{ item.content ?? "原评论已删除" }}</p>
 
             <div v-if="item.playerReplied" class="player-reply-box">
-              <span>
+              <span class="player-reply-text">
                 <strong>播放页已回{{ item.playerReplyAt ? `（${formatWatchTime(item.playerReplyAt)}）` : "" }}：</strong>{{ formattedPlayerReplyText(item) }}
               </span>
-              <button
-                v-if="isLongPlayerReply(item)"
-                type="button"
-                class="btn btn-icon-xs expand-reply-btn"
-                :class="{ expanded: isReplyExpanded(item.commentId) }"
-                :aria-expanded="isReplyExpanded(item.commentId)"
-                :aria-label="isReplyExpanded(item.commentId) ? '收起完整回复' : '展开完整回复'"
-                :title="isReplyExpanded(item.commentId) ? '收起完整回复' : '展开完整回复'"
-                @click="toggleReplyExpand(item.commentId)"
-              >
-                <svg aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2">
-                  <path d="m6 9 6 6 6-6" />
-                </svg>
-              </button>
-              <button
-                type="button"
-                class="btn btn-xs archive-replied-btn"
-                :disabled="saving || undoingKeys.size > 0"
-                title="移入已处理（播放页已回）"
-                @click="archivePlayerRepliedItem(item)"
-              >
-                归档
-              </button>
+              <div class="player-reply-actions">
+                <button
+                  v-if="isLongPlayerReply(item)"
+                  type="button"
+                  class="btn btn-icon-xs expand-reply-btn"
+                  :class="{ expanded: isReplyExpanded(item.commentId) }"
+                  :aria-expanded="isReplyExpanded(item.commentId)"
+                  :aria-label="isReplyExpanded(item.commentId) ? '收起完整回复' : '展开完整回复'"
+                  :title="isReplyExpanded(item.commentId) ? '收起完整回复' : '展开完整回复'"
+                  @click="toggleReplyExpand(item.commentId)"
+                >
+                  <svg aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <path d="m6 9 6 6 6-6" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-xs archive-replied-btn"
+                  :disabled="saving || undoingKeys.size > 0"
+                  :aria-label="`归档 ${item.authorNickname || '用户'} 的已回评论`"
+                  title="移入已处理（播放页已回）"
+                  @click="archivePlayerRepliedItem(item)"
+                >
+                  归档
+                </button>
+              </div>
             </div>
 
             <div class="reply-inline-bar">
@@ -2745,7 +2900,7 @@ onBeforeUnmount(() => {
                     type="checkbox"
                     class="cb-modern"
                     :aria-label="`选择 ${item.authorNickname || '用户'} 的草稿`"
-                    :disabled="item.playerReplied || saving"
+                    :disabled="item.playerReplied || saving || undoingKeys.size > 0"
                     :checked="!item.playerReplied && selectedDraftIds.has(String(item.commentId))"
                     @change="onDraftCheckboxChange(item, $event.target.checked)"
                   />
@@ -2770,32 +2925,35 @@ onBeforeUnmount(() => {
             <p class="comment-body">{{ item.content ?? "原评论已删除" }}</p>
 
             <div v-if="item.playerReplied" class="player-reply-box">
-              <span>
+              <span class="player-reply-text">
                 <strong>播放页已回{{ item.playerReplyAt ? `（${formatWatchTime(item.playerReplyAt)}）` : "" }}：</strong>{{ formattedPlayerReplyText(item) }}
               </span>
-              <button
-                v-if="isLongPlayerReply(item)"
-                type="button"
-                class="btn btn-icon-xs expand-reply-btn"
-                :class="{ expanded: isReplyExpanded(item.commentId) }"
-                :aria-expanded="isReplyExpanded(item.commentId)"
-                :aria-label="isReplyExpanded(item.commentId) ? '收起完整回复' : '展开完整回复'"
-                :title="isReplyExpanded(item.commentId) ? '收起完整回复' : '展开完整回复'"
-                @click="toggleReplyExpand(item.commentId)"
-              >
-                <svg aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2">
-                  <path d="m6 9 6 6 6-6" />
-                </svg>
-              </button>
-              <button
-                type="button"
-                class="btn btn-xs archive-replied-btn"
-                :disabled="saving || undoingKeys.size > 0"
-                title="移入已处理（播放页已回）"
-                @click="archivePlayerRepliedItem(item)"
-              >
-                归档
-              </button>
+              <div class="player-reply-actions">
+                <button
+                  v-if="isLongPlayerReply(item)"
+                  type="button"
+                  class="btn btn-icon-xs expand-reply-btn"
+                  :class="{ expanded: isReplyExpanded(item.commentId) }"
+                  :aria-expanded="isReplyExpanded(item.commentId)"
+                  :aria-label="isReplyExpanded(item.commentId) ? '收起完整回复' : '展开完整回复'"
+                  :title="isReplyExpanded(item.commentId) ? '收起完整回复' : '展开完整回复'"
+                  @click="toggleReplyExpand(item.commentId)"
+                >
+                  <svg aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <path d="m6 9 6 6 6-6" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-xs archive-replied-btn"
+                  :disabled="saving || undoingKeys.size > 0"
+                  :aria-label="`归档 ${item.authorNickname || '用户'} 的已回评论`"
+                  title="移入已处理（播放页已回）"
+                  @click="archivePlayerRepliedItem(item)"
+                >
+                  归档
+                </button>
+              </div>
             </div>
 
             <div class="reply-inline-bar">
@@ -3037,10 +3195,10 @@ onBeforeUnmount(() => {
             <template v-if="totalPendingCount > 0">
               1. 立即停止后续新评论自动巡检；<br />
               2. 现有 <strong>{{ totalPendingCount }} 条待处理记录</strong> 完整保留，可继续处理，不会清零；<br />
-              3. 10 秒倒计时中的批次仍可随时撤销。
+              3. 10 秒倒计时中的批次仍可随时撤销。<template v-if="counts.pending > 0"><br />4. 另有 <strong>{{ counts.pending }} 条已抓取待分析评论</strong> 会暂停等待，重新开启值守后继续处理。</template>
             </template>
             <template v-else>
-              停止后将不再巡检后续新评论；正在倒计时的已发送批次仍可按原倒计时撤销或发出。
+              停止后将不再巡检后续新评论；正在倒计时的已发送批次仍可按原倒计时撤销或发出。<template v-if="counts.pending > 0">另有 <strong>{{ counts.pending }} 条已抓取待分析评论</strong> 会暂停等待，重新开启值守后继续处理。</template>
             </template>
           </div>
           <div v-if="stopWatchError" class="conflict-box hard-red modal-inline-alert" role="alert">
@@ -3366,7 +3524,7 @@ onBeforeUnmount(() => {
                   drawerPreviewing
                     ? "试跑中…"
                     : drawerPreviewRemaining <= 0
-                    ? "今日次数已用完 (0/10)"
+                    ? "次数已用完 (0/10)"
                     : drawerPreviewCooldown > 0
                     ? `冷却中 (${drawerPreviewCooldown}s)`
                     : "试跑 3 样例"
@@ -3389,9 +3547,6 @@ onBeforeUnmount(() => {
     <div class="visually-hidden" role="status" aria-live="polite">
       {{ livePoliteAnnouncement }}
     </div>
-    <div class="visually-hidden" role="alert">
-      {{ liveAlertAnnouncement }}
-    </div>
 
     <div
       v-if="
@@ -3400,6 +3555,7 @@ onBeforeUnmount(() => {
         errorToasts.length ||
         receiptToasts.length
       "
+      ref="toastStackRef"
       class="wb-toast-stack"
       :class="{
         'drawer-shifted': drawerOpen && !clearChatModalOpen && !stopModalOpen,
@@ -3411,7 +3567,6 @@ onBeforeUnmount(() => {
         v-for="eToast in errorToasts"
         :key="eToast.id"
         class="toast-card toast-error"
-        role="alert"
       >
         <div class="toast-row-inner">
           <span class="toast-msg">{{ eToast.text }}</span>
@@ -3659,6 +3814,12 @@ onBeforeUnmount(() => {
   height: 20px;
   border-left: 1px solid #c6cfdd;
   margin: 0 2px;
+}
+
+@media (max-width: 900px) {
+  .wb-toolbar-sep {
+    display: none;
+  }
 }
 
 .wb-queue-group {
@@ -4088,6 +4249,18 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 8px;
   overflow-wrap: anywhere;
+}
+
+.player-reply-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.player-reply-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .expand-reply-btn svg {
@@ -4820,6 +4993,7 @@ onBeforeUnmount(() => {
 .drawer-footer-actions {
   display: flex;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -4995,7 +5169,7 @@ onBeforeUnmount(() => {
 @media (max-width: 1080px) {
   .wb-toast-stack.drawer-shifted {
     transform: none;
-    z-index: 1100;
+    z-index: 1210;
   }
 }
 

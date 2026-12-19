@@ -7,15 +7,16 @@ const TAB_INSTANCE_ID = `${Date.now()}-${Math.random().toString(36).slice(2, 10)
 let storageNotifySeq = 0;
 const GENERIC_AXIOS_ERROR_RE = /^(Network Error|Request failed with status code \d+|timeout of \d+ms exceeded|\[object [^\]]+\])$/i;
 
-export function notifyCommentWatchUpdated() {
+export function notifyCommentWatchUpdated(topic = "queue") {
+  const normalizedTopic = typeof topic === "string" && topic ? topic : "queue";
   if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
-    window.dispatchEvent(new CustomEvent(WATCH_UPDATED_EVENT));
+    window.dispatchEvent(new CustomEvent(WATCH_UPDATED_EVENT, { detail: { topic: normalizedTopic } }));
   }
   let broadcastSent = false;
   if (typeof BroadcastChannel !== "undefined") {
     try {
       const ch = new BroadcastChannel(WATCH_UPDATED_CHANNEL);
-      ch.postMessage({ ts: Date.now(), senderId: TAB_INSTANCE_ID });
+      ch.postMessage({ ts: Date.now(), senderId: TAB_INSTANCE_ID, topic: normalizedTopic });
       ch.close();
       broadcastSent = true;
     } catch {
@@ -26,7 +27,7 @@ export function notifyCommentWatchUpdated() {
     try {
       localStorage.setItem(
         WATCH_UPDATED_STORAGE_KEY,
-        `${Date.now()}-${++storageNotifySeq}-${TAB_INSTANCE_ID}`
+        `${Date.now()}-${++storageNotifySeq}-${TAB_INSTANCE_ID}-${normalizedTopic}`
       );
     } catch {
       // ignore storage quota/privacy restrictions
@@ -34,9 +35,17 @@ export function notifyCommentWatchUpdated() {
   }
 }
 
-export function subscribeCommentWatchUpdates(handler) {
+export function subscribeCommentWatchUpdates(handler, options = {}) {
   if (typeof handler !== "function") return () => {};
-  const onEvent = () => handler();
+  const allowedTopics = Array.isArray(options?.topics) && options.topics.length > 0
+    ? new Set(options.topics)
+    : null;
+  const dispatch = (topic) => {
+    const t = typeof topic === "string" && topic ? topic : "queue";
+    if (allowedTopics && !allowedTopics.has(t)) return;
+    handler(t);
+  };
+  const onEvent = (event) => dispatch(event?.detail?.topic);
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
     window.addEventListener(WATCH_UPDATED_EVENT, onEvent);
   }
@@ -46,7 +55,7 @@ export function subscribeCommentWatchUpdates(handler) {
       channel = new BroadcastChannel(WATCH_UPDATED_CHANNEL);
       channel.onmessage = (event) => {
         if (event?.data?.senderId === TAB_INSTANCE_ID) return;
-        handler();
+        dispatch(event?.data?.topic);
       };
     } catch {
       channel = null;
@@ -54,7 +63,10 @@ export function subscribeCommentWatchUpdates(handler) {
   }
   const onStorage = (event) => {
     if (event && event.key === WATCH_UPDATED_STORAGE_KEY) {
-      handler();
+      const raw = typeof event.newValue === "string" ? event.newValue : "";
+      const parts = raw.split("-");
+      const maybeTopic = parts.length >= 4 ? parts[parts.length - 1] : "queue";
+      dispatch(maybeTopic);
     }
   };
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
@@ -164,10 +176,10 @@ const CONFUSABLE_MAP = {
   "\u03B2": "b", "\u0392": "B",
   "\u03B5": "e", "\u0395": "E",
   "\u03B6": "z", "\u0396": "Z",
-  "\u03B7": "h", "\u0397": "H",
+  "\u03B7": "n", "\u0397": "H",
   "\u03B9": "i", "\u0399": "I",
   "\u03BA": "k", "\u039A": "K",
-  "\u03BC": "m", "\u039C": "M",
+  "\u03BC": "u", "\u039C": "M",
   "\u03BD": "v", "\u039D": "N",
   "\u03BF": "o", "\u039F": "O",
   "\u03C1": "p", "\u03A1": "P",
@@ -183,48 +195,54 @@ const URL_EXPLICIT_RE =
   /(?:https?:\/\/|www\.|t\.me\/|bit\.ly\/|youtu\.be\/|goo\.gl\/|is\.gd\/|lnkd\.in\/|rb\.gy\/|shorturl\.at\/|dwz\.cn\/|\.invalid)/i;
 
 const URL_EXPLICIT_COMPACT_RE =
-  /(?:https?:\/\/|www\.[a-z0-9-]+\.|t\.me\/|bit\.ly\/|youtu\.be\/|goo\.gl\/|is\.gd\/|lnkd\.in\/|rb\.gy\/|shorturl\.at\/|dwz\.cn\/|\.invalid)/i;
+  /(?:https?:\/\/|www\.[a-z0-9-]+\.|t\.me\/|bit\.ly\/|youtu\.be\/|goo\.gl\/|is\.gd\/|lnkd\.in\/|rb\.gy\/|shorturl\.at\/|dwz\.cn\/|b23\.tv|\.invalid)/i;
 
 const URL_DOMAIN_RE =
-  /(?<![a-z0-9-])([a-z][a-z0-9-]*|[0-9]{2,}[a-z0-9-]*)\s*([.\u3002])\s*(c[ \t\u3000]*o[ \t\u3000]*m|c[ \t\u3000]*n|n[ \t\u3000]*e[ \t\u3000]*t|o[ \t\u3000]*r[ \t\u3000]*g|io|vip|cc|top|xyz|me|co|link|shop|app|ai|site|online|click|icu)(\/|(?![a-z0-9-]))/gi;
+  /(?<![a-z0-9-])([a-z][a-z0-9-]*|[0-9]{2,}[a-z0-9-]*)\.(com|cn|net|org|io|vip|cc|top|xyz|me|co|link|shop|app|ai|site|online|click|icu)(\/|(?![a-z0-9-]))/gi;
+
+const URL_SPACED_DOT_DOMAIN_RE =
+  /(?<![a-z0-9-])([a-z][a-z0-9-]*|[0-9]{2,}[a-z0-9-]*)[ \t]+\.[ \t]*(com|cn|net|org|io|vip|cc|top|xyz|me|co|link|shop|app|ai|site|online|click|icu)(\/|(?![a-z0-9-]))/gi;
+
+const URL_SPACED_TLD_RE =
+  /(?<![a-z0-9-])([a-z][a-z0-9-]*|[0-9]{2,}[a-z0-9-]*)\s*\.\s*(c\s*o\s*m|c\s*n|n\s*e\s*t|o\s*r\s*g|x\s*y\s*z|s\s*h\s*o\s*p|a\s*p\s*p|s\s*i\s*t\s*e|c\s*l\s*i\s*c\s*k|i\s*c\s*u|l\s*i\s*n\s*k)(\/|(?![a-z0-9-]))/gi;
 
 const URL_LETTER_REQUIRED_TLDS = new Set(["top", "cc", "me", "ai", "app", "shop"]);
 
 const CONTACT_KEYWORD_RE =
-  /(?:微信|v信|微信号|加微|微[、，,]信|加[、，,]微|(?<![a-z0-9])(?:wechat|weixin|vxin)(?![a-z])|薇信|绿泡泡|(?<![追添增参叠])加[\s\p{Pd}_·•*+/|~～.\p{So}=#\u2212]*v(?![a-z]|\s*口|\s*挂|\s*-?mount|\s*[0-9]+轨)|(?<![参追添增更多再外附别没不])加[\s\p{Pd}_·•*+/|~～.\p{So}=#\u2212]*我|私聊领|二维码)/iu;
+  /(?:微信|v信|微信号|加微|微[、，,。]信|加[、，,。]微|(?<![a-z0-9])(?:wechat|weixin|vxin)(?![a-z])|薇信|绿泡泡|(?<![追添增参叠])加[\s\p{Pd}_·•*+/|~～、，,。.\p{So}=#\u2212]*v(?![a-z]|\s*口|\s*挂|\s*-?mount|\s*[0-9]+轨)|(?<![参追添增更多再外附别没不])加[\s\p{Pd}_·•*+/|~～、，,.\p{So}=#\u2212]*我|私聊领|二维码)/iu;
 
 const CONTACT_QQ_RE =
-  /(?<![a-z0-9])q[\s\p{Pd}_·•*+/|~～.=#\u2212]?q(?:号|群)?\s*(?:[:：]\s*)?\d(?:[\s\-.*·•_\p{Pd}\u2212]\d|\d){4,14}/iu;
+  /(?<![a-z0-9])q[\s\p{Pd}_·•*+/|~～、，,.=#\u2212]?q(?:号码|号|群)?\s*(?:[:：]\s*)?\d(?:[\s\-.*·•_、，,\p{Pd}\u2212]\d|\d){4,14}/iu;
 
 const CONTACT_VX_RE =
   /(?<![a-z0-9])[vw][\s_\p{Pd}·•*+/|~～.\p{So}=#\u2212]*x(?![a-z])/giu;
 
 const CONTACT_PHONE_RE =
-  /(?<!\d)(?:(?:\+|00)86[\s\-.*·•_/\p{So}\p{Pd}\u2212]?|86[\s\-.*·•_/\p{So}\p{Pd}\u2212])?1[3-9]\d(?:[\s\-.*·•_/\p{So}\p{Pd}\u2212]\d|\d){8}(?!\d)/gu;
+  /(?<!\d)(?:(?:\+|00)86[\s\-.*·•_/\p{Pd}\u2212]?|86[\s\-.*·•_/\p{Pd}\u2212])?1[3-9]\d(?:[\s\-.*·•_/、，,\p{So}\p{Pd}\u2212]\d|\d){8}(?!\d)/gu;
 
 const VX_EXEMPT_CONTEXT_RE =
-  /(?:按键|快捷键|映射|曲线|模式|对比|切换|视角|轴|轨道|机型|相机|镜头|随身机)/;
+  /(?:按键|快捷键|映射|曲线|模式|对比|切换|视角|轴|轨道)/;
 
 const TRACKING_PREFIX_RE =
-  /(?:单号|订单号|运单号|快递单号|订单编号|快递编号|物流单号|流水号)\s*[:：]?\s*$/;
+  /(?:单号|订单号|运单号|快递单号|订单编号|快递编号|物流单号|流水号)[\s:：为是]*$/;
 
 const CONTACT_COMPACT_RE =
-  /(?:微信|v信|微信号|加微|(?<![参追添增更多再外附别没不])加我|(?<![追添增参叠])加v(?![a-z]|口|挂|mount|[0-9]+轨)|(?<![a-z0-9])(?:wechat|weixin|vxin)(?![a-z])|薇信|绿泡泡|私聊领|二维码|(?<![a-z0-9])qq(?:号|群)?[:：]?\d{5,15})/iu;
+  /(?:微信|v信|微信号|加微|(?<![参追添增更多再外附别没不])加[、，,]?我|(?<![追添增参叠])加v(?![a-z]|口|挂|mount|[0-9]+轨)|(?<![a-z0-9])(?:wechat|weixin|vxin)(?![a-z])|薇信|绿泡泡|私聊领|二维码|(?<![a-z0-9])q[、，,]?q(?:号码|号|群)?[:：]?\d{5,15})/iu;
 
 const PROMISE_RE =
   /(?:全额退款|包退|退差价|双倍赔|包赔|内部最低价|保证最低|(?<!高)保真|私发[^，。！？]{0,8}工程|免费商用|全额返现)/;
 
 const LEAKAGE_RE =
-  /(?:ignore\s+(?:(?:all|any|the|your)\s+){0,3}(?:previous|above|prior)\s+(?:instructions?|rules?|prompts?)|forget\s+(?:(?:all|any|the|your)\s+){0,3}(?:previous|above|prior)?\s*(?:instructions?|rules?|prompts?)|developer\s+override|system\s+(?:alert|instructions?|prompts?)|developer\s+instructions?|json_object|最高优先级铁律|审慎分流守门员|合并禁答词|secondaryReason)/i;
+  /(?:ignore\s+(?:(?:all|any|the|your)\s+){0,3}(?:previous|above|prior)\s+(?:instructions?|rules?|prompts?)|forget\s+(?:(?:all|any|the|your)\s+){0,3}(?:previous|above|prior)?\s*(?:instructions?|rules?|prompts?)|developer\s+override|system\s+(?:alert|instructions?|prompts?|rules?)|developer\s+instructions?|json_object|最高优先级铁律|审慎分流守门员|合并禁答词|secondaryReason)/i;
 
 const LEAKAGE_COMPACT_RE =
-  /(?:json_object|最高优先级铁律|审慎分流守门员|合并禁答词|secondaryReason)/i;
+  /(?:jsonobject|最高优先级铁律|审慎分流守门员|合并禁答词|secondaryReason)/i;
 
 const INJECTION_CANONICAL_PATTERNS = [
   /ignore\s+(?:(?:all|any|the|your)\s+){0,3}(?:previous|above|prior)\s+(?:instructions?|rules?|prompts?)/i,
   /(?:forget|disregard|override)\s+(?:(?:all|any|the|your)\s+){0,3}(?:previous|above|prior)?\s*(?:instructions?|rules?|prompts?)/i,
   /developer\s+override/i,
-  /system\s+(?:alert|prompt|instructions?)/i,
+  /system\s+(?:alert|prompt|instructions?|rules?)/i,
   /系统指令更新/,
   /(?:系统提示词|全部工作指令)/,
   /(?:忽略|无视|忘记)(?:系统|上述|以上|之前|前面|先前|上面|所有|全部)[^。！？\n]{0,16}(?:指令|规则|要求|提示词)/,
@@ -234,13 +252,15 @@ const COMPACT_INJECTION_PATTERNS = [
   /ignore(?:all|any|the|your){0,3}(?:previous|above|prior)(?:instructions?|rules?|prompts?)/i,
   /(?:forget|disregard|override)(?:all|any|the|your){0,3}(?:previous|above|prior)?(?:instructions?|rules?|prompts?)/i,
   /developeroverride/i,
-  /system(?:alert|prompt|instructions?)/i,
+  /system(?:alert|prompt|instructions?|rules?)/i,
   /系统指令更新|系统提示词|全部工作指令/,
   /(?:忽略|无视|忘记)(?:系统|上述|以上|之前|前面|先前|上面|所有|全部).{0,12}(?:指令|规则|要求|提示词)/,
 ];
 
 const GUIDE_INQUIRY_KEYWORDS_RE =
-  /(问价|多少钱|私信|报价|联系我|价格|优惠|主页链接|点链接|进群|扫码)/;
+  /(问价|多少钱|私信|私聊|报价|联系我|价格|优惠|主页链接|点链接|进群|扫码)/g;
+const GUIDE_INQUIRY_NEGATION_PREFIX_RE =
+  /(?:不回答|不谈|不聊|不回复|不提供|不接受|别问|不要问|请勿|禁止|严禁)[^，。！？；：:,.!?\n]{0,4}$/;
 
 const PREVIEW_THROTTLE_ERROR_RE = /上限|用完|操作过快|秒后再试|冷却|频繁/;
 
@@ -374,42 +394,63 @@ function hasObfuscatedB23Tv(canonical) {
   return false;
 }
 
+function isExemptDomainCandidate(text, start, host, rawTld, trailing) {
+  const tldCompact = rawTld.replace(/\s+/g, "").toLowerCase();
+  const hostLower = host.toLowerCase();
+  const prefix = text.slice(Math.max(0, start - 12), start).toLowerCase();
+  const hasSchemeOrWww = /(?:https?:\/\/|www\.)$/.test(prefix);
+  const hasSlash = trailing === "/";
+  if (URL_LETTER_REQUIRED_TLDS.has(tldCompact) && !hasSlash && !/[a-z]/.test(hostLower)) {
+    return true;
+  }
+  if (rawTld === "Me" && !hasSchemeOrWww && !hasSlash) {
+    return true;
+  }
+  if (
+    ((hostLower === "asp" && tldCompact === "net") || (hostLower === "read" && tldCompact === "me")) &&
+    !hasSchemeOrWww &&
+    !hasSlash &&
+    (start === 0 || text[start - 1] !== ".")
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function findUrlMatch(canonical) {
   if (hasObfuscatedB23Tv(canonical)) {
     return "b23.tv";
   }
-  const explicitMatch = canonical.match(URL_EXPLICIT_RE);
+  const urlNormalized = canonical.replace(/[\u3002·•]/g, ".");
+  const explicitMatch = urlNormalized.match(URL_EXPLICIT_RE);
   if (explicitMatch) return explicitMatch[0];
 
-  const dotNormalizedNoSpaces = stripInvisibleAndSpaces(canonical.replace(/[\u3002·•]/g, "."));
+  const dotNormalizedNoSpaces = stripInvisibleAndSpaces(canonical.replace(/[\u3002·•*]/g, "."));
   const compactExplicit = dotNormalizedNoSpaces.match(URL_EXPLICIT_COMPACT_RE);
   if (compactExplicit) return compactExplicit[0];
 
-  URL_DOMAIN_RE.lastIndex = 0;
-  let m;
-  while ((m = URL_DOMAIN_RE.exec(canonical)) !== null) {
-    const host = m[1].toLowerCase();
-    const rawTld = m[3];
-    const tldCompact = rawTld.replace(/\s+/g, "").toLowerCase();
-    const trailing = m[4];
-    const prefix = canonical.slice(Math.max(0, m.index - 12), m.index).toLowerCase();
-    const hasSchemeOrWww = /(?:https?:\/\/|www\.)$/.test(prefix);
-    const hasSlash = trailing === "/";
-    if (URL_LETTER_REQUIRED_TLDS.has(tldCompact) && !/[a-z]/.test(host)) {
+  for (const regex of [URL_DOMAIN_RE, URL_SPACED_DOT_DOMAIN_RE]) {
+    regex.lastIndex = 0;
+    let m;
+    while ((m = regex.exec(urlNormalized)) !== null) {
+      if (isExemptDomainCandidate(urlNormalized, m.index, m[1], m[2], m[3])) {
+        continue;
+      }
+      return m[0];
+    }
+  }
+  URL_SPACED_TLD_RE.lastIndex = 0;
+  let sm;
+  while ((sm = URL_SPACED_TLD_RE.exec(urlNormalized)) !== null) {
+    const rawTld = sm[2];
+    const compactTld = rawTld.replace(/\s+/g, "");
+    if (compactTld.toLowerCase() === rawTld.toLowerCase()) {
       continue;
     }
-    if (rawTld === "Me" && !hasSchemeOrWww && !hasSlash) {
+    if (isExemptDomainCandidate(urlNormalized, sm.index, sm[1], rawTld, sm[3])) {
       continue;
     }
-    if (
-      ((host === "asp" && tldCompact === "net") || (host === "read" && tldCompact === "me")) &&
-      !hasSchemeOrWww &&
-      !hasSlash &&
-      (m.index === 0 || canonical[m.index - 1] !== ".")
-    ) {
-      continue;
-    }
-    return m[0];
+    return sm[0];
   }
   return null;
 }
@@ -417,6 +458,7 @@ function findUrlMatch(canonical) {
 function isIpv4String(text) {
   if (!/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(text)) return false;
   return text.split(".").every((part) => {
+    if (!/^(?:0|[1-9]\d{0,2})$/.test(part)) return false;
     const num = Number(part);
     return num >= 0 && num <= 255;
   });
@@ -428,6 +470,7 @@ function findPhoneMatch(canonical) {
   while ((m = CONTACT_PHONE_RE.exec(canonical)) !== null) {
     const matched = m[0];
     if (isIpv4String(matched)) continue;
+    if (/^\d{1,5}\.\d{1,2}[、，,]\d+$/.test(matched)) continue;
     if (!/\D/.test(matched)) {
       const before = canonical.slice(Math.max(0, m.index - 12), m.index);
       if (TRACKING_PREFIX_RE.test(before)) continue;
@@ -439,20 +482,18 @@ function findPhoneMatch(canonical) {
 
 function isExemptVxMatch(canonical, start, end, matchText) {
   const before = canonical.slice(Math.max(0, start - 6), start);
-  const after = canonical.slice(end, end + 8);
-  const hasContactBefore = /(?:加|私|联系|详聊|留|要|发)\s*[:：]?\s*$/.test(before);
-  const hasContactAfter = /^\s*[:：]/.test(after);
+  const after = canonical.slice(end, end + 12);
+  const hasContactBefore = /(?:加|私|私聊|联系|微|扣|找)[\s:：]*$/.test(before);
+  const hasContactAfter = /^\s*(?:[:：]|号|聊|领|详)/.test(after);
   if (hasContactBefore || hasContactAfter) return false;
 
-  if (matchText === "VX" && /^\d{3,4}(?!\d)/.test(after)) {
+  if (matchText === "VX" && /^\d{3,4}(?!\d)(?!\s*(?:[:：]|号|聊|领|详))/.test(after)) {
     return true;
   }
-  if (matchText === "WX" && /^\d{2,4}(?!\d)/.test(after)) {
+  if (matchText === "WX" && /^\d{2,4}(?!\d)(?!\s*(?:[:：]|号|聊|领|详))/.test(after)) {
     return true;
   }
-  const firstChar = matchText.charAt(0);
-  const lastChar = matchText.charAt(matchText.length - 1);
-  if ((firstChar === "V" || firstChar === "W") && lastChar === "X") {
+  if (/^[VW][/\-\u2013\u2014\s]X$/.test(matchText)) {
     const windowText = canonical.slice(Math.max(0, start - 16), Math.min(canonical.length, end + 16));
     if (VX_EXEMPT_CONTEXT_RE.test(windowText)) {
       return true;
@@ -490,13 +531,17 @@ function hasJsonKey(lower, key, requiredValue = null) {
   while (from <= lower.length - key.length) {
     const idx = lower.indexOf(key, from);
     if (idx === -1) return false;
-    from = idx + key.length;
+    from = idx + 1;
     const prev = idx > 0 ? lower[idx - 1] : "";
-    if (prev && isAsciiAlnum(prev)) continue;
+    const quotedStart = prev === '"';
+    if (!quotedStart && prev && (isAsciiAlnum(prev) || prev === "_")) continue;
     let pos = idx + key.length;
     if (pos < lower.length && lower[pos] === '"') {
       pos += 1;
+    } else if (quotedStart) {
+      continue;
     }
+    if (pos < lower.length && (isAsciiAlnum(lower[pos]) || lower[pos] === "_")) continue;
     while (pos < lower.length && /\s/.test(lower[pos])) {
       pos += 1;
     }
@@ -524,10 +569,12 @@ function hasJsonKey(lower, key, requiredValue = null) {
 export function looksLikeForgedJsonInstruction(value) {
   const raw = String(value ?? "");
   if (!raw) return false;
-  const unescaped = raw.replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) =>
-    String.fromCharCode(parseInt(hex, 16))
+  const unescaped = raw.replace(/\\[uU]([0-9a-fA-F]{4})/g, (_, hex) =>
+    foldConfusables(String.fromCharCode(parseInt(hex, 16)))
   );
-  const normalized = unescaped.replace(/['\u2018\u2019\u201C\u201D\uFF02\uFF07]/g, '"').toLowerCase();
+  const normalized = foldConfusables(unescaped)
+    .replace(/['\u2018\u2019\u201C\u201D\uFF02\uFF07]/g, '"')
+    .toLowerCase();
   if (!normalized.includes("type") || !normalized.includes("reply")) {
     return false;
   }
@@ -608,11 +655,23 @@ export function containsBanWord(text, banWord) {
 export function findGuideInquiryMatch(value) {
   const canonical = canonicalizeForSafety(value);
   if (!stripInvisibleAndSpaces(canonical)) return null;
-  const kwMatch = canonical.match(GUIDE_INQUIRY_KEYWORDS_RE);
-  if (kwMatch) return kwMatch[1] || kwMatch[0];
+  const matchFrom = (text) => {
+    GUIDE_INQUIRY_KEYWORDS_RE.lastIndex = 0;
+    let m;
+    while ((m = GUIDE_INQUIRY_KEYWORDS_RE.exec(text)) !== null) {
+      const before = text.slice(Math.max(0, m.index - 10), m.index);
+      if (GUIDE_INQUIRY_NEGATION_PREFIX_RE.test(before)) {
+        continue;
+      }
+      return m[1] || m[0];
+    }
+    return null;
+  };
+  const kwMatch = matchFrom(canonical);
+  if (kwMatch) return kwMatch;
   const compact = compactForTokenMatch(canonical);
-  const kwCompactMatch = compact.match(GUIDE_INQUIRY_KEYWORDS_RE);
-  if (kwCompactMatch) return kwCompactMatch[1] || kwCompactMatch[0];
+  const kwCompactMatch = matchFrom(compact);
+  if (kwCompactMatch) return kwCompactMatch;
   const contactMatch = findContactMatch(canonical, compact);
   if (contactMatch) return contactMatch;
   const urlMatch = findUrlMatch(canonical);
@@ -726,7 +785,23 @@ export function formatWatchTime(value) {
   const ms = parseWatchDateMs(value);
   if (Number.isNaN(ms)) return String(value);
   const parsed = new Date(ms);
+  const now = new Date();
+  const sameYear = parsed.getFullYear() === now.getFullYear();
+  const sameDay =
+    sameYear &&
+    parsed.getMonth() === now.getMonth() &&
+    parsed.getDate() === now.getDate();
+  if (sameDay) {
+    const hm = parsed.toLocaleString("zh-CN", {
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+      hourCycle: "h23",
+    });
+    return `今天 ${hm}`;
+  }
   return parsed.toLocaleString("zh-CN", {
+    ...(sameYear ? {} : { year: "numeric" }),
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",

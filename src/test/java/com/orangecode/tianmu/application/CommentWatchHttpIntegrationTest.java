@@ -42,9 +42,11 @@ class CommentWatchHttpIntegrationTest {
         "org.apache.rocketmq.spring.autoconfigure.RocketMQAutoConfiguration"
     })
     @MapperScan("com.orangecode.tianmu.mapper")
-    @Import({CommentWatch.class, CommentWatchInbox.class, CommentWatchController.class, CommentWatchModel.class,
+    @Import({CommentWatch.class, CommentWatchInbox.class, CommentWatchController.class,
+        com.orangecode.tianmu.controller.CommentWatchAdminController.class, CommentWatchModel.class,
         CommentServiceImpl.class, VideoStatsServiceImpl.class, UserServiceImpl.class, VideoLookup.class,
         CurrentUser.class, SessionAuthentication.class, JWTInterceptor.class, WebConfig.class,
+        com.orangecode.tianmu.config.CorsConfig.class, com.orangecode.tianmu.config.JsonConfig.class,
         VideoController.class, CreatorWorkspace.class, GlobalExceptionHandler.class})
     static class Config {
         @Bean UserStatsService userStats() { return mock(UserStatsService.class); }
@@ -60,6 +62,7 @@ class CommentWatchHttpIntegrationTest {
     static void properties(DynamicPropertyRegistry properties) {
         properties.add("tianmu.comment-watch.enabled", () -> "true");
         properties.add("tianmu.comment-watch.model.api-key", () -> "");
+        properties.add("agent.bridge.datetime-storage-zone", () -> "Asia/Shanghai");
         properties.add("spring.datasource.url", () -> System.getenv("COMMENT_WATCH_HTTP_JDBC"));
         properties.add("spring.datasource.username", () -> "root");
         properties.add("spring.datasource.password", () -> System.getenv("COMMENT_WATCH_HTTP_PASSWORD"));
@@ -84,13 +87,15 @@ class CommentWatchHttpIntegrationTest {
             new org.springframework.core.io.FileSystemResource("deploy/site/business-schema.sql"),
             new org.springframework.core.io.FileSystemResource("deploy/site/migrations/20261108_feedback_reactions.sql"))
             .execute(java.util.Objects.requireNonNull(db.getDataSource()));
-        db.update("INSERT INTO user(user_id,nickname) VALUES(1,'creator'),(2,'viewer')");
-        db.update("INSERT INTO video(video_id,user_id,title,status) VALUES(10,1,'test',2)");
+        db.update("INSERT INTO user(user_id,nickname,role) VALUES(1,'creator','user'),(2,'viewer','user'),(99,'admin','admin')");
+        LocalDateTime cstNow = LocalDateTime.now(java.time.ZoneId.of("Asia/Shanghai")).truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        db.update("INSERT INTO video(video_id,user_id,title,status,create_time,update_time) VALUES(10,1,'test',2,?,?)", cstNow, cstNow);
         db.update("INSERT INTO video_stats(video_id,comment_count) VALUES(10,0)");
         System.setProperty("tianmu.jwt.secret-base64", Base64.getEncoder().encodeToString(new byte[32]));
-        String author = JwtUtil.generate("1"), viewer = JwtUtil.generate("2");
+        String author = JwtUtil.generate("1"), viewer = JwtUtil.generate("2"), admin = JwtUtil.generate("99");
         redis.opsForValue().set("1", author);
         redis.opsForValue().set("2", viewer);
+        redis.opsForValue().set("99", admin);
         mvc.perform(put("/creator/videos/10/comment-watch").header("Authorization", author)
                 .contentType("application/json").content("{\"enabled\":true}"))
             .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(200));
@@ -159,5 +164,48 @@ class CommentWatchHttpIntegrationTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.denominator").value(1))
             .andExpect(jsonPath("$.data.sampleInsufficient").value(true));
+
+        // P1-B HTTP routes + CorsConfig PATCH preflight + Asia/Shanghai day bucketing + admin monitor isolation
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options("/creator/videos/10")
+                .header("Origin", "https://example.com")
+                .header("Access-Control-Request-Method", "PATCH"))
+            .andExpect(status().isOk())
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                .string("Access-Control-Allow-Credentials", "true"));
+        mvc.perform(get("/creator/comment-watch/config").header("Authorization", author))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.available").value(true));
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put("/creator/comment-watch/config")
+                .header("Authorization", author).contentType("application/json")
+                .content("{\"toneStyle\":\"WARM\",\"fastPraiseMode\":\"PHRASE_POOL\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.toneStyle").value("WARM"));
+        mvc.perform(get("/creator/videos/10/comment-watch/config").header("Authorization", author))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.available").value(true));
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put("/creator/videos/10/comment-watch/config")
+                .header("Authorization", author).contentType("application/json")
+                .content("{\"videoStance\":\"TUTORIAL\",\"videoContextNote\":\"教程说明\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.videoStance").value("TUTORIAL"));
+        mvc.perform(post("/creator/comment-watch/preview").header("Authorization", author)
+                .contentType("application/json").content("{\"videoId\":\"10\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.mode").value("RULE_DEMO"));
+        mvc.perform(get("/admin/comment-watch/monitor").param("range", "7d").param("groupBy", "day").header("Authorization", author))
+            .andExpect(jsonPath("$.code").value(40101));
+        mvc.perform(get("/admin/comment-watch/monitor").param("range", "7d").param("groupBy", "day").header("Authorization", admin))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.groupBy").value("day"));
+        mvc.perform(post("/creator/videos/10/comment-watch/batch-dismiss").header("Authorization", author)
+                .contentType("application/json").content("{\"dismissChatAll\":true}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.dismissedCount").value(0));
+        mvc.perform(post("/creator/videos/10/comment-watch/items/" + comment + "/archive").header("Authorization", author))
+            .andExpect(jsonPath("$.code").value(50000));
+        mvc.perform(post("/creator/videos/10/comment-watch/batch-undo").header("Authorization", author)
+                .contentType("application/json").content("{\"commentIds\":[\"" + comment + "\"],\"opType\":\"approve\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.alreadySentCount").value(1));
     }
 }

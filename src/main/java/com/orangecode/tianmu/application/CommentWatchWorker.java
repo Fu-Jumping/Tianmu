@@ -62,6 +62,10 @@ public class CommentWatchWorker {
                             var result = model.suggestWithUsage(claimedBatch.video(), claimedBatch.items());
                             if (Thread.currentThread().isInterrupted()) return;
                             watch.recordUsageLogs(video, claimedBatch.ownerId(), result.usageLogs());
+                            if (result.retryableFailure() && watch.shouldBackoffRetryableReview(video)) {
+                                watch.backoffReview(video, claimedBatch.nextRunAt());
+                                continue;
+                            }
                             watch.process(video, claimedBatch, result.suggestions());
                         }
                     }

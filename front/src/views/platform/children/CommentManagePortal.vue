@@ -367,7 +367,7 @@ async function loadData() {
       watchVideos.value = Array.isArray(d.items) ? d.items : [];
       overviewLoaded.value = true;
     } else {
-      const [overviewRes, videosRes, feedbackRes] = await Promise.all([
+      const [overviewRes, videosRes, feedbackRes] = await Promise.allSettled([
         fetchCommentWatchVideos(opts),
         fetchCreatorVideos({ page: 1 }, opts),
         fetchCreatorFeedback(
@@ -382,20 +382,48 @@ async function loadData() {
         ),
       ]);
       if (seq !== loadSeq || unmounted) return;
-      const ov = overviewRes?.data || {};
-      watchAvailable.value = ov.available !== false;
-      summary.value = ov.summary || summary.value;
-      watchVideos.value = Array.isArray(ov.items) ? ov.items : [];
-      overviewLoaded.value = true;
-      creatorVideos.value = Array.isArray(videosRes?.data?.items) ? videosRes.data.items : [];
-      comments.value = Array.isArray(feedbackRes?.data?.items) ? feedbackRes.data.items : [];
-      hasMore.value = Boolean(feedbackRes?.data?.hasMore);
+      if (feedbackRes.status === "rejected") {
+        if (!isAbortError(feedbackRes.reason)) {
+          error.value = extractRequestError(feedbackRes.reason, "加载失败，请重试");
+        }
+        return;
+      }
+      if (overviewRes.status === "fulfilled") {
+        const ov = overviewRes.value?.data || {};
+        watchAvailable.value = ov.available !== false;
+        summary.value = ov.summary || summary.value;
+        watchVideos.value = Array.isArray(ov.items) ? ov.items : [];
+        overviewLoaded.value = true;
+      }
+      if (videosRes.status === "fulfilled") {
+        creatorVideos.value = Array.isArray(videosRes.value?.data?.items)
+          ? videosRes.value.data.items
+          : [];
+      }
+      comments.value = Array.isArray(feedbackRes.value?.data?.items)
+        ? feedbackRes.value.data.items
+        : [];
+      hasMore.value = Boolean(feedbackRes.value?.data?.hasMore);
       if (quickReplyId.value) {
         const openRow = comments.value.find((r) => String(r.itemId) === quickReplyId.value);
         if (openRow && !isVideoPublished(openRow)) {
+          const hadFocusInside =
+            typeof document !== "undefined" &&
+            quickReplyInputRef.value &&
+            (document.activeElement === quickReplyInputRef.value ||
+              quickReplyInputRef.value.contains?.(document.activeElement));
           quickReplyId.value = "";
           quickReplyText.value = "";
           quickReplyTriggerEl = null;
+          if (hadFocusInside) {
+            nextTick(() => {
+              if (tableScrollWrapRef.value && typeof tableScrollWrapRef.value.focus === "function") {
+                tableScrollWrapRef.value.focus();
+              } else if (typeof document !== "undefined") {
+                document.getElementById("portal-tab-all")?.focus?.();
+              }
+            });
+          }
         }
       }
     }
@@ -605,15 +633,16 @@ async function sendQuickReply(row) {
   if (!content || actionBusy.value) return;
   const actor = users.user?.userId;
   mutationController?.abort();
-  mutationController = new AbortController();
+  const localController = new AbortController();
+  mutationController = localController;
   actionBusy.value = true;
   try {
     await replyCreatorComment(
       row.itemId,
       { videoId: row.videoId, content },
-      { signal: mutationController.signal, authUserId: actor }
+      { signal: localController.signal, authUserId: actor }
     );
-    if (unmounted || actor !== users.user?.userId) return;
+    if (unmounted || actor !== users.user?.userId || mutationController !== localController) return;
     ElMessage.success("回复已发送");
     quickReplyId.value = "";
     quickReplyText.value = "";
@@ -624,12 +653,20 @@ async function sendQuickReply(row) {
       page.value -= 1;
       await loadData();
     }
+    if (!unmounted && typeof document !== "undefined" && document.activeElement === document.body) {
+      await nextTick();
+      if (tableScrollWrapRef.value && typeof tableScrollWrapRef.value.focus === "function") {
+        tableScrollWrapRef.value.focus();
+      } else {
+        document.getElementById("portal-tab-all")?.focus?.();
+      }
+    }
   } catch (err) {
-    if (!isAbortError(err) && !unmounted) {
+    if (!isAbortError(err) && !unmounted && mutationController === localController) {
       ElMessage.error(extractRequestError(err, "回复发送失败，请重试"));
     }
   } finally {
-    if (!unmounted) {
+    if (!unmounted && mutationController === localController) {
       actionBusy.value = false;
     }
   }
@@ -639,23 +676,24 @@ async function enableWatch(videoId) {
   if (actionBusy.value) return;
   const actor = users.user?.userId;
   mutationController?.abort();
-  mutationController = new AbortController();
+  const localController = new AbortController();
+  mutationController = localController;
   actionBusy.value = true;
   try {
     await setVideoCommentWatchEnabled(videoId, true, {
-      signal: mutationController.signal,
+      signal: localController.signal,
       authUserId: actor,
     });
-    if (unmounted || actor !== users.user?.userId) return;
+    if (unmounted || actor !== users.user?.userId || mutationController !== localController) return;
     ElMessage.success("已开启 72 小时评论值守");
     notifyCommentWatchUpdated();
     await loadData();
   } catch (err) {
-    if (!isAbortError(err) && !unmounted) {
+    if (!isAbortError(err) && !unmounted && mutationController === localController) {
       ElMessage.error(extractRequestError(err, "开启值守失败，请重试"));
     }
   } finally {
-    if (!unmounted) {
+    if (!unmounted && mutationController === localController) {
       actionBusy.value = false;
     }
   }
@@ -725,15 +763,16 @@ async function confirmDeleteComment() {
   if (!deleteTarget.value || deleting.value) return;
   const actor = users.user?.userId;
   mutationController?.abort();
-  mutationController = new AbortController();
+  const localController = new AbortController();
+  mutationController = localController;
   deleting.value = true;
   deleteError.value = "";
   try {
     await deleteCreatorFeedback("COMMENT", deleteTarget.value.itemId, {
-      signal: mutationController.signal,
+      signal: localController.signal,
       authUserId: actor,
     });
-    if (unmounted || actor !== users.user?.userId) return;
+    if (unmounted || actor !== users.user?.userId || mutationController !== localController) return;
     ElMessage.success("已删除该条评论");
     deleteTarget.value = null;
     deleteError.value = "";
@@ -756,13 +795,13 @@ async function confirmDeleteComment() {
       }
     }
   } catch (err) {
-    if (!isAbortError(err) && !unmounted) {
+    if (!isAbortError(err) && !unmounted && mutationController === localController) {
       const msg = extractRequestError(err, "删除评论失败，请重试");
       deleteError.value = msg;
       ElMessage.error(msg);
     }
   } finally {
-    if (!unmounted) {
+    if (!unmounted && mutationController === localController) {
       deleting.value = false;
     }
   }
@@ -955,21 +994,26 @@ onBeforeUnmount(() => {
       <template v-if="overviewLoaded && !error && watchAvailable">
         <div v-if="showActiveReminder" class="watch-reminder-bar">
           <div class="watch-reminder-left">
-            <strong class="reminder-lead">{{
-              summary.activeVideoCount > 0
-                ? `${summary.activeVideoCount} 条视频值守中：`
-                : "仍有未处理的评论值守待办："
-            }}</strong>
-            <span class="tag tag-red">失败 {{ summary.totalFailedCount }}</span>
-            <span class="tag tag-amber">需人工 {{ summary.totalManualCount }}</span>
-            <span class="tag tag-green">待确认 {{ summary.totalDraftCount }}</span>
+            <template v-if="summary.totalPendingCount > 0">
+              <strong class="reminder-lead">{{
+                summary.activeVideoCount > 0
+                  ? `${summary.activeVideoCount} 条视频值守中：`
+                  : "仍有未处理的评论值守待办："
+              }}</strong>
+              <span class="tag tag-red">失败 {{ summary.totalFailedCount }}</span>
+              <span class="tag tag-amber">需人工 {{ summary.totalManualCount }}</span>
+              <span class="tag tag-green">待确认 {{ summary.totalDraftCount }}</span>
+            </template>
+            <strong v-else class="reminder-lead">
+              {{ summary.activeVideoCount }} 条视频值守中，当前无待办
+            </strong>
           </div>
           <button
             type="button"
             class="btn btn-primary btn-sm"
             @click="switchPortalTab('watch')"
           >
-            <span>去处理</span>
+            <span>{{ summary.totalPendingCount > 0 ? "去处理" : "查看详情" }}</span>
             <svg aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M5 12h14m-6-6 6 6-6 6" />
             </svg>
@@ -977,9 +1021,24 @@ onBeforeUnmount(() => {
         </div>
         <div v-else class="watch-reminder-bar watch-reminder-idle">
           <div class="watch-reminder-left">
-            <span class="idle-reminder-text">当前暂无开启值守的视频，可在已发布稿件上开启 72 小时自动值守</span>
+            <span class="idle-reminder-text">{{
+              watchVideos.length > 0
+                ? "暂无进行中的值守，可查看历史记录或重新开启"
+                : "当前暂无开启值守的视频，可在已发布稿件上开启 72 小时自动值守"
+            }}</span>
           </div>
-          <router-link to="/platform/manuscripts" class="btn btn-sm link-btn">
+          <button
+            v-if="watchVideos.length > 0"
+            type="button"
+            class="btn btn-sm link-btn"
+            @click="switchPortalTab('watch')"
+          >
+            <span>AI 值守中心</span>
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M5 12h14m-6-6 6 6-6 6" />
+            </svg>
+          </button>
+          <router-link v-else to="/platform/manuscripts" class="btn btn-sm link-btn">
             <span>前往稿件管理</span>
             <svg aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M5 12h14m-6-6 6 6-6 6" />
@@ -1279,7 +1338,7 @@ onBeforeUnmount(() => {
                       v-else-if="!isVideoPublished(row)"
                       class="tag tag-gray"
                     >
-                      不可操作
+                      暂不可回复
                     </span>
                     <button
                       type="button"
@@ -1545,7 +1604,8 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   border-bottom: 1px solid var(--border);
   margin-bottom: 14px;
 }
@@ -1557,7 +1617,8 @@ onBeforeUnmount(() => {
 .underline-tabs {
   display: flex;
   align-items: center;
-  gap: 24px;
+  flex-wrap: wrap;
+  gap: 8px 20px;
 }
 
 .u-tab {

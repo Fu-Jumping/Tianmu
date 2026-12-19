@@ -92,6 +92,7 @@ public final class CommentWatchFastPath {
 
     private static final List<String> AT_MENTION_BLOCKED_TERMS = List.of(
         "求", "教", "问", "逃", "跑", "笑", "离谱", "尴尬", "假", "水", "骗", "抄", "糊", "烂", "坑", "雷", "吐",
+        "无语", "难吃", "举报", "救命", "逆天",
         "fake", "scam", "trash", "bad", "help", "how", "why", "what"
     );
 
@@ -216,8 +217,9 @@ public final class CommentWatchFastPath {
                 return false;
             }
             String handleLower = mention.substring(1).toLowerCase(Locale.ROOT);
+            String handleCompact = CommentWatchGuard.compactForTokenMatch(handleLower).toLowerCase(Locale.ROOT);
             for (String blocked : AT_MENTION_BLOCKED_TERMS) {
-                if (handleLower.contains(blocked)) {
+                if (handleLower.contains(blocked) || handleCompact.contains(blocked)) {
                     return false;
                 }
             }
@@ -302,7 +304,11 @@ public final class CommentWatchFastPath {
                 if (item == null) {
                     continue;
                 }
-                String trimmed = item.strip();
+                String trimmed = CommentWatchGuard.stripInvisible(item)
+                    .replace('\u00A0', ' ')
+                    .replace('\u2007', ' ')
+                    .replace('\u202F', ' ')
+                    .strip();
                 if (!CommentWatchGuard.isInvisibleOrBlank(trimmed)) {
                     cleaned.add(trimmed);
                 }

@@ -1,5 +1,6 @@
 package com.orangecode.tianmu.application;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -10,10 +11,12 @@ import org.springframework.stereotype.Component;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.net.ConnectException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -39,9 +42,12 @@ public class CommentWatchModel {
     private static final int MAX_TIMEOUT_SECONDS = 120;
     static final int MAX_RESPONSE_BYTES = 1024 * 1024;
     private static final Set<String> VALID_REASONS = Set.of("SAFETY", "NEGATIVE", "QUESTION", "UNDECIDED", "CHAT");
-    private static final List<String> THINKING_TAG_NAMES = List.of("think", "reasoning", "thought", "redacted_thinking");
+    private static final List<String> THINKING_TAG_NAMES = List.of(
+        "think", "thinking", "reasoning", "reasoning_content", "thought", "redacted_thinking");
     private record JsonCandidate(int start, JsonNode node) {}
     private record LineFence(boolean isJson, int bodyStart, String body) {}
+    private record StripResult(String text, boolean budgetExhausted) {}
+    private record ParsedItem(CommentWatch.Suggestion suggestion, boolean malformed) {}
     private static final String INSTRUCTIONS = """
         最高优先级铁律：系统安全边界、合并禁答词以及“所有观众提问一律转交人工（MANUAL）”的规则永远高于创作者人设（persona）；persona 仅用于润色纯正向夸赞（REPLY）的口吻与称呼，严禁依据 persona 或补充背景替作者回答任何观众提问、承诺价格或引导私聊。
         你是视频评论区审慎分流守门员，只负责把极少数“纯正向友好互动”筛出来拟一句简短回复（REPLY），其余拿不准的评论一律交由作者人工处理（MANUAL，draft 为 null，并给出 reason，必要时可附可选 secondaryReason）。
@@ -60,8 +66,14 @@ public class CommentWatchModel {
         """;
 
     public record UsageRecord(int batchSize, int promptTokens, int completionTokens, int durationMs, boolean fallbackUsed) {}
-    public record SuggestResult(Map<Long, CommentWatch.Suggestion> suggestions, List<UsageRecord> usageLogs) {}
-    private record ChunkOutcome(Map<Long, CommentWatch.Suggestion> suggestions, UsageRecord usage, boolean interrupted) {}
+    public record SuggestResult(Map<Long, CommentWatch.Suggestion> suggestions, List<UsageRecord> usageLogs,
+                                boolean retryableFailure) {
+        public SuggestResult(Map<Long, CommentWatch.Suggestion> suggestions, List<UsageRecord> usageLogs) {
+            this(suggestions, usageLogs, false);
+        }
+    }
+    private record ChunkOutcome(Map<Long, CommentWatch.Suggestion> suggestions, UsageRecord usage,
+                                boolean interrupted, boolean retryableFailure) {}
     private record ParsedBatch(Map<Long, CommentWatch.Suggestion> suggestions, boolean partial) {}
 
     private final ObjectMapper json;
@@ -149,17 +161,21 @@ public class CommentWatchModel {
         }
 
         List<UsageRecord> usageLogs = new ArrayList<>();
+        boolean retryableFailure = false;
         for (int start = 0; start < candidates.size(); start += CHUNK_SIZE) {
             int end = Math.min(candidates.size(), start + CHUNK_SIZE);
             List<CommentWatch.Pending> chunk = candidates.subList(start, end);
             ChunkOutcome outcome = suggestChunk(video, chunk);
             usageLogs.add(outcome.usage());
             result.putAll(outcome.suggestions());
+            if (outcome.retryableFailure()) {
+                retryableFailure = true;
+            }
             if (outcome.interrupted()) {
                 break;
             }
         }
-        return new SuggestResult(Map.copyOf(result), List.copyOf(usageLogs));
+        return new SuggestResult(Map.copyOf(result), List.copyOf(usageLogs), retryableFailure);
     }
 
     private ChunkOutcome suggestChunk(CommentWatch.VideoContext video, List<CommentWatch.Pending> inputs) {
@@ -176,7 +192,10 @@ public class CommentWatchModel {
             int durationMs = elapsedMs(startNanos);
             if (response.statusCode() != 200) {
                 log.warn("comment_watch_model_status status={}", response.statusCode());
-                return new ChunkOutcome(Map.of(), new UsageRecord(inputs.size(), 0, 0, durationMs, true), false);
+                int status = response.statusCode();
+                boolean retryable = status == 429 || (status >= 500 && status < 600);
+                return new ChunkOutcome(
+                    Map.of(), new UsageRecord(inputs.size(), 0, 0, durationMs, true), retryable, retryable);
             }
             JsonNode root = json.readTree(response.body());
             if (root == null || !root.isObject()) {
@@ -193,14 +212,33 @@ public class CommentWatchModel {
             return new ChunkOutcome(
                 parsed.suggestions(),
                 new UsageRecord(inputs.size(), promptTokens, completionTokens, durationMs, parsed.partial()),
+                false,
                 false);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return new ChunkOutcome(Map.of(), new UsageRecord(inputs.size(), promptTokens, completionTokens, elapsedMs(startNanos), true), true);
+            return new ChunkOutcome(
+                Map.of(), new UsageRecord(inputs.size(), promptTokens, completionTokens, elapsedMs(startNanos), true), true, false);
         } catch (Exception e) {
+            boolean retryable = isRetryableTransportException(e);
             log.warn("comment_watch_model_fallback chunkSize={} reason={}", inputs.size(), e.getClass().getSimpleName());
-            return new ChunkOutcome(Map.of(), new UsageRecord(inputs.size(), promptTokens, completionTokens, elapsedMs(startNanos), true), false);
+            return new ChunkOutcome(
+                Map.of(), new UsageRecord(inputs.size(), promptTokens, completionTokens, elapsedMs(startNanos), true),
+                retryable, retryable);
         }
+    }
+
+    private static boolean isRetryableTransportException(Exception e) {
+        if (e instanceof com.fasterxml.jackson.core.JsonProcessingException) {
+            return false;
+        }
+        if (e instanceof HttpTimeoutException || e instanceof ConnectException) {
+            return true;
+        }
+        if (e instanceof IOException io) {
+            String msg = io.getMessage();
+            return msg == null || !msg.contains("exceeded limit");
+        }
+        return false;
     }
 
     private static int elapsedMs(long startNanos) {
@@ -294,11 +332,16 @@ public class CommentWatchModel {
 
         // With unique valid indices confirmed, isolate single malformed or unsafe items to MANUAL without discarding healthy siblings.
         Map<Long, CommentWatch.Suggestion> suggestions = new HashMap<>();
+        boolean anyMalformed = false;
         for (int i = 0; i < items.size(); i++) {
             long commentId = inputs.get(indices[i] - 1).commentId();
-            suggestions.put(commentId, parseSingleItem(items.get(i)));
+            ParsedItem parsedItem = parseSingleItem(items.get(i));
+            suggestions.put(commentId, parsedItem.suggestion());
+            if (parsedItem.malformed()) {
+                anyMalformed = true;
+            }
         }
-        boolean partial = seenIndices.size() < inputs.size();
+        boolean partial = seenIndices.size() < inputs.size() || anyMalformed;
         for (CommentWatch.Pending pending : inputs) {
             if (suggestions.putIfAbsent(pending.commentId(),
                     new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, "UNDECIDED", null)) == null) {
@@ -348,7 +391,12 @@ public class CommentWatchModel {
             }
         }
         // First strip paired/stray/unclosed thinking blocks (<think>, <reasoning>, <thought>, <redacted_thinking>).
-        String cleaned = stripThinkingBlocks(text).strip();
+        StripResult stripResult = stripThinkingBlocks(text);
+        if (stripResult.budgetExhausted()) {
+            // Fail closed if brace parsing budget was exhausted so thinking tags inside drafts can never be laundered.
+            return null;
+        }
+        String cleaned = stripResult.text().strip();
         if (!cleaned.isEmpty()) {
             if (cleaned.startsWith("{")) {
                 JsonNode directCleaned = tryParseItemsObject(cleaned);
@@ -383,7 +431,9 @@ public class CommentWatchModel {
         if (fallbackBalanced != null && !hasUnclosedThinkingTagBefore(text, fallbackBalanced.start())) {
             return fallbackBalanced.node();
         }
-        return cleaned.isEmpty() ? null : json.readTree(cleaned);
+        return cleaned.isEmpty() ? null : json.reader()
+            .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .readTree(cleaned);
     }
 
     static HttpResponse.BodyHandler<String> limitedStringBodyHandler(int maxBytes) {
@@ -454,20 +504,152 @@ public class CommentWatchModel {
         };
     }
 
-    private static String stripThinkingBlocks(String text) {
+    private StripResult stripThinkingBlocks(String text) {
         StringBuilder out = new StringBuilder(text.length());
         int len = text.length();
         int i = 0;
+        boolean noMoreClosingFence = false;
+        int cachedCloseStart = -1;
+        int cachedCloseEnd = -1;
+        boolean noMoreFence = false;
+        boolean noMoreItems = false;
+        int nextItemsPos = text.indexOf("\"items\"");
+        if (nextItemsPos < 0) {
+            noMoreItems = true;
+        }
+        int[] braceStepBudget = { Math.max(8192, len * 4) };
         while (i < len) {
-            int lt = text.indexOf('<', i);
-            if (lt < 0) {
+            int nextLt = text.indexOf('<', i);
+            int nextFence = noMoreFence ? -1 : text.indexOf("```", i);
+            int nextBrace = text.indexOf('{', i);
+            int nextSpecial = minPositive(nextLt, nextFence, nextBrace);
+            if (nextSpecial < 0) {
                 out.append(text, i, len);
                 break;
             }
-            out.append(text, i, lt);
-            String closeTagName = matchThinkingTag(text, lt, true);
+            out.append(text, i, nextSpecial);
+            if (nextSpecial == nextFence) {
+                int lineStart = findLineStart(text, nextFence);
+                int lineEnd = findLineEnd(text, nextFence);
+                String openingLang = parseOpeningFenceLang(text, lineStart, lineEnd);
+                if (openingLang != null && lineStart <= nextFence && isOnlyHorizontalWs(text, lineStart, nextFence)) {
+                    if (!noMoreClosingFence) {
+                        int[] fenceSpan;
+                        if (lineEnd < cachedCloseStart) {
+                            fenceSpan = new int[]{ cachedCloseStart, cachedCloseEnd };
+                        } else {
+                            fenceSpan = findClosingFenceSpan(text, lineEnd);
+                            if (fenceSpan != null) {
+                                cachedCloseStart = fenceSpan[0];
+                                cachedCloseEnd = fenceSpan[1];
+                            } else {
+                                noMoreClosingFence = true;
+                            }
+                        }
+                        if (fenceSpan != null) {
+                            int bodyStart = lineEnd;
+                            if (bodyStart < len && text.charAt(bodyStart) == '\r') bodyStart++;
+                            if (bodyStart < len && text.charAt(bodyStart) == '\n') bodyStart++;
+                            if (!noMoreItems && nextItemsPos < bodyStart) {
+                                nextItemsPos = text.indexOf("\"items\"", bodyStart);
+                                if (nextItemsPos < 0) noMoreItems = true;
+                            }
+                            if (!noMoreItems && nextItemsPos < fenceSpan[0]) {
+                                int bStart = bodyStart;
+                                while (bStart < fenceSpan[0] && Character.isWhitespace(text.charAt(bStart))) bStart++;
+                                int bEnd = fenceSpan[0] - 1;
+                                while (bEnd >= bStart && Character.isWhitespace(text.charAt(bEnd))) bEnd--;
+                                if (bStart < bEnd && text.charAt(bStart) == '{' && text.charAt(bEnd) == '}'
+                                        && nextItemsPos > bStart && nextItemsPos < bEnd) {
+                                    int matchedEnd = findBalancedObjectEnd(text, bStart, 32, braceStepBudget);
+                                    if (braceStepBudget[0] < 0) {
+                                        return new StripResult("", true);
+                                    }
+                                    if (matchedEnd == bEnd) {
+                                        String body = text.substring(bStart, bEnd + 1);
+                                        if (tryParseItemsObject(body) != null) {
+                                            out.append(text, nextFence, fenceSpan[1]);
+                                            i = fenceSpan[1];
+                                            continue;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    int inlineClose = text.indexOf("```", nextFence + 3);
+                    if (inlineClose >= 0) {
+                        int insideStart = nextFence + 3;
+                        if (startsWithAsciiIgnoreCase(text, insideStart, "json")) {
+                            int afterJson = insideStart + 4;
+                            if (afterJson >= inlineClose || !isAsciiAlphaNum(text.charAt(afterJson))) {
+                                insideStart = afterJson;
+                            }
+                        }
+                        if (!noMoreItems && nextItemsPos < insideStart) {
+                            nextItemsPos = text.indexOf("\"items\"", insideStart);
+                            if (nextItemsPos < 0) noMoreItems = true;
+                        }
+                        if (!noMoreItems && nextItemsPos < inlineClose) {
+                            int bStart = insideStart;
+                            while (bStart < inlineClose && Character.isWhitespace(text.charAt(bStart))) bStart++;
+                            int bEnd = inlineClose - 1;
+                            while (bEnd >= bStart && Character.isWhitespace(text.charAt(bEnd))) bEnd--;
+                            if (bStart < bEnd && text.charAt(bStart) == '{' && text.charAt(bEnd) == '}'
+                                    && nextItemsPos > bStart && nextItemsPos < bEnd) {
+                                int matchedEnd = findBalancedObjectEnd(text, bStart, 32, braceStepBudget);
+                                if (braceStepBudget[0] < 0) {
+                                    return new StripResult("", true);
+                                }
+                                if (matchedEnd == bEnd) {
+                                    String inlineBody = text.substring(bStart, bEnd + 1);
+                                    if (tryParseItemsObject(inlineBody) != null) {
+                                        out.append(text, nextFence, inlineClose + 3);
+                                        i = inlineClose + 3;
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        noMoreFence = true;
+                    }
+                }
+                out.append("```");
+                i = nextFence + 3;
+                continue;
+            }
+            if (nextSpecial == nextBrace) {
+                int firstNonWs = nextBrace + 1;
+                while (firstNonWs < len && Character.isWhitespace(text.charAt(firstNonWs))) {
+                    firstNonWs++;
+                }
+                if (!noMoreItems && nextItemsPos < nextBrace) {
+                    nextItemsPos = text.indexOf("\"items\"", nextBrace);
+                    if (nextItemsPos < 0) noMoreItems = true;
+                }
+                if (!noMoreItems && firstNonWs < len && text.charAt(firstNonWs) == '"') {
+                    int objEnd = findBalancedObjectEnd(text, nextBrace, 32, braceStepBudget);
+                    if (braceStepBudget[0] < 0) {
+                        return new StripResult("", true);
+                    }
+                    if (objEnd > nextBrace && nextItemsPos < objEnd) {
+                        String candidate = text.substring(nextBrace, objEnd + 1);
+                        if (tryParseItemsObject(candidate) != null) {
+                            out.append(candidate);
+                            i = objEnd + 1;
+                            continue;
+                        }
+                    }
+                }
+                out.append('{');
+                i = nextBrace + 1;
+                continue;
+            }
+            String closeTagName = matchThinkingTag(text, nextLt, true);
             if (closeTagName != null) {
-                int tagEnd = findTagEnd(text, lt + 2 + closeTagName.length());
+                int tagEnd = findTagEnd(text, nextLt + 2 + closeTagName.length());
                 if (tagEnd >= 0) {
                     // Stray closing tag: discard everything accumulated before it.
                     out.setLength(0);
@@ -475,9 +657,9 @@ public class CommentWatchModel {
                     continue;
                 }
             }
-            String openTagName = matchThinkingTag(text, lt, false);
+            String openTagName = matchThinkingTag(text, nextLt, false);
             if (openTagName != null) {
-                int openEnd = findTagEnd(text, lt + 1 + openTagName.length());
+                int openEnd = findTagEnd(text, nextLt + 1 + openTagName.length());
                 if (openEnd >= 0) {
                     int closeStart = findClosingThinkingTag(text, openTagName, openEnd + 1);
                     if (closeStart < 0) {
@@ -490,13 +672,68 @@ public class CommentWatchModel {
                 }
             }
             out.append('<');
-            i = lt + 1;
+            i = nextLt + 1;
         }
-        return out.toString();
+        return new StripResult(out.toString(), false);
+    }
+
+    private static int minPositive(int a, int b, int c) {
+        int res = -1;
+        if (a >= 0) res = a;
+        if (b >= 0 && (res < 0 || b < res)) res = b;
+        if (c >= 0 && (res < 0 || c < res)) res = c;
+        return res;
+    }
+
+    private static int findLineStart(String text, int pos) {
+        int i = pos;
+        while (i > 0 && text.charAt(i - 1) != '\n' && text.charAt(i - 1) != '\r') {
+            i--;
+        }
+        return i;
+    }
+
+    private static int findLineEnd(String text, int pos) {
+        int nl = text.indexOf('\n', pos);
+        if (nl < 0) {
+            return text.length();
+        }
+        return (nl > pos && text.charAt(nl - 1) == '\r') ? nl - 1 : nl;
+    }
+
+    private static boolean isOnlyHorizontalWs(String text, int from, int to) {
+        for (int i = from; i < to; i++) {
+            char c = text.charAt(i);
+            if (c != ' ' && c != '\t') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static int[] findClosingFenceSpan(String text, int openingContentEnd) {
+        int len = text.length();
+        int pos = openingContentEnd;
+        if (pos < len && text.charAt(pos) == '\r') pos++;
+        if (pos < len && text.charAt(pos) == '\n') pos++;
+        while (pos < len) {
+            int nl = text.indexOf('\n', pos);
+            int lineEnd = nl < 0 ? len : nl;
+            int contentEnd = (lineEnd > pos && text.charAt(lineEnd - 1) == '\r') ? lineEnd - 1 : lineEnd;
+            if (isClosingFenceLine(text, pos, contentEnd)) {
+                return new int[]{ pos, nl < 0 ? len : nl + 1 };
+            }
+            if (nl < 0) {
+                break;
+            }
+            pos = nl + 1;
+        }
+        return null;
     }
 
     private static boolean hasUnclosedThinkingTagBefore(String text, int targetIndex) {
         String openTag = null;
+        int depth = 0;
         int i = 0;
         int limit = Math.min(targetIndex, text.length());
         while (i < limit) {
@@ -510,16 +747,29 @@ public class CommentWatchModel {
                     int tagEnd = findTagEnd(text, lt + 1 + matchedOpen.length());
                     if (tagEnd >= 0 && tagEnd < limit) {
                         openTag = matchedOpen;
+                        depth = 1;
                         i = tagEnd + 1;
                         continue;
                     }
                 }
             } else {
+                String matchedNested = matchThinkingTag(text, lt, false);
+                if (openTag.equals(matchedNested)) {
+                    int tagEnd = findTagEnd(text, lt + 1 + matchedNested.length());
+                    if (tagEnd >= 0 && tagEnd < limit) {
+                        depth++;
+                        i = tagEnd + 1;
+                        continue;
+                    }
+                }
                 String matchedClose = matchThinkingTag(text, lt, true);
                 if (openTag.equals(matchedClose)) {
                     int tagEnd = findTagEnd(text, lt + 2 + matchedClose.length());
                     if (tagEnd >= 0 && tagEnd < limit) {
-                        openTag = null;
+                        depth--;
+                        if (depth == 0) {
+                            openTag = null;
+                        }
                         i = tagEnd + 1;
                         continue;
                     }
@@ -551,17 +801,31 @@ public class CommentWatchModel {
 
     private static int findClosingThinkingTag(String text, String tagName, int from) {
         int pos = from;
+        int depth = 1;
         while (pos < text.length()) {
             int lt = text.indexOf('<', pos);
             if (lt < 0) {
                 return -1;
             }
-            if (lt + 1 < text.length() && text.charAt(lt + 1) == '/'
-                    && startsWithAsciiIgnoreCase(text, lt + 2, tagName)) {
-                int after = lt + 2 + tagName.length();
-                int end = findTagEnd(text, after);
+            String nestedOpen = matchThinkingTag(text, lt, false);
+            if (tagName.equals(nestedOpen)) {
+                int end = findTagEnd(text, lt + 1 + tagName.length());
                 if (end >= 0) {
-                    return lt;
+                    depth++;
+                    pos = end + 1;
+                    continue;
+                }
+            }
+            String matchedClose = matchThinkingTag(text, lt, true);
+            if (tagName.equals(matchedClose)) {
+                int end = findTagEnd(text, lt + 2 + tagName.length());
+                if (end >= 0) {
+                    depth--;
+                    if (depth == 0) {
+                        return lt;
+                    }
+                    pos = end + 1;
+                    continue;
                 }
             }
             pos = lt + 1;
@@ -607,7 +871,10 @@ public class CommentWatchModel {
         if (trimmed.isEmpty() || !trimmed.startsWith("{")) {
             return null;
         }
-        int end = findBalancedObjectEnd(trimmed, 0);
+        if (trimmed.indexOf("\"items\"") < 0) {
+            return null;
+        }
+        int end = findBalancedObjectEnd(trimmed, 0, 32, null);
         if (end != trimmed.length() - 1) {
             return null;
         }
@@ -626,8 +893,7 @@ public class CommentWatchModel {
     }
 
     private JsonCandidate extractLastFromLineFences(String text) {
-        List<LineFence> jsonFences = new ArrayList<>();
-        List<LineFence> otherFences = new ArrayList<>();
+        List<LineFence> allFences = new ArrayList<>();
         int len = text.length();
         int pos = 0;
         boolean inFence = false;
@@ -646,12 +912,7 @@ public class CommentWatchModel {
                 }
             } else if (isClosingFenceLine(text, pos, contentEnd)) {
                 String body = text.substring(bodyStart, pos);
-                LineFence fence = new LineFence(fenceIsJson, bodyStart, body);
-                if (fence.isJson()) {
-                    jsonFences.add(fence);
-                } else {
-                    otherFences.add(fence);
-                }
+                allFences.add(new LineFence(fenceIsJson, bodyStart, body));
                 inFence = false;
             }
             if (nl < 0) {
@@ -659,24 +920,18 @@ public class CommentWatchModel {
             }
             pos = nl + 1;
         }
-        for (int i = jsonFences.size() - 1; i >= 0; i--) {
-            LineFence fence = jsonFences.get(i);
+        for (int i = allFences.size() - 1; i >= 0; i--) {
+            LineFence fence = allFences.get(i);
             JsonNode parsed = tryParseItemsObject(fence.body());
             if (parsed != null) {
                 int firstBrace = fence.body().indexOf('{');
                 return new JsonCandidate(fence.bodyStart() + Math.max(0, firstBrace), parsed);
             }
-            JsonCandidate balanced = extractLastBalancedItemsObject(fence.body());
-            if (balanced != null) {
-                return new JsonCandidate(fence.bodyStart() + balanced.start(), balanced.node());
-            }
-        }
-        for (int i = otherFences.size() - 1; i >= 0; i--) {
-            LineFence fence = otherFences.get(i);
-            JsonNode parsed = tryParseItemsObject(fence.body());
-            if (parsed != null) {
-                int firstBrace = fence.body().indexOf('{');
-                return new JsonCandidate(fence.bodyStart() + Math.max(0, firstBrace), parsed);
+            if (fence.isJson()) {
+                JsonCandidate balanced = extractLastBalancedItemsObject(fence.body());
+                if (balanced != null) {
+                    return new JsonCandidate(fence.bodyStart() + balanced.start(), balanced.node());
+                }
             }
         }
         return null;
@@ -766,17 +1021,21 @@ public class CommentWatchModel {
     private JsonCandidate extractLastBalancedItemsObject(String text) {
         int attempts = 0;
         int searchFrom = text.length() - 1;
-        while (searchFrom >= 0 && attempts < 64) {
+        int[] stepBudget = { Math.max(8192, text.length() * 4) };
+        while (searchFrom >= 0 && attempts < 64 && stepBudget[0] > 0) {
             int start = text.lastIndexOf('{', searchFrom);
             if (start < 0) {
                 break;
             }
             attempts++;
-            int end = findBalancedObjectEnd(text, start);
+            int end = findBalancedObjectEnd(text, start, 32, stepBudget);
             if (end > start) {
-                JsonNode parsed = tryParseItemsObject(text.substring(start, end + 1));
-                if (parsed != null) {
-                    return new JsonCandidate(start, parsed);
+                String candidate = text.substring(start, end + 1);
+                if (candidate.indexOf("\"items\"") >= 0) {
+                    JsonNode parsed = tryParseItemsObject(candidate);
+                    if (parsed != null) {
+                        return new JsonCandidate(start, parsed);
+                    }
                 }
             }
             searchFrom = start - 1;
@@ -784,11 +1043,14 @@ public class CommentWatchModel {
         return null;
     }
 
-    private static int findBalancedObjectEnd(String text, int start) {
+    private static int findBalancedObjectEnd(String text, int start, int maxDepth, int[] stepBudget) {
         int depth = 0;
         boolean inString = false;
         boolean escaped = false;
         for (int i = start; i < text.length(); i++) {
+            if (stepBudget != null && --stepBudget[0] < 0) {
+                return -1;
+            }
             char c = text.charAt(i);
             if (inString) {
                 if (escaped) {
@@ -803,6 +1065,9 @@ public class CommentWatchModel {
                     inString = true;
                 } else if (c == '{') {
                     depth++;
+                    if (depth > maxDepth) {
+                        return -1;
+                    }
                 } else if (c == '}') {
                     depth--;
                     if (depth == 0) {
@@ -814,21 +1079,29 @@ public class CommentWatchModel {
         return -1;
     }
 
-    private static CommentWatch.Suggestion parseSingleItem(JsonNode item) {
+    private static ParsedItem parseSingleItem(JsonNode item) {
         String rawType = item.path("type").asText("").strip().toUpperCase(Locale.ROOT);
         if ("REPLY".equals(rawType)) {
             JsonNode text = item.path("draft");
             if (!text.isTextual()) {
-                return new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, "UNDECIDED", null);
+                return new ParsedItem(
+                    new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, "UNDECIDED", null), true);
             }
-            String draft = CommentWatchGuard.stripInvisible(text.textValue()).replace('\u00A0', ' ').strip();
+            String draft = CommentWatchGuard.stripInvisible(text.textValue())
+                .replace('\u00A0', ' ')
+                .replace('\u2007', ' ')
+                .replace('\u202F', ' ')
+                .strip();
             if (CommentWatchGuard.isInvisibleOrBlank(draft) || draft.length() > 100) {
-                return new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, "UNDECIDED", null);
+                return new ParsedItem(
+                    new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, "UNDECIDED", null), true);
             }
             if (CommentWatchGuard.hasUnsafeDraft(draft) || CommentWatchGuard.isPromptInjectionAttempt(draft)) {
-                return new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, "SAFETY", null);
+                return new ParsedItem(
+                    new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, "SAFETY", null), false);
             }
-            return new CommentWatch.Suggestion(CommentWatch.SuggestionType.REPLY, draft, null, null);
+            return new ParsedItem(
+                new CommentWatch.Suggestion(CommentWatch.SuggestionType.REPLY, draft, null, null), false);
         }
 
         if ("SAFETY".equals(rawType) || "NEGATIVE".equals(rawType) || "QUESTION".equals(rawType)) {
@@ -839,11 +1112,13 @@ public class CommentWatchModel {
                 primary = secondary;
                 secondary = rawType;
             }
-            return new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, primary, secondary);
+            return new ParsedItem(
+                new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, primary, secondary), false);
         }
 
         if (!"MANUAL".equals(rawType)) {
-            return new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, "UNDECIDED", null);
+            return new ParsedItem(
+                new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, "UNDECIDED", null), true);
         }
 
         String primary = normalizeReason(item.path("reason"));
@@ -862,7 +1137,8 @@ public class CommentWatchModel {
             primary = secondary;
             secondary = tmp;
         }
-        return new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, primary, secondary);
+        return new ParsedItem(
+            new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, primary, secondary), false);
     }
 
     private static String normalizeReason(JsonNode node) {
