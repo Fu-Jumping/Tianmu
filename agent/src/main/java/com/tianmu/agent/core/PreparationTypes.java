@@ -114,8 +114,39 @@ public final class PreparationTypes {
         public Resolution withRewrite(String state,String why){return new Resolution(ruleTask,effectiveTask,reason,defaults,clarificationReason,state,why);}
         public Resolution { defaults=List.copyOf(defaults); }
     }
+    public enum Strategy { ASK, KNOWLEDGE, BOUND_TASK, RECOGNIZE, REUSE }
+    public record DecisionRecord(Strategy strategy,String reason,TurnScope scope,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) ResponsePlan response) {
+        public DecisionRecord(Strategy strategy,String reason,TurnScope scope){this(strategy,reason,scope,null);}
+        public DecisionRecord {
+            Objects.requireNonNull(strategy); Objects.requireNonNull(scope); Objects.requireNonNull(reason);
+        }
+        public boolean light(){return strategy==Strategy.KNOWLEDGE;}
+        public void verify(TaskTypes.Specification task,ExecutionPolicySnapshot snapshot) {
+            var policy=AdaptivePolicy.of(snapshot);
+            if(policy==null || (policy.response()!=null)!=(response!=null)
+                    || response!=null && response.historyFloor()!=scope.historyFloor()
+                    || !policy.enforced() || strategy!=Strategy.RECOGNIZE && !policy.adaptive()
+                    || strategy==Strategy.ASK || light() && (!"conversation".equals(task.type())
+                    || scope.explicitHistory() || scope.topic()==TurnScope.Topic.CONTINUE || scope.topic()==TurnScope.Topic.UNCERTAIN)
+                    || strategy!=Strategy.RECOGNIZE && (scope.resource()==TurnScope.Resource.LOOKUP || scope.resource()==TurnScope.Resource.CONFLICT)
+                    || strategy==Strategy.REUSE && (!"video.metric".equals(task.type()) || scope.anchorRunId()==null
+                        || scope.topic()!=TurnScope.Topic.CONTINUE || scope.resource()!=TurnScope.Resource.INHERITED
+                        || !scope.anchorRunId().toString().equals(task.provenance().get("source_run")))
+                    || strategy==Strategy.BOUND_TASK && !"video.metric".equals(task.type()))
+                throw new AgentException("POLICY_SNAPSHOT_INVALID","Incompatible preparation decision");
+        }
+    }
     public record PreparedRequest(String originalQuery, String query, Emotion emotion, Set<String> degradedStages, Set<String> skippedStages, Intent intent,
-                                  TaskTypes.Specification specification, IntentRecognition recognition,Resolution resolution) {
+                                  TaskTypes.Specification specification, IntentRecognition recognition,Resolution resolution,
+                                  @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) DecisionRecord decision) {
+        public PreparedRequest(String original,String query,Emotion emotion,Set<String> degraded,Set<String> skipped,Intent intent,TaskTypes.Specification specification,IntentRecognition recognition,Resolution resolution) {
+            this(original,query,emotion,degraded,skipped,intent,specification,recognition,resolution,null);
+        }
+        public boolean light(){return decision!=null && decision.light();}
+        public PreparedRequest decided(DecisionRecord record) {
+            return new PreparedRequest(originalQuery,query,emotion,degradedStages,skippedStages,intent,specification,recognition,resolution,record);
+        }
         public PreparedRequest(String original,String query,Emotion emotion,Set<String> degraded,Set<String> skipped,Intent intent,TaskTypes.Specification specification,IntentRecognition recognition){
             this(original,query,emotion,degraded,skipped,intent,specification,recognition,null);
         }
