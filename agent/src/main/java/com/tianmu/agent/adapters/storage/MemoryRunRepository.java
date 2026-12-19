@@ -154,14 +154,26 @@ public final class MemoryRunRepository implements RunRepository, ReportStore, Co
         return all.subList(Math.max(0,all.size()-MESSAGE_PAGE_SIZE),all.size());
     }
     @Override public synchronized com.tianmu.agent.core.DanmakuTypes.ReportRef saveReport(UUID runId, AccessScope owner, String evidenceId, byte[] html) {
+        return saveReport(runId,owner,evidenceId,html,false);
+    }
+    @Override public synchronized com.tianmu.agent.core.DanmakuTypes.ReportRef reuseOrSaveReport(UUID runId, AccessScope owner, String evidenceId, byte[] html) {
+        return saveReport(runId,owner,evidenceId,html,true);
+    }
+    private com.tianmu.agent.core.DanmakuTypes.ReportRef saveReport(UUID runId, AccessScope owner, String evidenceId, byte[] html, boolean reuse) {
         RunState run = load(runId, owner); run.checkpoint();
         Evidence evidence = run.execution().evidence().get(evidenceId);
         if (evidence == null || evidence.analysis() == null && evidence.videoContent() == null && evidence.feedback()==null || !evidence.owner().equals(owner) || !evidence.runId().equals(runId) || html.length > com.tianmu.agent.runtime.store.ReportStore.MAX_REPORT_BYTES)
             throw new AgentException("INVALID_EVIDENCE", "Invalid report");
         if (AgentTypes.terminal(run.snapshot().status())) throw new AgentException("RUN_TERMINATED", "Task is terminal");
+        if (reuse) {
+            var existing = reports.entrySet().stream().filter(entry -> entry.getValue().runId().equals(runId)
+                    && entry.getValue().evidenceId().equals(evidenceId))
+                    .max(Comparator.<Map.Entry<String,Report>,Instant>comparing(entry -> entry.getValue().createdAt()).thenComparing(Map.Entry::getKey));
+            if (existing.isPresent()) return ReportStore.reference(runId, existing.get().getKey());
+        }
         if (reports.values().stream().filter(r -> r.runId().equals(runId)).count() >= 2) throw new AgentException("CAPACITY_EXCEEDED", "Report limit reached");
         String id = "rp_" + UUID.randomUUID(); reports.put(id, new Report(runId, html.clone(),evidenceId,Instant.now()));
-        return new com.tianmu.agent.core.DanmakuTypes.ReportRef(id, "/api/agent/runs/" + runId + "/reports/" + id);
+        return ReportStore.reference(runId,id);
     }
     @Override public synchronized byte[] report(UUID runId, AccessScope caller, String artifactId) {
         load(runId, caller); Report report = reports.get(artifactId);

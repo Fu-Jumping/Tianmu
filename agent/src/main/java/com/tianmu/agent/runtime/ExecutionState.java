@@ -16,7 +16,7 @@ public final class ExecutionState {
     private final List<com.tianmu.agent.core.AgentTypes.ToolExchange> exchanges = new ArrayList<>();
     private final EvidenceStore evidence;
     private final Set<String> readyReports = new HashSet<>();
-    public synchronized void reportReady(String evidenceId) { readyReports.add(evidenceId); }
+    public synchronized boolean reportReady(String evidenceId) { return readyReports.add(evidenceId); }
     public synchronized boolean hasReport(String evidenceId) { return readyReports.contains(evidenceId); }
     public synchronized Set<String> artifactEvidence(){return Set.copyOf(readyReports);}
     public ExecutionState() { this(new InMemoryEvidenceStore()); }

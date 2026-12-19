@@ -7,6 +7,7 @@ import com.tianmu.agent.model.ModelPort;
 import com.tianmu.agent.runtime.*;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.boot.test.mock.mockito.SpyBean;
 import org.springframework.context.annotation.Import;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.junit.jupiter.api.*;
@@ -22,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @Import(RepresentativeReportHttpTest.Vectors.class)
 class RepresentativeParallelHttpTest {
     @Autowired com.tianmu.agent.runtime.store.ReportStore reports;
-    @Autowired RunService runs;@Autowired FeedbackAnalysisService analysis;@Autowired FeedbackPreparationService preparation;
+    @SpyBean RunService runs;@Autowired FeedbackAnalysisService analysis;@Autowired FeedbackPreparationService preparation;
     @Autowired com.tianmu.agent.harness.trace.TraceProperties traceProperties;
     @Autowired com.fasterxml.jackson.databind.ObjectMapper json;
     @MockBean ModelPort model;@MockBean FeedbackSnapshotPort source;@MockBean com.tianmu.agent.video.VideoAnalysisService video;
@@ -79,7 +80,9 @@ class RepresentativeParallelHttpTest {
             if(!c.activeSkills().contains("audience-report"))return Decision.tool("read_skill",Map.of("name","audience-report"));
             if(!c.activeSkills().contains("video-content"))return Decision.tool("read_skill",Map.of("name","video-content"));
             var material=c.observations().stream().filter(r->r.tool().equals("prepare_feedback_materials")).findFirst();
-            if(material.isEmpty())return new Decision(Kind.TOOL,new ToolCall("analyze_video_content",Map.of("video_id",1001),"video","sources"),null,null,List.of(new ToolCall("prepare_feedback_materials",Map.of(),"materials","sources")));
+            if(material.isEmpty()){
+                return new Decision(Kind.TOOL,new ToolCall("analyze_video_content",Map.of("video_id",1001),"video","sources"),null,null,List.of(new ToolCall("prepare_feedback_materials",Map.of(),"materials","sources")));
+            }
             var visual=c.observations().stream().filter(r->r.tool().equals("analyze_video_content")).findFirst().orElseThrow();
             if ("VISION_UNAVAILABLE_FALLBACK".equals(visual.data().get("status")))
                 return Decision.tool("generate_feedback_report",Map.of("materials_id",material.get().data().get("materials_id")));
@@ -152,12 +155,24 @@ class RepresentativeParallelHttpTest {
         assertTrue(run.execution().artifactEvidence().isEmpty());verifyNoInteractions(video);
     }
     @Test void materialsFinishDuringVideoAndOnlyThenThePairedResultsGenerateReport()throws Exception{
+        var reportAttempts = new CopyOnWriteArrayList<String>();
+        doAnswer(call -> {
+            ToolResult result = call.getArgument(2);
+            if (result.tool().equals("generate_feedback_report")) {
+                reportAttempts.add((String) result.data().get("artifact_id"));
+                if (reportAttempts.size() == 1) throw new AgentException("STORAGE_UNAVAILABLE", "Injected resume write failure");
+            }
+            return call.callRealMethod();
+        }).when(runs).resumeOperation(any(),any(),any());
         String prompt="请结合这条视频的内容、评论和弹幕做一次创作者复盘：观众集中在哪一段提出了什么问题，下一版该怎么改？请给出播放时间和可核对的原话。如果没有足够证据表明某一段集中出现问题，请直接说明。";
         var run=runs.create(prompt,owner,null,null,null,new RequestContext("1001"));awaitTerminal(run);
         assertEquals(Status.SUCCEEDED,run.snapshot().status(),()->String.valueOf(run.snapshot().errorCode()));assertTrue(preparedBeforeVideo.get()>0);
         assertEquals(List.of("video","materials"),run.execution().exchanges().stream().map(ToolExchange::call).filter(c->"sources".equals(c.providerGroupId())).map(ToolCall::providerCallId).toList());
         assertEquals(1,run.execution().observations().stream().filter(r->r.tool().equals("generate_feedback_report")).count());
         verify(video).reportPictures(any(),anyList(),any(),any());
+        assertEquals(2, reportAttempts.size());
+        assertEquals(reportAttempts.get(0), reportAttempts.get(1));
+        assertEquals(1, run.events().after(0).events().stream().filter(event -> event.type().equals("DONE")).count());
         List<com.tianmu.agent.harness.trace.TraceEnvelope> spans=List.of();long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(3);
         while(System.nanoTime()<until){
             var found=new ArrayList<com.tianmu.agent.harness.trace.TraceEnvelope>();

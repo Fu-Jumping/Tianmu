@@ -86,6 +86,8 @@ public final class FeedbackOperationCoordinator implements com.tianmu.agent.runt
     }
     private void cancelOrphan(UUID job){service.cancel(job);if(preparation!=null)preparation.settle(job);}
     private void deliver(RunState run,PendingOperation op,FeedbackJobStore.Job job){
+        var current = run.snapshot();
+        if (current.status() != Status.WAITING_OPERATION || !op.equals(current.operation())) return;
         run.checkpoint();
         var request=op.kind().equals("representative-report")?FeedbackTaskPolicy.compressedRequest(run.task().specification(),job.request().rulesVersion()):op.kind().equals("feedback-report")?FeedbackTaskPolicy.pipelineRequest(run.task().specification()):FeedbackTaskPolicy.request(run.task().specification());
         var asset=service.asset(job.id(),run.owner,request);var evidence=FeedbackEvidenceBinding.bind(run,asset);
@@ -117,7 +119,7 @@ public final class FeedbackOperationCoordinator implements com.tianmu.agent.runt
                     fail(run,job,"REPORT_NO_TOPICS");
                     return;
                 }
-                var report=new ReportArtifacts(reportStore).save(run,evidence.id(),projection.html());
+                var report=new ReportArtifacts(reportStore).reuseOrSave(run,evidence.id(),projection.html());
                 result=FeedbackChatSummary.reportReceipt("create_feedback_report",evidence.id(),report,projection,
                         "demo-scripted-feedback".equals(asset.model()));
             }
