@@ -451,7 +451,19 @@ let submitController,
   pendingRequest,
   restoreTicket;
 const { readHistory, saveHistory } = useAgentHistory({ ownerId, history, turns, displayTurns: conversationTurns });
-const runMonitor = useAgentRunMonitor({ applySnapshot, notice });
+const runMonitor = useAgentRunMonitor({
+  applySnapshot, notice,
+  afterPaint(turn, record) {
+    if (document.hidden || !validRunId(turn.runId)) return;
+    nextTick(() => requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (document.hidden) return;
+      const node = document.querySelector(`[data-stream-run="${turn.runId}"] .answer-text`);
+      if (!node || !node.getClientRects().length || !/[\p{L}\p{N}]/u.test(node.textContent)) return;
+      const bounds = node.getBoundingClientRect();
+      if (bounds.top < window.innerHeight && bounds.bottom > 0) record();
+    })));
+  },
+});
 const clockTimer = setInterval(() => {
   clock.value = performance.now();
 }, 1000);
@@ -614,12 +626,14 @@ async function submit() {
   submitting.value = true;
   submitController = new AbortController();
   try {
+    const submitted = performance.now();
     const snapshot = await createAgentRun(body, pendingRequest.key, submitController.signal);
     if (submitController.signal.aborted) return;
     pendingRequest = null;
     const turn = reactive({
       localId: createKey(),
       runId: snapshot.runId,
+      streamTiming: pages ? undefined : { submitted, reconnected: false },
       mergedRunIds: [],
       videoId: body.context?.videoId || '',
       videoTitle: body.context?.videoTitle || '',
@@ -677,6 +691,7 @@ async function pickVideo(turn, item) {
     target.videoId = String(item.videoId);
     target.videoTitle = item.title || '';
     target.events = [];
+    target.streamTiming = undefined;
     target.streamingText = '';
     target.streamingNotes = [];
     target.reportPath = '';

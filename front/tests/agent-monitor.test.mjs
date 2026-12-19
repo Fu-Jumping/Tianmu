@@ -97,3 +97,28 @@ test('expired transport cursor can replay retained text without appending it twi
   try{await monitor.start(turn);assert.equal(turn.streamingNotes.length,1);assert.equal(turn.streamingNotes[0].text,'我先看一下。');assert.equal(turn.streamingText,'后续正文');}
   finally{monitor.stop()}
 });
+
+test('final readable latency excludes earlier model segments and replay', async () => {
+  for (const replay of [false, true]) {
+    const turn = { runId: 'r', eventSequence: replay ? 5 : 0, streamTiming: { submitted: performance.now() } };
+    const monitor = createRunMonitor({
+      notice: { value: '' }, applySnapshot: (t, s) => { t.snapshot = s; },
+      getAgentRun: async () => ({ status: 'SUCCEEDED', answer: { text: '答案' } }),
+      afterPaint: (_, record) => record(),
+      readAgentEvents: async (_, after, signal, send, open) => {
+        open();
+        const emit = (type, text, step) => send({ type, payload: { sequence: ++after, data: { text, step } } });
+        emit('TEXT_START', '', 1);
+        emit('TEXT_DELTA', '过程', 1);
+        emit('TEXT_END', '', 1);
+        emit('TEXT_START', '', 2);
+        emit('TEXT_DELTA', '答案', 2);
+      },
+    });
+    await monitor.start(turn);
+    monitor.stop();
+    assert.equal(turn.streamTiming.candidate.step, 2);
+    assert.ok(turn.streamTiming.candidate.visibleMs >= 0);
+    assert.equal(turn.streamTiming.finalReadableMs != null, !replay);
+  }
+});
