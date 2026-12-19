@@ -652,6 +652,14 @@ export default {
     width: 160px;
     padding: 24px 8px;
   }
+  .creator-navigation a {
+    padding: 0 10px;
+    gap: 6px;
+    font-size: 13px;
+  }
+  .nav-link-main {
+    gap: 8px;
+  }
   .platform-main {
     margin-left: 160px;
     padding-left: 20px;

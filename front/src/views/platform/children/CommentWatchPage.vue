@@ -126,6 +126,7 @@ const drawerAccountPromptChars = ref(0);
 const drawerServerMergedChars = ref(null);
 const drawerPromptCharsLimit = ref(200);
 const drawerAccountHasBizPromo = ref(false);
+const drawerServerConflict2Msgs = ref([]);
 const drawerServerConflict3Msg = ref("");
 const drawerPreviewRemaining = ref(10);
 const drawerPreviewCooldown = ref(0);
@@ -217,7 +218,7 @@ const selectableManualItems = computed(() =>
 
 const clearChatPreviewItems = computed(() =>
   activeQueue.value === "manual"
-    ? items.value.filter((it) => it.primaryReason === "CHAT")
+    ? items.value.filter((it) => it.primaryReason === "CHAT" && !it.playerReplied)
     : []
 );
 
@@ -949,6 +950,7 @@ function resetDrawerState() {
   drawerServerMergedChars.value = null;
   drawerPromptCharsLimit.value = 200;
   drawerAccountHasBizPromo.value = false;
+  drawerServerConflict2Msgs.value = [];
   drawerServerConflict3Msg.value = "";
   drawerPreviewRemaining.value = 10;
   drawerPreviewCooldown.value = 0;
@@ -983,6 +985,10 @@ function applyVideoConfigData(d) {
     Boolean(d.accountHasBizPromo) ||
     (Array.isArray(d.conflicts) &&
       d.conflicts.some((c) => c?.code === "CONFLICT_1_COLLAB_VS_BIZ_PACK"));
+  const serverC2 = Array.isArray(d.conflicts)
+    ? d.conflicts.filter((c) => c?.code === "CONFLICT_2_POOL_VS_BAN" && c?.message).map((c) => String(c.message))
+    : [];
+  drawerServerConflict2Msgs.value = serverC2;
   const serverC3 = Array.isArray(d.conflicts)
     ? d.conflicts.find((c) => c?.code === "CONFLICT_3_GUIDE_INQUIRY")
     : null;
@@ -1263,6 +1269,20 @@ function syncDrawerMetaSilently(current) {
         return;
       }
       const meta = syncRes.data;
+      if (!drawerDirty.value && drawerEditSeq === openEditSeq) {
+        const prevStance = drawerForm.videoStance;
+        const prevNote = drawerForm.videoContextNote;
+        const prevBans = JSON.stringify(drawerForm.videoBanWords);
+        applyVideoConfigData(meta);
+        const formChanged =
+          drawerForm.videoStance !== prevStance ||
+          drawerForm.videoContextNote !== prevNote ||
+          JSON.stringify(drawerForm.videoBanWords) !== prevBans;
+        if (formChanged && drawerPreviewVisible.value) {
+          drawerPreviewStale.value = true;
+        }
+        return;
+      }
       if (typeof meta.hasPlan === "boolean") {
         drawerHasPlan.value = meta.hasPlan;
       }
@@ -1272,18 +1292,11 @@ function syncDrawerMetaSilently(current) {
       if (typeof meta.promptCharsLimit === "number") {
         drawerPromptCharsLimit.value = meta.promptCharsLimit;
       }
-      if (!drawerDirty.value && drawerEditSeq === openEditSeq && typeof meta.mergedPromptChars === "number") {
-        drawerServerMergedChars.value = meta.mergedPromptChars;
-      }
       if (meta.accountHasBizPromo !== undefined || Array.isArray(meta.conflicts)) {
         drawerAccountHasBizPromo.value =
           Boolean(meta.accountHasBizPromo) ||
           (Array.isArray(meta.conflicts) &&
             meta.conflicts.some((c) => c?.code === "CONFLICT_1_COLLAB_VS_BIZ_PACK"));
-      }
-      if (Array.isArray(meta.conflicts)) {
-        const serverC3 = meta.conflicts.find((c) => c?.code === "CONFLICT_3_GUIDE_INQUIRY");
-        drawerServerConflict3Msg.value = serverC3?.message ? String(serverC3.message) : "";
       }
       if (typeof meta.previewRemainingToday === "number") {
         drawerPreviewRemaining.value = meta.previewRemainingToday;
@@ -1774,6 +1787,13 @@ async function batchDismissSelected(mode) {
     }
     emitWatchUpdate();
     await load(current);
+    nextTick(() => {
+      const idx = QUEUE_TABS.findIndex((q) => q.id === activeQueue.value);
+      const target = idx >= 0 ? queueBtnRefs.value[idx] : null;
+      if (typeof document !== "undefined" && (!document.activeElement || document.activeElement === document.body)) {
+        target?.focus?.();
+      }
+    });
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
       reportActionError(extractRequestError(failure, "批量忽略失败，请重试"));
@@ -1885,6 +1905,13 @@ async function confirmBatchApprove() {
     }
     emitWatchUpdate();
     await load(current);
+    nextTick(() => {
+      const idx = QUEUE_TABS.findIndex((q) => q.id === activeQueue.value);
+      const target = idx >= 0 ? queueBtnRefs.value[idx] : null;
+      if (typeof document !== "undefined" && (!document.activeElement || document.activeElement === document.body)) {
+        target?.focus?.();
+      }
+    });
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
       reportActionError(extractRequestError(failure, "批量发送失败，请重试"));
@@ -1930,6 +1957,13 @@ async function undoApproveBatch(batch) {
     }
     emitWatchUpdate();
     await load(current);
+    nextTick(() => {
+      const idx = QUEUE_TABS.findIndex((q) => q.id === activeQueue.value);
+      const target = idx >= 0 ? queueBtnRefs.value[idx] : null;
+      if (typeof document !== "undefined" && (!document.activeElement || document.activeElement === document.body)) {
+        target?.focus?.();
+      }
+    });
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
       reportActionError(extractRequestError(failure, "撤回批次失败，请重试"));
@@ -1961,9 +1995,27 @@ async function undoDismissToast(toast) {
     if (session !== current) return;
     closeDismissUndoToast(toast.id);
     const reverted = Number(res?.data?.revertedCount) || 0;
-    pushReceiptToast(`已撤销忽略，${reverted} 条记录已还原到原队列`);
+    const skipped = Number(res?.data?.skippedCount) || 0;
+    if (skipped > 0) {
+      pushReceiptToast(
+        reverted > 0
+          ? `已撤销忽略，${reverted} 条已还原，另有 ${skipped} 条已删除或状态已变更`
+          : `未能还原：${skipped} 条原评论已删除或状态已变更`
+      );
+    } else if (reverted === 0) {
+      pushReceiptToast("该批忽略记录已无可还原的条目");
+    } else {
+      pushReceiptToast(`已撤销忽略，${reverted} 条记录已还原到原队列`);
+    }
     emitWatchUpdate();
     await load(current);
+    nextTick(() => {
+      const idx = QUEUE_TABS.findIndex((q) => q.id === activeQueue.value);
+      const target = idx >= 0 ? queueBtnRefs.value[idx] : null;
+      if (typeof document !== "undefined" && (!document.activeElement || document.activeElement === document.body)) {
+        target?.focus?.();
+      }
+    });
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
       reportActionError(extractRequestError(failure, "撤销忽略失败，请重试"));
@@ -3038,7 +3090,10 @@ onBeforeUnmount(() => {
             </div>
             <p class="comment-body">{{ item.content ?? "原评论已删除" }}</p>
             <div
-              v-if="item.playerReplyText || item.approvedText"
+              v-if="
+                (item.playerReplied && item.playerReplyText) ||
+                ((item.state === 'SENT' || item.state === 'APPROVED') && item.approvedText)
+              "
               class="history-reply-quote"
             >
               <span>{{
@@ -3118,7 +3173,6 @@ onBeforeUnmount(() => {
               class="dialog-preview-item"
             >
               <span class="tag tag-gray">闲聊</span>
-              <span v-if="chatItem.playerReplied" class="tag tag-green">播放页已回</span>
               <span class="dialog-preview-text">
                 <strong>{{ chatItem.authorNickname || "用户" }}：</strong>{{ chatPreviewExcerpt(chatItem.content) }}
               </span>
@@ -3426,6 +3480,16 @@ onBeforeUnmount(() => {
             <div v-if="drawerHasConflict1" class="conflict-box soft-amber" role="status">
               <strong>提示：</strong>
               <span>账号已开启商务推广词包，本条视频已选品牌合作，保存后将放行客观合作说明（外链、微信号与自填禁答词仍 100% 拦截）。</span>
+            </div>
+
+            <div
+              v-for="(c2Msg, c2Idx) in drawerServerConflict2Msgs"
+              :key="`c2-${c2Idx}`"
+              class="conflict-box soft-amber"
+              role="status"
+            >
+              <strong>提示：</strong>
+              <span>{{ c2Msg }}</span>
             </div>
 
             <div v-if="drawerConflict3Message" class="conflict-box soft-amber" role="status">
@@ -5169,6 +5233,8 @@ onBeforeUnmount(() => {
 @media (max-width: 1080px) {
   .wb-toast-stack.drawer-shifted {
     transform: none;
+    top: 16px;
+    bottom: auto;
     z-index: 1210;
   }
 }

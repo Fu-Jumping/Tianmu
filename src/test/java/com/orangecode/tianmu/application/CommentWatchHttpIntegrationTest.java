@@ -202,7 +202,7 @@ class CommentWatchHttpIntegrationTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.dismissedCount").value(0));
         mvc.perform(post("/creator/videos/10/comment-watch/items/" + comment + "/archive").header("Authorization", author))
-            .andExpect(jsonPath("$.code").value(50000));
+            .andExpect(jsonPath("$.code").value(50001));
         mvc.perform(post("/creator/videos/10/comment-watch/batch-undo").header("Authorization", author)
                 .contentType("application/json").content("{\"commentIds\":[\"" + comment + "\"],\"opType\":\"approve\"}"))
             .andExpect(status().isOk())

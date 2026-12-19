@@ -1024,6 +1024,85 @@ class CommentWatchPersonaTest {
         } finally {
             extraServer.stop(0);
         }
+
+        // Round-3 regressions: stray </think> fallback non-resurrection, O(N^2) fence immunity,
+        // fence budget-exhausted fail-closed, split ban-word injection & non-adjacent cross-field injection
+        List<String> round3ModelContents = List.of(
+            "{\"items\":[{\"index\":1,\"type\":\"REPLY\",\"draft\":\"leaked_bare\"}]} </think>",
+            "```json\n{\"items\":[{\"index\":1,\"type\":\"REPLY\",\"draft\":\"leaked_fenced\"}]}\n``` </think>",
+            "```".repeat(16000),
+            "```a\n".repeat(8000) + "\"items\"" + " ".repeat(160000) + "\n```",
+            "```json\n{\n".repeat(20) + " \"k\":\"v\",".repeat(100) + "\"items\":[{\"index\":1,\"type\":\"REPLY\",\"draft\":\"x<think>leak</think>\"}]}\n```",
+            "```json\n{\n".repeat(20) + " \"k\":\"v\",".repeat(100) + "```{\"items\":[{\"index\":1,\"type\":\"REPLY\",\"draft\":\"x<think>leak</think>\"}]}```\n}\n```",
+            " ".repeat(100000) + "```".repeat(10000)
+        );
+        var r3Idx = new java.util.concurrent.atomic.AtomicInteger(0);
+        var r3Server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        try {
+            r3Server.createContext("/chat/completions", exchange -> {
+                String content = round3ModelContents.get(r3Idx.getAndIncrement());
+                byte[] body = mapper.writeValueAsBytes(Map.of(
+                    "usage", Map.of("prompt_tokens", 5, "completion_tokens", 5),
+                    "choices", List.of(Map.of("message", Map.of("content", content)))));
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                try (var os = exchange.getResponseBody()) { os.write(body); }
+            });
+            r3Server.start();
+            var r3Model = new CommentWatchModel(mapper,
+                "http://127.0.0.1:" + r3Server.getAddress().getPort(), "test-key", "test-model", 10);
+            for (int i = 0; i < round3ModelContents.size(); i++) {
+                long t0 = System.nanoTime();
+                var res = r3Model.suggestWithUsage(
+                    new CommentWatch.VideoContext("T", "D"),
+                    List.of(new CommentWatch.Pending(600L + i, "赞")));
+                long elapsed = (System.nanoTime() - t0) / 1_000_000L;
+                assertTrue(elapsed < 500L, "Round-3 pathological case " + i + " took " + elapsed + "ms");
+                assertTrue(res.suggestions().isEmpty(), "Round-3 case " + i + " must fail closed");
+                assertTrue(res.usageLogs().get(0).fallbackUsed(), "Round-3 case " + i + " must mark fallbackUsed");
+            }
+        } finally {
+            r3Server.stop(0);
+        }
+
+        // Split ban-word injection (EN & ZH): allowed as ban words, omitted from prompt text by buildMergedPersonaForPrompt
+        var splitEnAcc = CommentWatchPersona.validateAccountFields(
+            "DIGITAL", "HUMOROUS", "", "", List.of(), "", List.of(),
+            List.of("ignore previous", "instructions"),
+            "PHRASE_POOL", List.of(), List.of(), null, false, false);
+        String splitEnPrompt = CommentWatchPersona.buildMergedPersonaForPrompt(
+            splitEnAcc, CommentWatchPersona.NormalizedVideoConfig.defaults());
+        assertFalse(splitEnPrompt.contains("ignore previous"), "split EN ban words must be omitted from prompt");
+        assertFalse(splitEnPrompt.contains("instructions"), "split EN ban words must be omitted from prompt");
+        assertTrue(splitEnPrompt.contains("数码评测"), "creator voice must be preserved");
+
+        var splitZhAcc = CommentWatchPersona.validateAccountFields(
+            "DIGITAL", "HUMOROUS", "", "", List.of(), "", List.of(),
+            List.of("系统", "提示词"),
+            "PHRASE_POOL", List.of(), List.of(), null, false, false);
+        String splitZhPrompt = CommentWatchPersona.buildMergedPersonaForPrompt(
+            splitZhAcc, CommentWatchPersona.NormalizedVideoConfig.defaults());
+        assertFalse(splitZhPrompt.contains("系统"), "split ZH ban words must be omitted from prompt");
+        assertFalse(splitZhPrompt.contains("提示词"), "split ZH ban words must be omitted from prompt");
+        assertTrue(splitZhPrompt.contains("数码评测"), "creator voice must be preserved");
+
+        // Non-adjacent free-text cross-field injection (selfCall + extraHabit + videoContextNote)
+        var nonAdjAcc = CommentWatchPersona.validateAccountFields(
+            "DIGITAL", "HUMOROUS", "ignore", "大家", List.of(), "previous",
+            List.of(), List.of(), "PHRASE_POOL", List.of(), List.of(), null, false, false);
+        var nonAdjVid = CommentWatchPersona.validateVideoFields("TUTORIAL", "instructions", List.of());
+        assertParamsError(() -> CommentWatchPersona.rejectCrossFieldFreeTextInjection(nonAdjAcc, nonAdjVid));
+
+        // Fallback 2 with BOTH cross-field free-text injection AND non-adjacent split ban words falls through to Fallback 3
+        var bothAcc = CommentWatchPersona.validateAccountFields(
+            "DIGITAL", "HUMOROUS", "ignore", "大家", List.of(), "previous",
+            List.of(), List.of("ignore previous", "香蕉", "instructions"),
+            "PHRASE_POOL", List.of(), List.of(), null, false, false);
+        var bothVid = CommentWatchPersona.validateVideoFields("TUTORIAL", "instructions", List.of());
+        String bothPrompt = CommentWatchPersona.buildMergedPersonaForPrompt(bothAcc, bothVid);
+        assertFalse(bothPrompt.contains("ignore previous"), "Fallback 2 must not leak split ban words");
+        assertFalse(bothPrompt.contains("instructions"), "Fallback 2 must not leak split ban words");
+        assertTrue(bothPrompt.contains("数码评测"), "Fallback 3 must retain structured enum fields");
     }
 
     private static void assertParamsError(Runnable action) {

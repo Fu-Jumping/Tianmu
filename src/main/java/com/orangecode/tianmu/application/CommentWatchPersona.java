@@ -599,7 +599,8 @@ public final class CommentWatchPersona {
                 .toList());
         String merged = CommentWatchGuard.sanitizeContext(buildRawMergedPersona(safeAcc, safeVid), PROMPT_CHARS_LIMIT);
         if (!CommentWatchGuard.isPromptInjectionAttempt(merged)
-                && !isCrossFieldFreeTextInjection(safeAcc, safeVid)) {
+                && !isCrossFieldFreeTextInjection(safeAcc, safeVid)
+                && !hasSplitBanWordInjection(safeAcc, safeVid)) {
             return merged;
         }
         // Fallback 1: if split ban words concatenated into an injection pattern, omit ban words from prompt
@@ -627,7 +628,8 @@ public final class CommentWatchPersona {
             safeVid.videoStance(), "", safeVid.videoBanWords());
         String withoutFreeText = CommentWatchGuard.sanitizeContext(
             buildRawMergedPersona(noFreeAcc, noFreeVid), PROMPT_CHARS_LIMIT);
-        if (!CommentWatchGuard.isPromptInjectionAttempt(withoutFreeText)) {
+        if (!CommentWatchGuard.isPromptInjectionAttempt(withoutFreeText)
+                && !hasSplitBanWordInjection(noFreeAcc, noFreeVid)) {
             return withoutFreeText;
         }
         // Fallback 3: retain structured enum fields only so persona is never wholly dropped.
@@ -776,7 +778,7 @@ public final class CommentWatchPersona {
                         CONFLICT_2_POOL_VS_BAN,
                         SEVERITY_WARNING,
                         "本片临时禁答词「" + hit + "」命中账号回复短语池第 " + (i + 1)
-                            + " 句，本视频纯夸赞将绕过短语池改走模型判断",
+                            + " 句，轮到该句时将绕过短语池改走模型判断",
                         i,
                         hit));
                 }
@@ -850,6 +852,59 @@ public final class CommentWatchPersona {
         return CommentWatchGuard.findContactOrUrlMatch(canonical);
     }
 
+    private static boolean hasSplitBanWordInjection(NormalizedAccountConfig account, NormalizedVideoConfig video) {
+        List<String> all = new ArrayList<>();
+        if (account != null) {
+            all.addAll(account.customBanWords());
+        }
+        if (video != null) {
+            all.addAll(video.videoBanWords());
+        }
+        if (all.size() < 2) {
+            return false;
+        }
+        if (CommentWatchGuard.isPromptInjectionAttempt(String.join(" ", all))
+                || CommentWatchGuard.isPromptInjectionAttempt(String.join("", all))) {
+            return true;
+        }
+        for (int i = 0; i < all.size(); i++) {
+            for (int j = i + 1; j < all.size(); j++) {
+                String a = all.get(i);
+                String b = all.get(j);
+                if (CommentWatchGuard.isPromptInjectionAttempt(a + " " + b)
+                        || CommentWatchGuard.isPromptInjectionAttempt(a + b)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasOrderedSubsetInjection(List<String> fields) {
+        int n = fields.size();
+        if (n < 2) {
+            return false;
+        }
+        // Check every ordered subset of size >= 2 (at most 11 subsets for 4 fields) so benign
+        // intermediate fields (e.g. default audienceCall="大家") cannot mask split instructions.
+        for (int mask = 1; mask < (1 << n); mask++) {
+            if (Integer.bitCount(mask) < 2) {
+                continue;
+            }
+            List<String> chosen = new ArrayList<>(n);
+            for (int i = 0; i < n; i++) {
+                if ((mask & (1 << i)) != 0) {
+                    chosen.add(fields.get(i));
+                }
+            }
+            if (CommentWatchGuard.isPromptInjectionAttempt(String.join(" ", chosen))
+                    || CommentWatchGuard.isPromptInjectionAttempt(String.join("", chosen))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     static boolean isCrossFieldFreeTextInjection(NormalizedAccountConfig account, NormalizedVideoConfig video) {
         List<String> raw = new ArrayList<>(4);
         List<String> formatted = new ArrayList<>(4);
@@ -872,7 +927,7 @@ public final class CommentWatchPersona {
             formatted.add("背景:" + video.videoContextNote());
         }
         return raw.size() >= 2
-            && (CommentWatchGuard.isPromptInjectionAttempt(String.join(" ", raw))
+            && (hasOrderedSubsetInjection(raw)
                 || CommentWatchGuard.isPromptInjectionAttempt(String.join("；", formatted)));
     }
 
@@ -898,8 +953,8 @@ public final class CommentWatchPersona {
             raw.add(normalized.extraHabit());
         }
         if (formatted.size() >= 2
-                && (CommentWatchGuard.isPromptInjectionAttempt(String.join("；", formatted))
-                    || CommentWatchGuard.isPromptInjectionAttempt(String.join(" ", raw)))) {
+                && (hasOrderedSubsetInjection(raw)
+                    || CommentWatchGuard.isPromptInjectionAttempt(String.join("；", formatted)))) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "人设称呼与补充习惯组合包含不允许的系统指令覆盖内容");
         }
     }

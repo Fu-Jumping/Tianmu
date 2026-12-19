@@ -63,17 +63,17 @@ docker compose --env-file /opt/tianmu-site/config/release.env -f deploy/site/com
 
 `POST /api/user/online` 无需传用户 ID，只接受当前有效登录凭证，返回北京时间日期、余额及本次是否新发放。后台失败时页面稍后重试；数据库事务保证奖励日期和余额共同提交或回滚。独立数据库验证可设置 `ONLINE_REWARD_IT=true`，配合 `BUSINESS_JDBC_URL`（仅本机独立 `_it` 库）、`BUSINESS_DB_USER`、`BUSINESS_DB_PASSWORD` 执行 `mvn -B -ntp -Dtest=DailyOnlineRewardIntegrationTest test`。该测试不需要 Redis 或模型。
 
-### 评论值守 MVP
+### 评论值守 P1
 
-既有业务库先执行 [20261203_comment_watch.sql](migrations/20261203_comment_watch.sql)，再执行 P1 增量升级脚本 [20261218_comment_watch_p1.sql](migrations/20261218_comment_watch_p1.sql)（补齐原因分类与单视频微调字段、创作者配置表 `comment_watch_creator_config`、无正文用量统计表 `comment_watch_usage_log`，以及 `comment` 表联合索引 `idx_comment_video_parent_user`；脚本在 MySQL 8 中通过 `information_schema` 预先判断列、索引与表是否存在，添加索引显式采用 `ALGORITHM=INPLACE, LOCK=NONE`，缺 `comment` 表时以 `SIGNAL SQLSTATE '45000'` 明确报错，遇到中途失败可安全重跑）。执行迁移时必须使用 `mysql` CLI（附 `--default-character-set=utf8mb4` 且提前选中目标业务库，切勿使用按分号拆分的 JDBC 脚本工具执行，以免破坏 `DELIMITER $$` 存储过程）；最小数据库账号权限清单为 `SELECT, ALTER, CREATE, INDEX, CREATE ROUTINE, ALTER ROUTINE, EXECUTE`。若绕过 Java 应用直接以 SQL 插入 `video` 或 `comment` 记录，须显式传入东八区（`Asia/Shanghai`）墙钟时间的 `create_time` / `update_time`。新库初始化文件 `business-schema.sql` 已包含全部表结构与索引，不要重复执行升级脚本。把 `TIANMU_COMMENT_WATCH_ENABLED=true` 加到业务服务环境变量（网站 Compose 的私有 `business.env`），重启业务服务。该开关默认关闭，功能不依赖 Agent 模型服务或新中间件。
+既有业务库先执行 [20261203_comment_watch.sql](migrations/20261203_comment_watch.sql)，再执行 P1 增量升级脚本 [20261218_comment_watch_p1.sql](migrations/20261218_comment_watch_p1.sql)（补齐原因分类与单视频微调字段、创作者配置表 `comment_watch_creator_config`、无正文用量统计表 `comment_watch_usage_log`，以及 `comment` 表联合索引 `idx_comment_video_parent_user`；脚本在 MySQL 8 中先校验 `comment_watch_item`、`comment_watch_plan`、`comment` 三张基础表均存在，再通过 `information_schema` 预先判断列、索引与表是否存在，添加索引显式采用 `ALGORITHM=INPLACE, LOCK=NONE`，缺表时以 `SIGNAL SQLSTATE '45000'` 明确报错且不改动旧表，遇到中途失败可安全重跑）。执行迁移时必须使用 `mysql` CLI（附 `--default-character-set=utf8mb4` 且提前选中目标业务库，切勿使用按分号拆分的 JDBC 脚本工具执行，以免破坏 `DELIMITER $$` 存储过程）；最小数据库账号权限清单为 `SELECT, INSERT, ALTER, CREATE, INDEX, CREATE ROUTINE, ALTER ROUTINE, EXECUTE`。若绕过 Java 应用直接以 SQL 插入 `video` 或 `comment` 记录，须显式传入东八区（`Asia/Shanghai`）墙钟时间的 `create_time` / `update_time`。新库初始化文件 `business-schema.sql` 已包含全部表结构与索引，不要重复执行升级脚本。把 `TIANMU_COMMENT_WATCH_ENABLED=true` 加到业务服务环境变量（网站 Compose 的私有 `business.env`），重启业务服务。注意：`deploy/site/prepare.py` 每次发版会重新生成 `business.env`，重新运行后请确认保留或补回 `TIANMU_COMMENT_WATCH_*` 环境变量。该开关默认关闭，功能不依赖 Agent 模型服务或新中间件。
 
-作者在「创作中心 → 稿件管理 → 评论值守」为公开稿件开启值守。首版窗口从开启时起计 72 小时，只收集之后的新一级主评论（不含楼中楼回复）。前 2 小时每 5 分钟巡检，2–24 小时每 30 分钟，24–72 小时每 2 小时。默认对简单感谢提供固定回复建议，其余评论交由作者处理。确认后的回复由后台发布到原评论下，发布失败会自动重试，重试耗尽后可在列表中手动重试。同一确认只对应一个回复 ID。
+作者可在「创作中心 → 评论管理（AI 值守中心 / 值守设置）」「创作中心 → 稿件管理」及「站点管理 → 系统监控·AI」（仅站点管理员可见）使用评论值守 P1 能力。单条视频开启后值守窗口从开启时起计 72 小时，只收集之后的新一级主评论（不含楼中楼回复）；前 2 小时每 5 分钟巡检，2–24 小时每 30 分钟，24–72 小时每 2 小时。支持默认 25 词纯赞快轨短语池（`PHRASE_POOL`）、创作者账号人设与单视频微调、新稿首次过审自动开启值守，以及每日 10 次 / 10 秒冷却的 3 样例试跑。确认后的回复由后台发布到原评论下（保留 10 秒批量撤回窗口），发布失败自动重试，重试耗尽后可在「发送失败」队列改字重试；同一确认只对应一个回复 ID。
 
-可在私有 `business.env` 中设置 `TIANMU_COMMENT_WATCH_MODEL_API_KEY` 启用模型分流和拟稿。值守会把合适的评论正文按批发给模型服务。`TIANMU_COMMENT_WATCH_MODEL_BASE_URL` 默认使用 `https://api.deepseek.com`，`TIANMU_COMMENT_WATCH_MODEL_NAME` 默认使用 `deepseek-flash`。采用兼容聊天接口，Base URL 应省略 `/chat/completions`。可选设置 `TIANMU_COMMENT_WATCH_MODEL_TIMEOUT_SECONDS` 调整单次模型请求超时秒数（默认 `35`，有效范围 `5–120` 秒）。模型结果进入作者确认流程，调用失败或返回格式不正确时使用固定规则。
+可在私有 `business.env` 中设置 `TIANMU_COMMENT_WATCH_MODEL_API_KEY` 启用模型分流和拟稿。值守会把合适的评论正文按批发给模型服务。`TIANMU_COMMENT_WATCH_MODEL_BASE_URL` 默认使用 `https://api.deepseek.com`，`TIANMU_COMMENT_WATCH_MODEL_NAME` 默认使用 `deepseek-flash`。采用兼容聊天接口，Base URL 应省略 `/chat/completions`。可选设置 `TIANMU_COMMENT_WATCH_MODEL_TIMEOUT_SECONDS` 调整单次模型请求超时秒数（默认 `35`，有效范围 `5–120` 秒）。模型结果进入作者确认流程，调用失败或返回格式不正确时按固定规则安全转人工。
 
-主动停止、稿件退出公开状态或删除原评论，会让相关未发回复失效。自然到期只结束新评论收集，已收集的评论仍可处理。
+页面中主动点击「停止值守」仅暂停后续新评论收集（状态置为 `PAUSED`），保留既有待处理条目与 10 秒撤回期批次并可随时重新开启；修改已发布稿件重审、下架、删除稿件或删除原评论（以及未在界面暴露的旧 `PUT .../comment-watch` `enabled=false` 接口置为 `STOPPED`）才会使相关未发回复失效。自然到期（`ENDED`）只结束新评论收集，已收集的评论仍可处理。
 
-本地可运行 `mvn -Dtest=CommentWatchTest test` 验证事务和恢复流程。使用独立本机 MySQL 实例时，可设置 `COMMENT_WATCH_MYSQL_IT_URL`（如 `jdbc:mysql://127.0.0.1:33367/`）、`COMMENT_WATCH_MYSQL_IT_USER` 和 `COMMENT_WATCH_MYSQL_IT_PASSWORD`。测试会为每个用例创建并清理独立数据库。
+本地可运行 `mvn -B -ntp -Dtest=CommentWatchTest,CommentWatchPersonaTest,CommentWatchFastPathTest test` 验证事务、恢复、解析与安全规则。使用独立本机 MySQL 实例时，可设置 `COMMENT_WATCH_MYSQL_IT_URL`（如 `jdbc:mysql://127.0.0.1:33368/`）、`COMMENT_WATCH_MYSQL_IT_USER` 和 `COMMENT_WATCH_MYSQL_IT_PASSWORD`；真实 HTTP 联调可通过设置 `COMMENT_WATCH_HTTP_IT=true` 运行 `CommentWatchHttpIntegrationTest`。测试会为每个用例创建并清理独立数据库。
 
 Agent 与业务容器共享网络命名空间，使鉴权桥接保持 `http://127.0.0.1:8101/api`，满足桥接仅允许 loopback HTTP 或外部 HTTPS 的规则。**更换或重建业务容器时，要同时重建 Agent：**
 

@@ -77,6 +77,35 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
                 || createCommentRequest.getContent().length()>4096,ErrorCode.PARAMS_ERROR);
         videoLookup.lockExisting(createCommentRequest.getVideoId());
 
+        long expectedParentId = createCommentRequest.getParentCommentId() == null ? 0L : createCommentRequest.getParentCommentId();
+        Comment existing = this.getById(stableId);
+        if (existing != null) {
+            boolean sameTarget = Objects.equals(existing.getVideoId(), createCommentRequest.getVideoId())
+                    && Objects.equals(existing.getUserId(), createCommentRequest.getUserId())
+                    && Objects.equals(existing.getParentCommentId() == null ? 0L : existing.getParentCommentId(), expectedParentId);
+            ThrowUtils.throwIf(!sameTarget, ErrorCode.CREATE_COMMENT_ERROR);
+            CommentResponse replayResp = new CommentResponse();
+            BeanUtil.copyProperties(existing, replayResp);
+            if (expectedParentId > 0L) {
+                Comment parentComment = this.getOne(new QueryWrapper<Comment>()
+                        .eq("comment_id", expectedParentId)
+                        .eq("video_id", createCommentRequest.getVideoId()));
+                if (parentComment != null) {
+                    User parentUser = userService.lambdaQuery().eq(User::getUserId, parentComment.getUserId()).one();
+                    if (parentUser != null) {
+                        replayResp.setToUserId(parentUser.getUserId());
+                        replayResp.setToNickname(parentUser.getNickname());
+                    }
+                }
+            }
+            User existingAuthor = userService.lambdaQuery().eq(User::getUserId, existing.getUserId()).one();
+            if (existingAuthor != null) {
+                replayResp.setNickname(existingAuthor.getNickname());
+                replayResp.setAvatar(existingAuthor.getAvatar());
+            }
+            return replayResp;
+        }
+
         CommentResponse commentResponse = new CommentResponse();
         // 创建评论
         Comment comment = new Comment();

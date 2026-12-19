@@ -181,6 +181,54 @@ class CommentServiceImplTest {
         verify(brokenDb).query(anyString(), any(org.springframework.jdbc.core.RowMapper.class), eq(99L), eq(2L), any());
     }
 
+    @Test
+    void createAuthorCommentReplaysSameStableIdWithoutDoubleIncrementingCount() {
+        var service = spy(new CommentServiceImpl());
+        var lookup = mock(com.orangecode.tianmu.application.VideoLookup.class);
+        var users = mock(UserService.class);
+        var stats = mock(com.orangecode.tianmu.service.VideoStatsService.class);
+        var query = mock(com.baomidou.mybatisplus.extension.conditions.query.LambdaQueryChainWrapper.class, RETURNS_SELF);
+        doReturn(query).when(query).eq(any(), any());
+        when(users.lambdaQuery()).thenReturn(query);
+        when(query.one()).thenReturn(user(2), user(1));
+        ReflectionTestUtils.setField(service, "videoLookup", lookup);
+        ReflectionTestUtils.setField(service, "userService", users);
+        ReflectionTestUtils.setField(service, "videoStatsService", stats);
+
+        var existing = new Comment();
+        existing.setCommentId(555L);
+        existing.setVideoId(99L);
+        existing.setUserId(1L);
+        existing.setParentCommentId(10L);
+        existing.setContent("作者已写入的回复");
+        existing.setCreateTime(new Date(1700000000000L));
+        doReturn(existing).when(service).getById(555L);
+        doReturn(comment(10, 0L, 2)).when(service).getOne(any(Wrapper.class));
+
+        var req = new com.orangecode.tianmu.model.dto.video.CreateCommentRequest();
+        req.setVideoId(99L);
+        req.setUserId(1L);
+        req.setParentCommentId(10L);
+        req.setContent("作者重试内容");
+
+        var replayed = service.createAuthorComment(req, 555L);
+        assertEquals(555L, replayed.getCommentId());
+        assertEquals("作者已写入的回复", replayed.getContent());
+        assertEquals(existing.getCreateTime(), replayed.getCreateTime());
+        assertEquals(2L, replayed.getToUserId());
+        verify(service, never()).save(any(Comment.class));
+        verifyNoInteractions(stats);
+
+        // Mismatched target for the same stableId fails closed
+        var badReq = new com.orangecode.tianmu.model.dto.video.CreateCommentRequest();
+        badReq.setVideoId(100L);
+        badReq.setUserId(1L);
+        badReq.setParentCommentId(10L);
+        badReq.setContent("冲突目标");
+        assertThrows(com.orangecode.tianmu.exception.BusinessException.class,
+            () -> service.createAuthorComment(badReq, 555L));
+    }
+
     private Comment comment(long id, Long parentId, long userId) {
         var comment = new Comment();
         comment.setCommentId(id);

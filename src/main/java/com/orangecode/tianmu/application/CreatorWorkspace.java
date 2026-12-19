@@ -138,7 +138,7 @@ public class CreatorWorkspace {
                     "SUM(CASE WHEN wi.state='FAILED' OR (wi.state='REVIEW' AND wi.category='MANUAL') THEN 1 ELSE 0 END) AS urgent_count " +
                     "FROM comment_watch_item wi " +
                     "WHERE wi.video_id IN (" + inClause + ") AND wi.state IN ('REVIEW','FAILED') " +
-                    "AND NOT EXISTS (SELECT 1 FROM comment r WHERE r.video_id=wi.video_id AND r.parent_comment_id=wi.comment_id AND r.user_id=?) " +
+                    "AND NOT EXISTS (SELECT 1 FROM comment r WHERE r.video_id=wi.video_id AND r.parent_comment_id=wi.comment_id AND r.user_id=? AND (wi.reply_id IS NULL OR r.comment_id <> wi.reply_id)) " +
                     "GROUP BY wi.video_id",
                     rs -> {
                         countMap.put(rs.getLong("video_id"),
@@ -230,8 +230,8 @@ public class CreatorWorkspace {
                     " AND NOT EXISTS (SELECT 1 FROM comment r WHERE r.video_id=f.video_id AND r.parent_comment_id=f.comment_id AND r.user_id=v.user_id)");
                 case "draft" -> sql.append(
                     " AND v.status=2"
-                    + " AND NOT EXISTS (SELECT 1 FROM comment r WHERE r.video_id=f.video_id AND r.parent_comment_id=f.comment_id AND r.user_id=v.user_id)"
-                    + " AND EXISTS (SELECT 1 FROM comment_watch_item wi WHERE wi.video_id=f.video_id AND wi.comment_id=f.comment_id AND wi.state='REVIEW' AND wi.category IN ('SUGGESTED','THANKS'))");
+                    + " AND EXISTS (SELECT 1 FROM comment_watch_item wi WHERE wi.video_id=f.video_id AND wi.comment_id=f.comment_id AND wi.state='REVIEW' AND wi.category IN ('SUGGESTED','THANKS')"
+                    + " AND NOT EXISTS (SELECT 1 FROM comment r WHERE r.video_id=wi.video_id AND r.parent_comment_id=wi.comment_id AND r.user_id=v.user_id AND (wi.reply_id IS NULL OR r.comment_id <> wi.reply_id)))");
                 default -> {}
             }
         }

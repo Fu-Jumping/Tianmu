@@ -157,6 +157,7 @@ const DEFAULT_RISK_PACKS = [
 ];
 
 const RISKY_IRONIC_WORDS = new Set(["呵呵", "真行", "绝了", "服了", "牛"]);
+const ALWAYS_LOCKED_IRONIC_WORDS = new Set(["呵呵", "真行", "服了"]);
 
 const INVALID_TRIGGER_CHAR_PATTERN = /[\s\p{Z}\p{P}\p{S}?？]/u;
 
@@ -186,6 +187,7 @@ const formDirty = ref(false);
 const remoteConfigUpdated = ref(false);
 const serverConflicts = ref([]);
 
+const previewBtnRef = ref(null);
 const previewRemainingToday = ref(10);
 const previewCooldownSeconds = ref(0);
 let previewCooldownUntil = 0;
@@ -749,6 +751,9 @@ async function loadConfig() {
     });
     if (seq !== loadSeq) return;
     applyServerConfig(res?.data || {});
+    if (previewHasRun.value) {
+      previewStale.value = true;
+    }
   } catch (err) {
     if (isAbortError(err) || seq !== loadSeq) return;
     configLoaded.value = false;
@@ -952,6 +957,14 @@ function toggleBuiltinWord(word) {
 
 function removeCustomTriggerWord(index) {
   wlDraftCustom.value.splice(index, 1);
+  nextTick(() => {
+    const btns = typeof document !== "undefined" ? document.querySelectorAll(".modal-overlay .token-remove") : [];
+    if (btns.length > 0) {
+      btns[Math.min(index, btns.length - 1)]?.focus?.();
+    } else {
+      wlInputRef.value?.focus?.();
+    }
+  });
 }
 
 function addCustomTriggerWord() {
@@ -1078,6 +1091,12 @@ function removePoolPhrase(index) {
   if (poolDraft.value.length <= 3) return;
   poolDraft.value.splice(index, 1);
   poolModalError.value = "";
+  nextTick(() => {
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    if (!active || active === document.body) {
+      phrasePoolCloseBtnRef.value?.focus?.();
+    }
+  });
 }
 
 function savePhrasePoolModal() {
@@ -1176,6 +1195,9 @@ async function silentReloadConfig() {
       return;
     }
     applyServerConfig(res?.data || {});
+    if (previewHasRun.value) {
+      previewStale.value = true;
+    }
   } catch {
     // ignore background cross-tab sync errors
   } finally {
@@ -1907,9 +1929,7 @@ onBeforeUnmount(() => {
 
           <div v-if="isOverLimit" class="conflict-box hard-red" role="alert">
             <strong>超限：</strong>
-            <span>
-              人设配置已占 {{ promptCharsCount }} / {{ promptCharsLimit }} 字，请精简后再保存
-            </span>
+            <span>人设配置已超出 {{ promptCharsLimit }} 字上限，请精简后再保存</span>
           </div>
 
           <div v-if="conflict3Info" class="conflict-box soft-amber" role="status">
@@ -1939,7 +1959,7 @@ onBeforeUnmount(() => {
           </span>
         </div>
 
-        <div class="preview-sample-list" aria-live="polite">
+        <div class="preview-sample-list" :aria-live="previewHasRun ? 'polite' : 'off'">
           <div
             v-for="(sample, idx) in displaySamples"
             :key="`sample-${idx}`"
@@ -1977,7 +1997,7 @@ onBeforeUnmount(() => {
             type="button"
             class="btn btn-sm"
             aria-label="关闭错误提示"
-            @click="actionError = ''"
+            @click="actionError = ''; nextTick(() => previewBtnRef?.focus?.())"
           >
             关闭
           </button>
@@ -1987,6 +2007,7 @@ onBeforeUnmount(() => {
           <span class="preview-effective-note">仅对保存后新巡检评论生效</span>
           <div class="preview-footer-actions">
             <button
+              ref="previewBtnRef"
               type="button"
               class="btn btn-soft-brand"
               :disabled="!canRunPreview"
@@ -2109,7 +2130,7 @@ onBeforeUnmount(() => {
               aria-label="输入自定义触发词"
               :aria-invalid="wlError ? 'true' : undefined"
               :aria-describedby="wlError ? 'ws-wl-error' : undefined"
-              placeholder="输入自定义词（例如：不错呀）…"
+              placeholder="输入自定义词（例如：太棒了）…"
               @input="wlError = ''; wlPendingRiskWord = ''"
               @keydown.enter="onTriggerInputEnter"
             />
@@ -2128,7 +2149,7 @@ onBeforeUnmount(() => {
 
           <div v-if="wlPendingRiskWord" class="risk-word-confirm" role="alert">
             <div class="risk-word-text">
-              <strong>高风险提醒：</strong>「{{ wlPendingRiskWord }}」常被用于反讽语境。即便确认添加反讽高频短词，后端安全锁遇到混合批评、否定或疑问语境时仍会保底交人工，不强行跳过安全防线。
+              <strong>高风险提醒：</strong>「{{ wlPendingRiskWord }}」常被用于反讽语境。即便确认添加反讽高频短词，后端安全锁遇到混合批评、否定或疑问语境时仍会保底交人工，不强行跳过安全防线<template v-if="ALWAYS_LOCKED_IRONIC_WORDS.has(wlPendingRiskWord)">（且「{{ wlPendingRiskWord }}」默认直接交模型复核，不会零成本直通）</template>。
             </div>
             <div class="risk-word-actions">
               <button

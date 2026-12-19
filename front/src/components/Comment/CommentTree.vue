@@ -262,19 +262,35 @@ export default {
     },
     // 获取评论列表
     async getCommentList() {
+      const targetVideoId = this.$route?.params?.videoId;
+      const seq = (this.loadSeq = (this.loadSeq || 0) + 1);
+      if (targetVideoId == null || targetVideoId === "") {
+        this.commentList = [];
+        this.page = 1;
+        this.loading = false;
+        return;
+      }
       this.loading = true;
 
       try {
-        const res = await fetchCommentList(this.$route.params.videoId);
+        const res = await fetchCommentList(targetVideoId);
+        if (seq !== this.loadSeq || String(this.$route?.params?.videoId) !== String(targetVideoId)) {
+          return;
+        }
         if (res.code === 200) {
           this.commentList = res.data;
           this.page = 1;
           this.loading = false;
         }
       } catch (error) {
+        if (seq !== this.loadSeq || String(this.$route?.params?.videoId) !== String(targetVideoId)) {
+          return;
+        }
         ElMessage.error("获取评论失败：" + error);
       } finally {
-        this.loading = false;
+        if (seq === this.loadSeq) {
+          this.loading = false;
+        }
       }
     },
 
@@ -453,7 +469,20 @@ export default {
   beforeUnmount() {
     window.removeEventListener("scroll", this.handleScroll);
   },
-  watch: {},
+  watch: {
+    "$route.params.videoId"(nextId, prevId) {
+      if (String(nextId ?? "") === String(prevId ?? "")) return;
+      this.commentList = [];
+      this.page = 1;
+      this.commentInfo.content = "";
+      this.commentInfo.rootCommentId = "";
+      this.commentInfo.parentCommentId = "";
+      this.commentInfo.toUserId = "";
+      this.replyPlaceHolder = "";
+      this.lastClickCmtId = "";
+      this.getCommentList();
+    },
+  },
 };
 </script>
 

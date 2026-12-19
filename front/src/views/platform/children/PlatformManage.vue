@@ -467,6 +467,10 @@ function navigate(delta) {
 }
 
 function handleDocumentKeydown(event) {
+  if (editing.value && event.key === "Escape" && isImeComposing(event)) {
+    event.stopPropagation();
+    return;
+  }
   if (!impactWarning.value) return;
   if (event.defaultPrevented || isImeComposing(event)) return;
   if (event.key === "Tab") {

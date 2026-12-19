@@ -428,6 +428,7 @@ public class CommentWatch {
                              AND NOT EXISTS (
                                  SELECT 1 FROM comment r
                                  WHERE r.video_id=wi.video_id AND r.parent_comment_id=wi.comment_id AND r.user_id=v.user_id
+                                   AND (wi.reply_id IS NULL OR r.comment_id <> wi.reply_id)
                              ))))
             """, (r, n) -> new VideoOverviewRow(
             r.getLong("video_id"),
@@ -447,29 +448,32 @@ public class CommentWatch {
         List<Object> aggArgs = new ArrayList<>();
         aggArgs.add(actor);
         aggArgs.addAll(videoIds);
-        aggArgs.addAll(videoIds);
         db.query("""
-            SELECT i.video_id,
-                   SUM(CASE WHEN i.state='FAILED' AND replied.parent_comment_id IS NULL
+            SELECT t.video_id,
+                   SUM(CASE WHEN t.state='FAILED' AND t.has_owner_reply=0
                         THEN 1 ELSE 0 END) AS failed_count,
-                   SUM(CASE WHEN i.state='REVIEW' AND i.category='MANUAL' AND replied.parent_comment_id IS NULL
+                   SUM(CASE WHEN t.state='REVIEW' AND t.category='MANUAL' AND t.has_owner_reply=0
                         THEN 1 ELSE 0 END) AS manual_count,
-                   SUM(CASE WHEN i.state='REVIEW' AND i.category IN ('SUGGESTED','THANKS') AND replied.parent_comment_id IS NULL
+                   SUM(CASE WHEN t.state='REVIEW' AND t.category IN ('SUGGESTED','THANKS') AND t.has_owner_reply=0
                         THEN 1 ELSE 0 END) AS draft_count,
-                   MAX(CASE WHEN i.state IN ('REVIEW','FAILED') AND replied.parent_comment_id IS NULL
-                        THEN i.comment_id ELSE NULL END) AS latest_pending_id,
-                   MAX(CASE WHEN i.state IN ('REVIEW','FAILED') AND replied.parent_comment_id IS NULL
-                        THEN c.create_time ELSE NULL END) AS latest_pending_at,
-                   MAX(c.create_time) AS latest_any_at
-            FROM comment_watch_item i
-            LEFT JOIN comment c ON c.comment_id=i.comment_id AND c.video_id=i.video_id
-            LEFT JOIN (
-                SELECT DISTINCT r.video_id, r.parent_comment_id
-                FROM comment r
-                WHERE r.user_id=? AND r.video_id IN (""" + inClause + """
-                ) AND r.parent_comment_id IS NOT NULL AND r.parent_comment_id <> 0
-            ) replied ON replied.video_id=i.video_id AND replied.parent_comment_id=i.comment_id
-            WHERE i.video_id IN (""" + inClause + ") GROUP BY i.video_id",
+                   MAX(CASE WHEN t.state IN ('REVIEW','FAILED') AND t.has_owner_reply=0
+                        THEN t.comment_id ELSE NULL END) AS latest_pending_id,
+                   MAX(CASE WHEN t.state IN ('REVIEW','FAILED') AND t.has_owner_reply=0
+                        THEN t.create_time ELSE NULL END) AS latest_pending_at,
+                   MAX(t.create_time) AS latest_any_at
+            FROM (
+                SELECT i.video_id, i.state, i.category, i.comment_id, c.create_time,
+                       CASE WHEN EXISTS (
+                           SELECT 1 FROM comment r
+                           WHERE r.video_id=i.video_id AND r.parent_comment_id=i.comment_id AND r.user_id=?
+                             AND (i.reply_id IS NULL OR r.comment_id <> i.reply_id)
+                       ) THEN 1 ELSE 0 END AS has_owner_reply
+                FROM comment_watch_item i
+                LEFT JOIN comment c ON c.comment_id=i.comment_id AND c.video_id=i.video_id
+                WHERE i.video_id IN (""" + inClause + """
+                )
+            ) t
+            GROUP BY t.video_id""",
             rs -> {
                 LocalDateTime pendingAt = rs.getObject("latest_pending_at", LocalDateTime.class);
                 LocalDateTime anyAt = rs.getObject("latest_any_at", LocalDateTime.class);
@@ -646,21 +650,20 @@ public class CommentWatch {
     @Transactional
     public VideoConfigView saveVideoConfig(long actor, long videoId, VideoConfigInput input) {
         requireFeature();
-        requireOwner(videoId, actor, false);
         LocalDateTime now = now();
         db.update("""
             INSERT IGNORE INTO comment_watch_creator_config (user_id, updated_at)
             VALUES (?, ?)
             """, actor, now);
-        // Lock creator config BEFORE video to maintain a single global lock order (creator_config -> video).
-        db.queryForList("SELECT user_id FROM comment_watch_creator_config WHERE user_id=? FOR UPDATE", Long.class, actor);
+        // Lock and current-read creator config BEFORE video (and before any unlocked SELECT) to keep
+        // global lock order (creator_config -> video) and avoid stale REPEATABLE READ snapshots on MySQL 8.
+        StoredCreatorConfig storedAcc = loadStoredCreatorConfig(actor, true);
         requireOwner(videoId, actor, true);
-        Plan plan = plan(videoId);
+        Plan plan = plan(videoId, true);
         if (plan == null || plan.ownerId() != actor) {
             throw operation("请先为该视频开启评论值守后再保存微调");
         }
         CommentWatchPersona.NormalizedVideoConfig normalized = CommentWatchPersona.validateVideoConfig(input);
-        StoredCreatorConfig storedAcc = loadStoredCreatorConfig(actor);
         CommentWatchPersona.rejectCrossFieldFreeTextInjection(storedAcc.config(), normalized);
         int mergedChars = CommentWatchPersona.countMergedChars(storedAcc.config(), normalized);
         if (mergedChars > CommentWatchPersona.PROMPT_CHARS_LIMIT) {
@@ -677,7 +680,7 @@ public class CommentWatch {
             normalized.videoContextNote().isEmpty() ? null : normalized.videoContextNote(),
             CommentWatchGuard.toJsonArray(normalized.videoBanWords()),
             videoId, actor);
-        return getVideoConfig(actor, videoId);
+        return toVideoConfigView(videoId, true, storedAcc, normalized, now, true);
     }
 
     public PreviewResult previewConfig(long actor, PreviewRequest req) {
@@ -1230,15 +1233,25 @@ public class CommentWatch {
     @Transactional
     public void setEnabled(long actor, long videoId, boolean enabled) {
         requireFeature();
-        Video video = requireOwner(videoId, actor, true);
-        Plan current = plan(videoId);
-        if (current != null && current.ownerId() != actor) throw missing();
         if (!enabled) {
+            requireOwner(videoId, actor, true);
+            Plan current = plan(videoId, true);
+            if (current != null && current.ownerId() != actor) throw missing();
             inbox.stop(videoId);
             return;
         }
-        if (!video.published()) throw operation("只有公开稿件可以开启评论值守");
         LocalDateTime now = now();
+        db.update("""
+            INSERT IGNORE INTO comment_watch_creator_config (user_id, updated_at)
+            VALUES (?, ?)
+            """, actor, now);
+        // Lock and current-read creator config BEFORE video to preserve global lock order (creator_config -> video)
+        // and eliminate TOCTOU against concurrent saveCreatorConfig.
+        StoredCreatorConfig storedAcc = loadStoredCreatorConfig(actor, true);
+        Video video = requireOwner(videoId, actor, true);
+        Plan current = plan(videoId, true);
+        if (current != null && current.ownerId() != actor) throw missing();
+        if (!video.published()) throw operation("只有公开稿件可以开启评论值守");
         if (current != null && current.active() && now.isBefore(current.endsAt())) return;
         if (current != null) {
             CommentWatchPersona.NormalizedVideoConfig existingVideo = CommentWatchPersona.fromStoredVideo(
@@ -1247,7 +1260,6 @@ public class CommentWatch {
                 || !existingVideo.videoContextNote().isEmpty()
                 || !existingVideo.videoBanWords().isEmpty();
             if (hasVideoTuning) {
-                StoredCreatorConfig storedAcc = loadStoredCreatorConfig(actor);
                 CommentWatchPersona.rejectCrossFieldFreeTextInjection(storedAcc.config(), existingVideo);
                 int mergedChars = CommentWatchPersona.countMergedChars(storedAcc.config(), existingVideo);
                 if (mergedChars > CommentWatchPersona.PROMPT_CHARS_LIMIT) {
@@ -1432,6 +1444,7 @@ public class CommentWatch {
                   AND NOT EXISTS (
                       SELECT 1 FROM comment r
                       WHERE r.video_id=i.video_id AND r.parent_comment_id=i.comment_id AND r.user_id=?
+                        AND (i.reply_id IS NULL OR r.comment_id <> i.reply_id)
                   )
                 ORDER BY i.comment_id DESC LIMIT ?
                 """, Long.class, videoId, video.ownerId(), MAX_BATCH_DISMISS_ALL);
@@ -1446,6 +1459,7 @@ public class CommentWatch {
                       AND NOT EXISTS (
                           SELECT 1 FROM comment r
                           WHERE r.video_id=comment_watch_item.video_id AND r.parent_comment_id=comment_watch_item.comment_id AND r.user_id=?
+                            AND (comment_watch_item.reply_id IS NULL OR r.comment_id <> comment_watch_item.reply_id)
                       )
                     """, videoId, commentId, video.ownerId());
                 if (updated > 0) {
@@ -1559,6 +1573,7 @@ public class CommentWatch {
                    OR NOT EXISTS (
                        SELECT 1 FROM comment r
                        WHERE r.video_id=i.video_id AND r.parent_comment_id=i.comment_id AND r.user_id=?
+                         AND (i.reply_id IS NULL OR r.comment_id <> i.reply_id)
                    ))
             """, Integer.class, videoId, actor);
         return new PendingImpact(count == null ? 0 : count);
@@ -1580,6 +1595,7 @@ public class CommentWatch {
               AND NOT EXISTS (
                   SELECT 1 FROM comment r
                   WHERE r.video_id=i.video_id AND r.parent_comment_id=i.comment_id AND r.user_id=?
+                    AND (i.reply_id IS NULL OR r.comment_id <> i.reply_id)
               )
             """, Integer.class, videoId, actor);
         Integer batches = db.queryForObject("""
@@ -1718,7 +1734,7 @@ public class CommentWatch {
         }
         long ownerId = ownerIds.get(0);
         // Re-check creator config with lock before locking video to keep global lock order (creator_config -> video).
-        if (!isAutoEnableStillEligible(ownerId, videoId, offsetSeconds)) {
+        if (!isAutoEnableStillEligible(ownerId, videoId, offsetSeconds, false)) {
             return false;
         }
         Video locked = video(videoId, " FOR UPDATE SKIP LOCKED");
@@ -1732,12 +1748,12 @@ public class CommentWatch {
         return inserted > 0;
     }
 
-    private boolean isAutoEnableStillEligible(long ownerId, long videoId, long offsetSeconds) {
+    private boolean isAutoEnableStillEligible(long ownerId, long videoId, long offsetSeconds, boolean skipLocked) {
+        String lockClause = skipLocked ? " FOR UPDATE SKIP LOCKED" : " FOR UPDATE";
         AutoEnableState state = db.query("""
             SELECT auto_enable_new_video, auto_enable_since
             FROM comment_watch_creator_config
-            WHERE user_id=? FOR UPDATE
-            """, (r, n) -> new AutoEnableState(
+            WHERE user_id=?""" + lockClause, (r, n) -> new AutoEnableState(
                 r.getInt("auto_enable_new_video") != 0,
                 r.getObject("auto_enable_since", LocalDateTime.class)), ownerId)
             .stream().findFirst().orElse(new AutoEnableState(false, null));
@@ -1780,19 +1796,21 @@ public class CommentWatch {
               AND NOT EXISTS (SELECT 1 FROM comment_watch_plan p WHERE p.video_id = v.video_id)
             ORDER BY v.create_time ASC, v.video_id ASC
             LIMIT 32""");
-        List<Candidate> candidates = db.query(
+        List<Candidate> candidates = new ArrayList<>(db.query(
             sql.toString(),
             (r, n) -> new Candidate(r.getLong("video_id"), r.getLong("user_id")),
-            args.toArray());
+            args.toArray()));
         if (candidates.isEmpty()) {
             return 0;
         }
+        // Sort by (ownerId, videoId) before locking to avoid cross-owner deadlocks across concurrent workers.
+        candidates.sort(Comparator.comparingLong(Candidate::ownerId).thenComparingLong(Candidate::videoId));
         LocalDateTime endsAt = now.plus(WINDOW);
         LocalDateTime firstRun = now.plusMinutes(5);
         int enabledCount = 0;
         for (Candidate c : candidates) {
-            // Re-check creator config with lock before locking video to keep global lock order (creator_config -> video).
-            if (!isAutoEnableStillEligible(c.ownerId(), c.videoId(), offsetSeconds)) {
+            // Re-check creator config with SKIP LOCKED before locking video to avoid cross-owner blocking/deadlock.
+            if (!isAutoEnableStillEligible(c.ownerId(), c.videoId(), offsetSeconds, true)) {
                 continue;
             }
             Video locked = video(c.videoId(), " FOR UPDATE SKIP LOCKED");
@@ -1811,7 +1829,7 @@ public class CommentWatch {
     }
 
     public boolean shouldBackoffRetryableReview(long videoId) {
-        LocalDateTime recentCutoff = now().minusMinutes(10);
+        LocalDateTime recentCutoff = now().minusMinutes(30);
         record UsageAttemptRow(LocalDateTime createdAt, boolean zeroTokenFailure) {}
         List<UsageAttemptRow> recent = db.query("""
             SELECT created_at, fallback_used, prompt_tokens, completion_tokens
@@ -2171,14 +2189,18 @@ public class CommentWatch {
     }
 
     private StoredCreatorConfig loadStoredCreatorConfig(long ownerId) {
+        return loadStoredCreatorConfig(ownerId, false);
+    }
+
+    private StoredCreatorConfig loadStoredCreatorConfig(long ownerId, boolean lock) {
+        String lockClause = lock ? " FOR UPDATE" : "";
         List<StoredCreatorConfig> rows = db.query("""
             SELECT domain_template, tone_style, self_call, audience_call, style_flags, extra_habit,
                    risk_pack_flags, custom_ban_words, fast_praise_mode, fast_praise_whitelist_disabled,
                    fast_praise_custom_words, fast_praise_reply_pool, auto_filter_at_chat,
                    auto_enable_new_video, auto_enable_since, preview_count_today, preview_date, last_preview_at
             FROM comment_watch_creator_config
-            WHERE user_id=?
-            """, (r, n) -> {
+            WHERE user_id=?""" + lockClause, (r, n) -> {
                 LocalDate previewDate = r.getObject("preview_date", LocalDate.class);
                 CommentWatchPersona.NormalizedAccountConfig cfg = CommentWatchPersona.fromStoredAccount(
                     r.getString("domain_template"),
@@ -2455,20 +2477,23 @@ public class CommentWatch {
     private Counts countsForVideo(long videoId, long ownerId) {
         return db.query("""
             SELECT
-                COALESCE(SUM(CASE WHEN i.state='FAILED' AND ore.parent_comment_id IS NULL THEN 1 ELSE 0 END), 0) AS failed_cnt,
-                COALESCE(SUM(CASE WHEN i.state='REVIEW' AND i.category='MANUAL' AND ore.parent_comment_id IS NULL THEN 1 ELSE 0 END), 0) AS manual_cnt,
-                COALESCE(SUM(CASE WHEN i.state='REVIEW' AND i.category IN ('SUGGESTED','THANKS') AND ore.parent_comment_id IS NULL THEN 1 ELSE 0 END), 0) AS draft_cnt,
-                COALESCE(SUM(CASE WHEN i.state IN ('SENT','DISMISSED','INVALID','APPROVED') THEN 1 ELSE 0 END), 0) AS history_cnt,
-                COALESCE(SUM(CASE WHEN i.state='PENDING' THEN 1 ELSE 0 END), 0) AS pending_cnt,
-                COALESCE(SUM(CASE WHEN i.state='REVIEW' AND i.category='MANUAL' AND i.primary_reason='CHAT' AND ore.parent_comment_id IS NULL THEN 1 ELSE 0 END), 0) AS chat_cnt,
-                COALESCE(SUM(CASE WHEN i.state IN ('REVIEW','FAILED') AND ore.parent_comment_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS player_replied_cnt
-            FROM comment_watch_item i
-            LEFT JOIN (
-                SELECT DISTINCT r.parent_comment_id
-                FROM comment r
-                WHERE r.video_id=? AND r.user_id=? AND r.parent_comment_id > 0
-            ) ore ON ore.parent_comment_id = i.comment_id
-            WHERE i.video_id=?
+                COALESCE(SUM(CASE WHEN t.state='FAILED' AND t.has_owner_reply=0 THEN 1 ELSE 0 END), 0) AS failed_cnt,
+                COALESCE(SUM(CASE WHEN t.state='REVIEW' AND t.category='MANUAL' AND t.has_owner_reply=0 THEN 1 ELSE 0 END), 0) AS manual_cnt,
+                COALESCE(SUM(CASE WHEN t.state='REVIEW' AND t.category IN ('SUGGESTED','THANKS') AND t.has_owner_reply=0 THEN 1 ELSE 0 END), 0) AS draft_cnt,
+                COALESCE(SUM(CASE WHEN t.state IN ('SENT','DISMISSED','INVALID','APPROVED') THEN 1 ELSE 0 END), 0) AS history_cnt,
+                COALESCE(SUM(CASE WHEN t.state='PENDING' THEN 1 ELSE 0 END), 0) AS pending_cnt,
+                COALESCE(SUM(CASE WHEN t.state='REVIEW' AND t.category='MANUAL' AND t.primary_reason='CHAT' AND t.has_owner_reply=0 THEN 1 ELSE 0 END), 0) AS chat_cnt,
+                COALESCE(SUM(CASE WHEN t.state IN ('REVIEW','FAILED') AND t.has_owner_reply=1 THEN 1 ELSE 0 END), 0) AS player_replied_cnt
+            FROM (
+                SELECT i.state, i.category, i.primary_reason,
+                       CASE WHEN EXISTS (
+                           SELECT 1 FROM comment r
+                           WHERE r.video_id=i.video_id AND r.parent_comment_id=i.comment_id AND r.user_id=?
+                             AND (i.reply_id IS NULL OR r.comment_id <> i.reply_id)
+                       ) THEN 1 ELSE 0 END AS has_owner_reply
+                FROM comment_watch_item i
+                WHERE i.video_id=?
+            ) t
             """, (r, n) -> new Counts(
             r.getInt("failed_cnt"),
             r.getInt("manual_cnt"),
@@ -2476,7 +2501,7 @@ public class CommentWatch {
             r.getInt("history_cnt"),
             r.getInt("pending_cnt"),
             r.getInt("chat_cnt"),
-            r.getInt("player_replied_cnt")), videoId, ownerId, videoId)
+            r.getInt("player_replied_cnt")), ownerId, videoId)
             .stream().findFirst().orElse(new Counts(0, 0, 0, 0, 0, 0, 0));
     }
 
@@ -2512,7 +2537,7 @@ public class CommentWatch {
         List<Object> args = new ArrayList<>();
         args.add(videoId);
 
-        String notOwnerReplied = " AND NOT EXISTS (SELECT 1 FROM comment r WHERE r.video_id=i.video_id AND r.parent_comment_id=i.comment_id AND r.user_id=?)";
+        String notOwnerReplied = " AND NOT EXISTS (SELECT 1 FROM comment r WHERE r.video_id=i.video_id AND r.parent_comment_id=i.comment_id AND r.user_id=? AND (i.reply_id IS NULL OR r.comment_id <> i.reply_id))";
         switch (activeTab) {
             case "failed" -> {
                 sql.append(" AND i.state='FAILED'");
@@ -2684,10 +2709,14 @@ public class CommentWatch {
     }
 
     private Plan plan(long videoId) {
+        return plan(videoId, false);
+    }
+
+    private Plan plan(long videoId, boolean lock) {
+        String lockClause = lock ? " FOR UPDATE" : "";
         return db.query("""
             SELECT owner_id,state,started_at,ends_at,next_run_at,video_stance,video_context_note,video_ban_words
-            FROM comment_watch_plan WHERE video_id=?
-            """,
+            FROM comment_watch_plan WHERE video_id=?""" + lockClause,
             (r, n) -> new Plan(r.getLong(1), r.getString(2), r.getObject(3, LocalDateTime.class),
                 r.getObject(4, LocalDateTime.class), r.getObject(5, LocalDateTime.class),
                 r.getString(6), r.getString(7), r.getString(8)), videoId)

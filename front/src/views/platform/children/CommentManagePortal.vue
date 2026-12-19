@@ -86,6 +86,12 @@ const STATUS_FILTERS = [
   { id: "draft", label: "AI 待确认" },
 ];
 
+const visibleStatusFilters = computed(() =>
+  overviewLoaded.value && !watchAvailable.value
+    ? STATUS_FILTERS.filter((st) => st.id !== "draft")
+    : STATUS_FILTERS
+);
+
 const pendingBadgeText = computed(() => {
   const cnt = Number(summary.value?.totalPendingCount) || 0;
   if (cnt <= 0) return "";
@@ -248,6 +254,9 @@ function commentWatchBadge(row) {
   if (row.watchState === "STOPPED") {
     return { cls: "tag-gray", text: "已停止" };
   }
+  if (overviewLoaded.value && !watchAvailable.value) {
+    return { cls: "", text: "" };
+  }
   return { cls: "tag-gray", text: "未开启" };
 }
 
@@ -337,8 +346,14 @@ function setPickerOptionRef(idx, el) {
   pickerOptionRefs.value[idx] = el || null;
 }
 
-function setQuickReplyInputRef(el) {
-  quickReplyInputRef.value = el || null;
+function setQuickReplyInputRef(id, el) {
+  if (el) {
+    if (String(id) === quickReplyId.value) {
+      quickReplyInputRef.value = el;
+    }
+  } else if (!quickReplyId.value || String(id) === quickReplyId.value) {
+    quickReplyInputRef.value = null;
+  }
 }
 
 async function loadData() {
@@ -394,6 +409,11 @@ async function loadData() {
         summary.value = ov.summary || summary.value;
         watchVideos.value = Array.isArray(ov.items) ? ov.items : [];
         overviewLoaded.value = true;
+        if (!watchAvailable.value && replyStatus.value === "draft") {
+          replyStatus.value = "all";
+          loadData();
+          return;
+        }
       }
       if (videosRes.status === "fulfilled") {
         creatorVideos.value = Array.isArray(videosRes.value?.data?.items)
@@ -525,7 +545,8 @@ function onPickerOptionKeydown(event, idx) {
     event.preventDefault();
     pickerOptionRefs.value[total - 1]?.focus?.();
   } else if (event.key === "Tab") {
-    pickerOpen.value = false;
+    event.preventDefault();
+    closePicker({ restoreFocus: true });
   }
 }
 
@@ -833,8 +854,15 @@ function handleDocumentKeydown(event) {
       event.preventDefault();
       closePicker({ restoreFocus: true });
     } else if (quickReplyId.value) {
-      event.preventDefault();
-      cancelQuickReply({ restoreFocus: true });
+      const target = event.target;
+      const tag = target?.tagName?.toUpperCase?.() || "";
+      const isOutsideField =
+        (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") &&
+        !target?.closest?.(".inline-quick-reply");
+      if (!isOutsideField) {
+        event.preventDefault();
+        cancelQuickReply({ restoreFocus: true });
+      }
     }
   }
 }
@@ -949,7 +977,7 @@ onBeforeUnmount(() => {
         </button>
       </div>
       <button
-        v-if="watchAvailable"
+        v-if="overviewLoaded && watchAvailable"
         type="button"
         class="btn btn-sm portal-settings-btn"
         @click="goWatchSettings"
@@ -1139,7 +1167,7 @@ onBeforeUnmount(() => {
                 <span v-else class="vp-opt-placeholder" aria-hidden="true">视频</span>
                 <span class="vp-opt-info">
                   <span class="vp-opt-title" :title="v.title">{{ v.title }}</span>
-                  <span class="vp-opt-meta">
+                  <span v-if="overviewLoaded && watchAvailable" class="vp-opt-meta">
                     <span class="tag" :class="watchStateTag(v.watchState).cls">{{
                       watchStateTag(v.watchState).text
                     }}</span>
@@ -1151,7 +1179,7 @@ onBeforeUnmount(() => {
 
           <div class="seg-group" role="group" aria-label="评论回复状态">
             <button
-              v-for="st in STATUS_FILTERS"
+              v-for="st in visibleStatusFilters"
               :key="st.id"
               type="button"
               class="seg-btn"
@@ -1249,7 +1277,7 @@ onBeforeUnmount(() => {
                     class="inline-quick-reply"
                   >
                     <input
-                      :ref="setQuickReplyInputRef"
+                      :ref="(el) => setQuickReplyInputRef(row.itemId, el)"
                       v-model="quickReplyText"
                       class="input-box quick-reply-input"
                       maxlength="500"
@@ -1283,7 +1311,7 @@ onBeforeUnmount(() => {
                 </td>
                 <td>
                   <div class="video-title-cell" :title="row.title">{{ row.title }}</div>
-                  <div class="video-badge-row">
+                  <div v-if="commentWatchBadge(row).text" class="video-badge-row">
                     <span class="tag" :class="commentWatchBadge(row).cls">{{
                       commentWatchBadge(row).text
                     }}</span>

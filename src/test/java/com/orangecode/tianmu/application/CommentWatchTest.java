@@ -53,7 +53,7 @@ class CommentWatchTest {
         var source = testDataSource();
         db = new JdbcTemplate(source);
         db.execute("CREATE TABLE `user`(user_id BIGINT PRIMARY KEY,nickname VARCHAR(255) NOT NULL DEFAULT '',role VARCHAR(32) NOT NULL DEFAULT 'user',is_delete INT NOT NULL DEFAULT 0)");
-        db.execute("CREATE TABLE video(video_id BIGINT PRIMARY KEY,user_id BIGINT,title VARCHAR(64),description VARCHAR(500) DEFAULT '',cover_url VARCHAR(255) NOT NULL DEFAULT '',duration DOUBLE NOT NULL DEFAULT 0,status INT,is_delete INT,create_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3))");
+        db.execute("CREATE TABLE video(video_id BIGINT PRIMARY KEY,user_id BIGINT,title VARCHAR(64),description VARCHAR(500) DEFAULT '',cover_url VARCHAR(255) NOT NULL DEFAULT '',duration DOUBLE NOT NULL DEFAULT 0,status INT,is_delete INT,create_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),update_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3))");
         String commentDdl = mysqlSchema == null
             ? "CREATE TABLE comment(comment_id BIGINT PRIMARY KEY,video_id BIGINT,user_id BIGINT,parent_comment_id BIGINT,content VARCHAR(2000),create_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),INDEX idx_comment_video_parent_user (video_id, parent_comment_id, user_id))"
             : "CREATE TABLE comment(comment_id BIGINT PRIMARY KEY,video_id BIGINT,user_id BIGINT,parent_comment_id BIGINT,content VARCHAR(2000),create_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3))";
@@ -126,6 +126,12 @@ class CommentWatchTest {
                 mysqlAdmin.execute("DROP DATABASE IF EXISTS " + mysqlSchema);
             } finally {
                 mysqlSchema = null;
+            }
+        } else if (db != null) {
+            try {
+                db.execute("SHUTDOWN");
+            } catch (Exception ignored) {
+                // H2 in-memory cleanup only
             }
         }
     }
@@ -910,7 +916,7 @@ class CommentWatchTest {
     @Test
     void prdScenario1SafetyVetoDualReasonSwapAndReverseIdPrioritySort() throws Exception {
         watch.setEnabled(1, 10, true);
-        db.update("INSERT INTO comment_watch_creator_config(user_id,custom_ban_words) VALUES (1,'竞品X')");
+        db.update("UPDATE comment_watch_creator_config SET custom_ban_words='竞品X' WHERE user_id=1");
         db.update("UPDATE comment_watch_plan SET video_ban_words='内幕价' WHERE video_id=10");
 
         // Deliberately assign reverse comment_ids: largest for CHAT, down to smallest for NEGATIVE/SAFETY
@@ -1035,8 +1041,9 @@ class CommentWatchTest {
 
         // 2. Enable auto_filter_at_chat=1 -> pure @friend drops to DISMISSED + MANUAL + AUTO_AT_CHAT
         db.update("""
-            INSERT INTO comment_watch_creator_config(user_id, fast_praise_mode, auto_filter_at_chat)
-            VALUES (1, 'PHRASE_POOL', 1)
+            UPDATE comment_watch_creator_config
+            SET fast_praise_mode='PHRASE_POOL', auto_filter_at_chat=1
+            WHERE user_id=1
             """);
         postFast(10, 2020, 2, "@小明 快看");
         postFast(10, 2021, 2, "@小明 @小红 [doge]");
@@ -2505,7 +2512,12 @@ class CommentWatchTest {
         when(workerWatch.dueDeliveries()).thenReturn(List.of(d1, d2));
         doThrow(new RuntimeException("boom")).when(workerWatch).deliver(d1);
         doThrow(new RuntimeException("retry boom")).when(workerWatch).retryLater(d1);
-        new CommentWatchWorker(workerWatch, workerModel).deliver();
+        var w7 = new CommentWatchWorker(workerWatch, workerModel);
+        try {
+            w7.deliver();
+        } finally {
+            w7.stop();
+        }
         verify(workerWatch).deliver(d2);
     }
 
@@ -2521,10 +2533,15 @@ class CommentWatchTest {
         var verifySource = new DriverManagerDataSource("jdbc:h2:mem:" + UUID.randomUUID()
             + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
         var verifyDb = new JdbcTemplate(verifySource);
-        verifyDb.execute(commentDdl);
-        List<String> idxCols = verifyDb.queryForList(
-            "SELECT LOWER(COLUMN_NAME) FROM INFORMATION_SCHEMA.INDEX_COLUMNS WHERE LOWER(TABLE_NAME)='comment' AND LOWER(INDEX_NAME)='idx_comment_video_parent_user' ORDER BY ORDINAL_POSITION",
-            String.class);
+        List<String> idxCols;
+        try {
+            verifyDb.execute(commentDdl);
+            idxCols = verifyDb.queryForList(
+                "SELECT LOWER(COLUMN_NAME) FROM INFORMATION_SCHEMA.INDEX_COLUMNS WHERE LOWER(TABLE_NAME)='comment' AND LOWER(INDEX_NAME)='idx_comment_video_parent_user' ORDER BY ORDINAL_POSITION",
+                String.class);
+        } finally {
+            verifyDb.execute("SHUTDOWN");
+        }
         assertEquals(List.of("video_id", "parent_comment_id", "user_id"), idxCols,
             "composite index must cover (video_id, parent_comment_id, user_id) in exact order");
 
@@ -2866,7 +2883,12 @@ class CommentWatchTest {
         var mockModel = mock(CommentWatchModel.class);
         when(mockModel.enabled()).thenReturn(true);
         var workerWatch = createService(mockModel, ZoneOffset.UTC);
-        new CommentWatchWorker(workerWatch, mockModel).review();
+        var wEmpty = new CommentWatchWorker(workerWatch, mockModel);
+        try {
+            wEmpty.review();
+        } finally {
+            wEmpty.stop();
+        }
         verify(mockModel, never()).suggestWithUsage(any(), any());
 
         // Exception after claimReviewBatch triggers backoffReview(videoId, claimedNextRunAt) -> shrinks 310s lease to ~60s!
@@ -2878,7 +2900,12 @@ class CommentWatchTest {
         when(failingModel.suggestWithUsage(any(), any())).thenThrow(new RuntimeException("model boom"));
         var backoffWatch = createService(failingModel, ZoneOffset.UTC);
         LocalDateTime beforeFail = LocalDateTime.now(ZoneOffset.UTC);
-        new CommentWatchWorker(backoffWatch, failingModel).review();
+        var wFail = new CommentWatchWorker(backoffWatch, failingModel);
+        try {
+            wFail.review();
+        } finally {
+            wFail.stop();
+        }
         LocalDateTime backedOff = db.queryForObject("SELECT next_run_at FROM comment_watch_plan WHERE video_id=10", LocalDateTime.class);
         assertNotNull(backedOff);
         assertTrue(backedOff.isAfter(beforeFail.plusSeconds(45)) && backedOff.isBefore(beforeFail.plusSeconds(90)),
@@ -2892,7 +2919,12 @@ class CommentWatchTest {
         when(soeModel.suggestWithUsage(any(), any())).thenThrow(new StackOverflowError("deep regex"));
         var soeWatch = createService(soeModel, ZoneOffset.UTC);
         LocalDateTime beforeSoe = LocalDateTime.now(ZoneOffset.UTC);
-        new CommentWatchWorker(soeWatch, soeModel).review();
+        var wSoe = new CommentWatchWorker(soeWatch, soeModel);
+        try {
+            wSoe.review();
+        } finally {
+            wSoe.stop();
+        }
         LocalDateTime afterSoeBackoff = db.queryForObject("SELECT next_run_at FROM comment_watch_plan WHERE video_id=10", LocalDateTime.class);
         assertNotNull(afterSoeBackoff);
         assertTrue(afterSoeBackoff.isAfter(beforeSoe.plusSeconds(45)) && afterSoeBackoff.isBefore(beforeSoe.plusSeconds(90)));
@@ -2904,7 +2936,12 @@ class CommentWatchTest {
         when(mockW.dueVideos()).thenReturn(List.of(10L, 11L));
         doThrow(new RuntimeException("v10 boom")).when(mockW).process(10L);
         doThrow(new RuntimeException("backoff boom")).when(mockW).backoffReview(10L);
-        new CommentWatchWorker(mockW, mockM).review();
+        var wNested = new CommentWatchWorker(mockW, mockM);
+        try {
+            wNested.review();
+        } finally {
+            wNested.stop();
+        }
         verify(mockW).process(11L);
     }
 
@@ -3441,14 +3478,18 @@ class CommentWatchTest {
             true));
         var multiWatch = createService(multiChunkModel, ZoneOffset.UTC);
         var multiWorker = new CommentWatchWorker(multiWatch, multiChunkModel);
-        for (int attempt = 1; attempt <= 3; attempt++) {
-            db.update("UPDATE comment_watch_plan SET next_run_at=? WHERE video_id=96", past());
-            multiWorker.review();
-            if (attempt < 3) {
-                assertEquals(18, db.queryForObject(
-                    "SELECT COUNT(*) FROM comment_watch_item WHERE video_id=96 AND state='PENDING'", Integer.class),
-                    "Multi-chunk attempt " + attempt + " must back off");
+        try {
+            for (int attempt = 1; attempt <= 3; attempt++) {
+                db.update("UPDATE comment_watch_plan SET next_run_at=? WHERE video_id=96", past());
+                multiWorker.review();
+                if (attempt < 3) {
+                    assertEquals(18, db.queryForObject(
+                        "SELECT COUNT(*) FROM comment_watch_item WHERE video_id=96 AND state='PENDING'", Integer.class),
+                        "Multi-chunk attempt " + attempt + " must back off");
+                }
             }
+        } finally {
+            multiWorker.stop();
         }
         assertEquals(0, db.queryForObject(
             "SELECT COUNT(*) FROM comment_watch_item WHERE video_id=96 AND state='PENDING'", Integer.class),
@@ -3474,6 +3515,121 @@ class CommentWatchTest {
             "乙".repeat(40), List.of(), List.of(),
             "PHRASE_POOL", List.of(), List.of(), CommentWatchFastPath.DEFAULT_REPLY_POOL, false, false));
         assertThrows(BusinessException.class, () -> watch.setEnabled(1L, 10L, true));
+    }
+
+    @Test
+    void round3HttpMultiChunkBackoffReplyIdExclusionsAndConfigLocks() throws Exception {
+        // 1. Real HttpServer 20-item 2-chunk (chunk1 200 OK + chunk2 500 error) terminates backoff on attempt 3
+        db.update("INSERT INTO video(video_id,user_id,title,description,cover_url,duration,status,is_delete) VALUES (97,1,'HttpMulti','Brief','/cover/97.jpg',60,2,0)");
+        db.update("INSERT INTO video_stats VALUES (97,0)");
+        watch.setEnabled(1L, 97L, true);
+        for (long cid = 9501L; cid <= 9520L; cid++) {
+            postTo(97L, cid, 2L, "这段讲解很细致 " + cid);
+        }
+        var reqCount = new java.util.concurrent.atomic.AtomicInteger(0);
+        var json = new ObjectMapper();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/chat/completions", exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                int seq = reqCount.incrementAndGet();
+                if (seq % 2 == 1) {
+                    var items = new java.util.ArrayList<Map<String, Object>>();
+                    for (int idx = 1; idx <= 16; idx++) {
+                        items.add(Map.of("index", idx, "type", "REPLY", "draft", "谢谢你的鼓励！"));
+                    }
+                    String content = json.writeValueAsString(Map.of("items", items));
+                    byte[] body = json.writeValueAsBytes(Map.of(
+                        "usage", Map.of("prompt_tokens", 300, "completion_tokens", 90),
+                        "choices", List.of(Map.of("message", Map.of("content", content)))));
+                    exchange.getResponseHeaders().add("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body);
+                } else {
+                    byte[] body = "{\"error\":\"temp_500\"}".getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().add("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(500, body.length);
+                    exchange.getResponseBody().write(body);
+                }
+            }
+        });
+        server.start();
+        var httpModel = new CommentWatchModel(json, "http://127.0.0.1:" + server.getAddress().getPort(), "k", "m", 10);
+        var httpWatch = createService(httpModel, ZoneOffset.UTC);
+        var httpWorker = new CommentWatchWorker(httpWatch, httpModel);
+        try {
+            for (int attempt = 1; attempt <= 3; attempt++) {
+                db.update("UPDATE comment_watch_plan SET next_run_at=? WHERE video_id=97", past());
+                httpWorker.review();
+                if (attempt < 3) {
+                    assertEquals(20, db.queryForObject(
+                        "SELECT COUNT(*) FROM comment_watch_item WHERE video_id=97 AND state='PENDING'", Integer.class),
+                        "Real HTTP 2-chunk attempt " + attempt + " must back off");
+                }
+            }
+        } finally {
+            httpWorker.stop();
+            server.stop(0);
+        }
+        assertEquals(0, db.queryForObject(
+            "SELECT COUNT(*) FROM comment_watch_item WHERE video_id=97 AND state='PENDING'", Integer.class));
+        assertEquals(16, db.queryForObject(
+            "SELECT COUNT(*) FROM comment_watch_item WHERE video_id=97 AND state='REVIEW' AND category='SUGGESTED'", Integer.class));
+        assertEquals(4, db.queryForObject(
+            "SELECT COUNT(*) FROM comment_watch_item WHERE video_id=97 AND state='REVIEW' AND category='MANUAL'", Integer.class));
+
+        // 2. reply_id exclusion across overview, countsForVideo, queryTabItems, batchDismiss, pendingImpact, stopWatch & CreatorWorkspace
+        watch.setEnabled(1L, 10L, true);
+        post(9601L, 2L, "有同ID未改状态的草稿");
+        post(9602L, 2L, "聊天吧今天天气真不错");
+        processPending();
+        watch.approve(1L, 10L, 9601L, "谢谢！");
+        String replyId9601 = item(9601L).replyId();
+        // Simulate delivery wrote comment(comment_id = replyId) while watch item remained REVIEW (same reply_id)
+        db.update("INSERT INTO comment(comment_id,video_id,user_id,parent_comment_id,content) VALUES (?,10,1,9601,'谢谢！')",
+            Long.parseLong(replyId9601));
+        db.update("UPDATE comment_watch_item SET state='REVIEW', category='SUGGESTED' WHERE comment_id=9601");
+        // Set 9602 to REVIEW/CHAT with its own reply_id pre-written in comment table
+        db.update("UPDATE comment_watch_item SET state='REVIEW', category='MANUAL', primary_reason='CHAT', reply_id=9602001 WHERE comment_id=9602");
+        db.update("INSERT INTO comment(comment_id,video_id,user_id,parent_comment_id,content) VALUES (9602001,10,1,9602,'闲聊回复')");
+
+        var pageDraft = watch.view(1L, 10L, null, "draft", 1, false, null);
+        assertTrue(pageDraft.items().stream().anyMatch(i -> i.commentId().equals("9601")),
+            "Same reply_id must not be misclassified as playerReplied in draft tab");
+        assertEquals(1, pageDraft.counts().draft());
+        var overview = watch.overview(1L);
+        var v10 = overview.items().stream().filter(i -> i.videoId().equals("10")).findFirst().orElseThrow();
+        assertEquals(1, v10.draftCount());
+        assertEquals(2, watch.pendingImpact(1L, 10L).activePendingCount());
+        var dismissRes = watch.batchDismiss(1L, 10L, null, true);
+        assertEquals(1, dismissRes.dismissedCount(), "batchDismiss(dismissChatAll=true) must allow row whose only author reply matches its own reply_id");
+
+        var redis = mock(org.springframework.data.redis.core.StringRedisTemplate.class);
+        var workspace = new CreatorWorkspace(db, redis, inbox, ZoneOffset.UTC);
+        var wsVideos = workspace.videos(1L, 1);
+        var wsV10 = wsVideos.items().stream().filter(i -> i.videoId().equals("10")).findFirst().orElseThrow();
+        assertEquals(1, wsV10.watchPendingCount(), "CreatorWorkspace.videos must count item with same reply_id");
+        var wsDraft = workspace.feedback(1L, "COMMENT", 1, 10L, "draft", null);
+        assertTrue(wsDraft.items().stream().anyMatch(i -> i.itemId().equals("9601")),
+            "CreatorWorkspace.feedback draft must include item with same reply_id");
+
+        // 3. saveVideoConfig enforces 200-char cap against saved creator config & setEnabled(true) enforces cap
+        watch.saveCreatorConfig(1L, new CommentWatch.CreatorConfigInput(
+            "DIGITAL", "HUMOROUS", "老张评测", "各位观众", List.of("LESS_EXCLAMATION", "NO_CS_CLICHE"),
+            "甲".repeat(38), List.of(), List.of(),
+            "PHRASE_POOL", List.of(), List.of(), CommentWatchFastPath.DEFAULT_REPLY_POOL, false, false));
+        assertThrows(BusinessException.class, () -> watch.saveVideoConfig(1L, 10L,
+            new CommentWatch.VideoConfigInput("COLLAB", "乙".repeat(120), List.of("禁词一", "禁词二"))));
+
+        // 4. shouldBackoffRetryableReview 30-min window handles 15-min spaced failures
+        db.update("INSERT INTO video(video_id,user_id,title,description,cover_url,duration,status,is_delete) VALUES (98,1,'BackoffWin','Brief','/cover/98.jpg',60,2,0)");
+        db.update("INSERT INTO video_stats VALUES (98,0)");
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        db.update("INSERT INTO comment_watch_usage_log(id,video_id,owner_id,batch_size,prompt_tokens,completion_tokens,duration_ms,fallback_used,created_at) VALUES (9801,98,1,5,0,0,120,1,?)", now.minusMinutes(20));
+        db.update("INSERT INTO comment_watch_usage_log(id,video_id,owner_id,batch_size,prompt_tokens,completion_tokens,duration_ms,fallback_used,created_at) VALUES (9802,98,1,5,0,0,120,1,?)", now.minusMinutes(5));
+        assertTrue(watch.shouldBackoffRetryableReview(98L), "Two failures 15 minutes apart stay inside 30-min window and back off");
+        db.update("INSERT INTO comment_watch_usage_log(id,video_id,owner_id,batch_size,prompt_tokens,completion_tokens,duration_ms,fallback_used,created_at) VALUES (9803,98,1,5,0,0,120,1,?)", now.minusMinutes(1));
+        assertFalse(watch.shouldBackoffRetryableReview(98L), "Third failure inside 30-min window stops backoff");
     }
 
     private CommentWatch createService() {

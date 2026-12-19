@@ -418,17 +418,22 @@ public class CommentWatchModel {
             }
         }
         // Only if stripping yielded no valid items object, retry original text for fenced/balanced JSON whose
-        // draft string literals literally contain thinking tags (while rejecting candidates inside unclosed tags).
+        // draft string literals literally contain thinking tags (while rejecting candidates inside unclosed tags
+        // or preceding a stray closing thinking tag such as </think>).
+        int lastStrayCloseEnd = findLastStrayClosingThinkingTagEnd(text);
         JsonCandidate fallbackLine = extractLastFromLineFences(text);
-        if (fallbackLine != null && !hasUnclosedThinkingTagBefore(text, fallbackLine.start())) {
+        if (fallbackLine != null && fallbackLine.start() >= lastStrayCloseEnd
+                && !hasUnclosedThinkingTagBefore(text, fallbackLine.start())) {
             return fallbackLine.node();
         }
         JsonCandidate fallbackInline = extractLastFromInlineFences(text);
-        if (fallbackInline != null && !hasUnclosedThinkingTagBefore(text, fallbackInline.start())) {
+        if (fallbackInline != null && fallbackInline.start() >= lastStrayCloseEnd
+                && !hasUnclosedThinkingTagBefore(text, fallbackInline.start())) {
             return fallbackInline.node();
         }
         JsonCandidate fallbackBalanced = extractLastBalancedItemsObject(text);
-        if (fallbackBalanced != null && !hasUnclosedThinkingTagBefore(text, fallbackBalanced.start())) {
+        if (fallbackBalanced != null && fallbackBalanced.start() >= lastStrayCloseEnd
+                && !hasUnclosedThinkingTagBefore(text, fallbackBalanced.start())) {
             return fallbackBalanced.node();
         }
         return cleaned.isEmpty() ? null : json.reader()
@@ -511,6 +516,10 @@ public class CommentWatchModel {
         boolean noMoreClosingFence = false;
         int cachedCloseStart = -1;
         int cachedCloseEnd = -1;
+        int cachedCloseTrimEnd = -1;
+        int cachedLineStart = -1;
+        int cachedLineEnd = -1;
+        int cachedFirstNonWs = -1;
         boolean noMoreFence = false;
         boolean noMoreItems = false;
         int nextItemsPos = text.indexOf("\"items\"");
@@ -529,10 +538,26 @@ public class CommentWatchModel {
             }
             out.append(text, i, nextSpecial);
             if (nextSpecial == nextFence) {
-                int lineStart = findLineStart(text, nextFence);
-                int lineEnd = findLineEnd(text, nextFence);
-                String openingLang = parseOpeningFenceLang(text, lineStart, lineEnd);
-                if (openingLang != null && lineStart <= nextFence && isOnlyHorizontalWs(text, lineStart, nextFence)) {
+                int lineStart;
+                int lineEnd;
+                if (nextFence >= cachedLineStart && nextFence <= cachedLineEnd) {
+                    lineStart = cachedLineStart;
+                    lineEnd = cachedLineEnd;
+                } else {
+                    lineStart = findLineStart(text, nextFence);
+                    lineEnd = findLineEnd(text, nextFence);
+                    int firstNonWs = lineStart;
+                    while (firstNonWs < lineEnd && (text.charAt(firstNonWs) == ' ' || text.charAt(firstNonWs) == '\t')) {
+                        firstNonWs++;
+                    }
+                    cachedLineStart = lineStart;
+                    cachedLineEnd = lineEnd;
+                    cachedFirstNonWs = firstNonWs;
+                }
+                String openingLang = nextFence <= cachedFirstNonWs
+                    ? parseOpeningFenceLang(text, lineStart, lineEnd)
+                    : null;
+                if (openingLang != null) {
                     if (!noMoreClosingFence) {
                         int[] fenceSpan;
                         if (lineEnd < cachedCloseStart) {
@@ -542,6 +567,11 @@ public class CommentWatchModel {
                             if (fenceSpan != null) {
                                 cachedCloseStart = fenceSpan[0];
                                 cachedCloseEnd = fenceSpan[1];
+                                int trimEnd = fenceSpan[0] - 1;
+                                while (trimEnd >= 0 && Character.isWhitespace(text.charAt(trimEnd))) {
+                                    trimEnd--;
+                                }
+                                cachedCloseTrimEnd = trimEnd;
                             } else {
                                 noMoreClosingFence = true;
                             }
@@ -557,8 +587,7 @@ public class CommentWatchModel {
                             if (!noMoreItems && nextItemsPos < fenceSpan[0]) {
                                 int bStart = bodyStart;
                                 while (bStart < fenceSpan[0] && Character.isWhitespace(text.charAt(bStart))) bStart++;
-                                int bEnd = fenceSpan[0] - 1;
-                                while (bEnd >= bStart && Character.isWhitespace(text.charAt(bEnd))) bEnd--;
+                                int bEnd = cachedCloseTrimEnd;
                                 if (bStart < bEnd && text.charAt(bStart) == '{' && text.charAt(bEnd) == '}'
                                         && nextItemsPos > bStart && nextItemsPos < bEnd) {
                                     int matchedEnd = findBalancedObjectEnd(text, bStart, 32, braceStepBudget);
@@ -729,6 +758,65 @@ public class CommentWatchModel {
             pos = nl + 1;
         }
         return null;
+    }
+
+    private static int findLastStrayClosingThinkingTagEnd(String text) {
+        String openTag = null;
+        int depth = 0;
+        int lastStrayCloseEnd = 0;
+        int i = 0;
+        int limit = text.length();
+        while (i < limit) {
+            int lt = text.indexOf('<', i);
+            if (lt < 0) {
+                break;
+            }
+            if (openTag == null) {
+                String matchedClose = matchThinkingTag(text, lt, true);
+                if (matchedClose != null) {
+                    int tagEnd = findTagEnd(text, lt + 2 + matchedClose.length());
+                    if (tagEnd >= 0) {
+                        lastStrayCloseEnd = tagEnd + 1;
+                        i = tagEnd + 1;
+                        continue;
+                    }
+                }
+                String matchedOpen = matchThinkingTag(text, lt, false);
+                if (matchedOpen != null) {
+                    int tagEnd = findTagEnd(text, lt + 1 + matchedOpen.length());
+                    if (tagEnd >= 0) {
+                        openTag = matchedOpen;
+                        depth = 1;
+                        i = tagEnd + 1;
+                        continue;
+                    }
+                }
+            } else {
+                String matchedNested = matchThinkingTag(text, lt, false);
+                if (openTag.equals(matchedNested)) {
+                    int tagEnd = findTagEnd(text, lt + 1 + matchedNested.length());
+                    if (tagEnd >= 0) {
+                        depth++;
+                        i = tagEnd + 1;
+                        continue;
+                    }
+                }
+                String matchedClose = matchThinkingTag(text, lt, true);
+                if (openTag.equals(matchedClose)) {
+                    int tagEnd = findTagEnd(text, lt + 2 + matchedClose.length());
+                    if (tagEnd >= 0) {
+                        depth--;
+                        if (depth == 0) {
+                            openTag = null;
+                        }
+                        i = tagEnd + 1;
+                        continue;
+                    }
+                }
+            }
+            i = lt + 1;
+        }
+        return lastStrayCloseEnd;
     }
 
     private static boolean hasUnclosedThinkingTagBefore(String text, int targetIndex) {
