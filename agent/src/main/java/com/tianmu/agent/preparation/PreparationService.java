@@ -1,6 +1,9 @@
 package com.tianmu.agent.preparation;
 
 import com.tianmu.agent.core.StopReason;
+import com.tianmu.agent.core.AdaptivePolicy;
+import com.tianmu.agent.core.TurnScope;
+import com.tianmu.agent.application.PreparationContextResolver;
 
 import com.tianmu.agent.core.AgentException;
 import com.tianmu.agent.harness.RuntimeHarness;
@@ -22,6 +25,8 @@ import java.util.regex.Pattern;
 @EnableConfigurationProperties(PreparationPolicy.class)
 public class PreparationService implements AutoCloseable {
     @org.springframework.beans.factory.annotation.Autowired private com.tianmu.agent.application.ContextLifecycle contexts;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.tianmu.agent.application.MetricFollowUp metricFollowUp;
     private final FaqPort faq;
     private final PreparationModelPort model;
     private final PreparationPolicy policy;
@@ -62,15 +67,49 @@ public class PreparationService implements AutoCloseable {
     public void businessClock(java.time.Clock value){businessClock=Objects.requireNonNull(value);}
 
     public Result prepare(RunState run, String query) {
+        Result result=resolveRequest(run,query);
+        var policy=AdaptivePolicy.of(run.executionPolicy());
+        var request=result.request();
+        if (policy==null || request==null || result.route()!=Route.HARNESS) return result;
+        if (policy.enforced() && request.decision()==null) {
+            // A planner or report route may finish before the adaptive branch. Preserve the
+            // host decision and bind the same visibility floor before assembling the task.
+            var scope=PreparationContextResolver.scope(run.message,run.turnSeq,run.memory(),run.pageContext(),
+                    request.specification()!=null && "resource.lookup".equals(request.specification().type()));
+            request=request.decided(new DecisionRecord(Strategy.RECOGNIZE,"COMPAT",scope));
+            result=new Result(result.route(),request,result.faq(),result.clarification(),result.reply());
+        }
+        if(policy.response()==null || request.decision()==null)return result;
+        var decision=request.decision();
+        var plan=ResponsePlanner.plan(request,run.memory());
+        trace(Map.of("answer.mode",plan.mode().name(),"answer.source",plan.source().name(),
+                "answer.requested_chars",plan.characters(),"answer.requested_sentences",plan.sentences(),
+                "answer.requested_items",plan.items(),"context.reference_need",plan.need().name()));
+        return new Result(result.route(),request.decided(new DecisionRecord(decision.strategy(),decision.reason(),decision.scope(),plan)),
+                result.faq(),result.clarification(),result.reply());
+    }
+    private Result resolveRequest(RunState run, String query) {
         var requestedAt=businessClock==null?run.businessAcceptedAt():businessClock.instant();
         var businessDate=businessClock==null?run.businessDate:requestedAt.atZone(com.tianmu.agent.core.DanmakuTypes.ZONE).toLocalDate();
         var runPolicy=RunPolicies.preparation(run,policy);
         var executionPolicy = run.executionPolicy();
-        if(executionPolicy != null && !executionPolicy.model().preparationRevision().equals(model.revision(executionPolicy.context().projectionVersion(),runPolicy.aiFirst())))
+        var features=AdaptivePolicy.of(executionPolicy);
+        if(executionPolicy != null && !executionPolicy.model().preparationRevision().equals(
+                model.effectiveRevision(executionPolicy.context().projectionVersion(),features,runPolicy)))
             throw new AgentException("MODEL_REVISION_UNAVAILABLE","Pinned preparation model is unavailable");
         contexts.load(run);
         var memoryReply=contexts.memoryRequest(run);
         if(memoryReply.isPresent())return new Result(Route.DIRECT,new PreparedRequest(run.message,query,Emotion.UNKNOWN,Set.of(),Set.of("intent","understanding","emotion")),null,null,memoryReply.get());
+        boolean enforce=features!=null && features.enforced();
+        boolean protectedContent=features!=null && contexts.boundedContent(run);
+        var before=run.memory();
+        if(enforce) {
+            var initialScope=PreparationContextResolver.scope(run.message,run.turnSeq,before,run.pageContext(),false);
+            var filtered=initialScope.filter(before,false);
+            if(initialScope.topic()==TurnScope.Topic.RESET || initialScope.resource()==TurnScope.Resource.CONFLICT)
+                filtered=filtered.withContext(filtered.environment(),null);
+            run.memory(filtered);
+        }
         Input input = new Input(query, businessDate, run.owner, run.memory().withContext(run.pageContext(),run.memory().focus()), requestedAt);
         Set<String> degraded = new LinkedHashSet<>(), skipped = new LinkedHashSet<>();
         Optional<FaqAnswer> hit;
@@ -99,7 +138,7 @@ public class PreparationService implements AutoCloseable {
             skip(run,"intent","CROSS_ACCOUNT_FORBIDDEN");skipEmotion(run,"CROSS_ACCOUNT_FORBIDDEN");
             return new Result(Route.CLARIFY,new PreparedRequest(run.message,query,Emotion.UNKNOWN,degraded,skipped),null,refusal);
         }
-        if (runPolicy.aiFirst()) return prepareWithPlanner(run, query, input, runPolicy, degraded, skipped);
+        if (runPolicy.aiFirst() && (features==null || !features.adaptive())) return prepareWithPlanner(run, query, input, runPolicy, degraded, skipped);
         if (runPolicy.reportRuleRouting()) {
             String conflict = AnalysisSourceSelection.visualConflictRequest(query);
             if (conflict != null) {
@@ -118,7 +157,8 @@ public class PreparationService implements AutoCloseable {
                 ()->run.callControl(deadline(run,runPolicy.understandingTimeout()),run.cancellation()),new com.tianmu.agent.application.PreparationContextResolver.Stages(){
                     public <T>T call(String name,java.util.function.Supplier<T> action){return harness.stage(run,name,null,null,Map.of(),action);}
                 });
-        run.memory(contextResolution.memory());
+        var scope=features==null?null:PreparationContextResolver.scope(run.message,run.turnSeq,before,contextResolution.memory().environment(),contextResolution.lookup()!=null);
+        run.memory(enforce?scope.filter(contextResolution.memory(),false):contextResolution.memory());
         if (contextResolution.clarification() != null) {
             String question = contextResolution.clarification();
             skipped.addAll(Set.of("intent", "understanding", "emotion", "rewrite"));
@@ -133,6 +173,39 @@ public class PreparationService implements AutoCloseable {
         Input contextInput = new Input(analysisQuery, businessDate, run.owner, run.memory(), requestedAt,
                 intentCandidates==null?List.of():intentCandidates.candidates(run.owner));
         run.emit("PROGRESS", Map.of("stage", "preparing"));
+        if (features!=null && features.adaptive() && !protectedContent && metricFollowUp!=null
+                && run.message.equals(query) && contextResolution.lookup()==null) {
+            var follow=metricFollowUp.resolve(run,scope);
+            if (follow.isPresent()) {
+                var binding=follow.get();
+                var decision=binding.decision();
+                var bound=decision.scope();
+                var spec=binding.task();
+                String reason=decision.reason();
+                skipped.addAll(Set.of("intent","understanding","emotion","rewrite"));
+                skip(run,"intent",reason);
+                skip(run,"clarification",reason);
+                skipEmotion(run,reason);
+                trace(Map.of("routing.mode",features.routing().name(),"routing.strategy",decision.strategy().name(),
+                        "routing.version","adaptive-v2","routing.reason",reason,"scope.history_floor",bound.historyFloor(),
+                        "scope.topic_mode",bound.topic().name(),"scope.resource_mode",bound.resource().name(),
+                        "routing.effect",spec==null?"CLARIFIED":"NOT_RUN"));
+                String effective=query;
+                if (spec!=null) {
+                    PreparationResolver.authorizeTask(spec,run.owner);
+                    var metric=(com.tianmu.agent.core.TaskConditions.Metric)spec.typed();
+                    if(decision.strategy()==Strategy.BOUND_TASK)
+                        effective="查询视频"+metric.videoId()+"在"+metric.date()+"的弹幕数";
+                    var focus=new com.tianmu.agent.core.MemoryTypes.Focus(effective,run.id,Long.toString(metric.videoId()));
+                    run.memory(run.memory().withContext(run.memory().environment(),focus));
+                    bindFocus(run,spec);
+                }
+                var request=new PreparedRequest(run.message,effective,Emotion.UNKNOWN,degraded,skipped,
+                        Intent.VIDEO_METRIC,spec,null,new Resolution("video.metric","video.metric",reason,List.of(),
+                        spec==null?"REQUIRED_CONDITIONS":"NONE"),decision);
+                return new Result(spec==null?Route.CLARIFY:Route.HARNESS,request,null,binding.question());
+            }
+        }
         boolean resourceLookup = contextResolution.lookup()!=null;
         boolean historicalReport = resourceLookup && Boolean.TRUE.equals(contextResolution.lookup().conditions().get("report_reference_required"));
         boolean selectionRequired = resourceLookup && Boolean.TRUE.equals(contextResolution.lookup().conditions().get("selection_required"));
@@ -148,7 +221,7 @@ public class PreparationService implements AutoCloseable {
             skipped.addAll(Set.of("intent","understanding","emotion","rewrite"));
             skip(run, "intent", "RESOURCE_LOOKUP"); skip(run, "validate", "RESOURCE_LOOKUP"); skipEmotion(run, "RESOURCE_LOOKUP");
             return new Result(Route.HARNESS,new PreparedRequest(run.message,query,Emotion.UNKNOWN,degraded,skipped,Intent.OTHER,
-                    contextResolution.lookup()),null,null);
+                    contextResolution.lookup(),null,null,enforce?new DecisionRecord(Strategy.RECOGNIZE,"RESOURCE_LOOKUP",scope):null),null,null);
         }
         com.tianmu.agent.core.TaskTypes.Specification resolved;
         Clarification meaningClarification = null;
@@ -184,21 +257,48 @@ public class PreparationService implements AutoCloseable {
                 validationQuery = "视频" + focusVideoId + " " + validationQuery;
             }
         }
-        var validationInput=new Input(validationQuery,businessDate,run.owner,run.memory(),requestedAt);
+        var validationInput=new Input(features!=null && features.adaptive()?PreparationPlanner.metricGoal(validationQuery):validationQuery,businessDate,run.owner,run.memory(),requestedAt);
         final var ruleClarification = meaningClarification;
-        Optional<Clarification> required = harness.stage(run, runPolicy.deterministicRouting() ? "agent.prepare.validate" : "agent.prepare.readiness", null, null, rule(),
+        var assessment = harness.stage(run, runPolicy.deterministicRouting() ? "agent.prepare.validate" : "agent.prepare.readiness", null, null, rule(),
                 () -> {
-                    if (ruleClarification != null) return Optional.of(ruleClarification);
-                    if (resourceLookup) return Optional.empty();
-                    if (runPolicy.deterministicRouting()) {
-                        return validators.stream().map(v -> v.validate(validationInput)).flatMap(Optional::stream).filter(Clarification::required).findFirst();
+                    if(features==null || !features.adaptive()) {
+                        Optional<Clarification> question = Optional.ofNullable(ruleClarification);
+                        if (question.isEmpty() && !resourceLookup && (runPolicy.deterministicRouting() || !specification.type().equals("unclassified")))
+                            question = validators.stream().filter(v -> runPolicy.deterministicRouting() || validatorAppliesForSpec(v, specification.type()))
+                                    .map(v -> v.validate(validationInput)).flatMap(Optional::stream).filter(Clarification::required).findFirst();
+                        trace(Map.of("clarification.required",question.isPresent()));
+                        return new QueryReadinessPolicy.Readiness(QueryReadinessPolicy.State.REVIEW,"COMPAT",question);
                     }
-                    if (!specification.type().equals("unclassified")) {
-                        return validators.stream().filter(v -> validatorAppliesForSpec(v, specification.type()))
-                                .map(v -> v.validate(validationInput)).flatMap(Optional::stream).filter(Clarification::required).findFirst();
-                    }
-                    return Optional.empty();
+                    var result=assess(validationInput,ruleClarification,resourceLookup);
+                    trace(Map.of("clarification.required",result.question().isPresent()));
+                    return result;
                 });
+        var required=assessment.question();
+        var plan=features==null?null:new PreparationPlanner().plan(new PreparationPlanner.RoutingFacts(run.message,query,
+                specification.type(),scope,assessment,protectedContent || resourceLookup || meaningClarification!=null));
+        boolean adaptive=features!=null && features.adaptive();
+        var decision=enforce?new DecisionRecord(adaptive?plan.strategy():Strategy.RECOGNIZE,
+                adaptive?plan.reason():"COMPAT",scope):null;
+        if(features!=null)trace(Map.of("routing.mode",features.routing().name(),
+                "routing.version","adaptive-v1","scope.history_floor",scope.historyFloor(),
+                "routing.strategy",adaptive?plan.strategy().name():"LEGACY",
+                "routing.shadow_strategy",plan.strategy().name(),"routing.reason",plan.reason(),
+                "scope.topic_mode",scope.topic().name(),"scope.resource_mode",scope.resource().name()));
+        if(adaptive && plan.strategy()!=Strategy.RECOGNIZE) {
+            PreparationResolver.authorizeTask(specification,run.owner);
+            boolean ask=plan.strategy()==Strategy.ASK;
+            skipped.addAll(Set.of("intent","understanding","emotion","rewrite"));
+            skip(run,"intent",plan.reason());skip(run,"clarification",plan.reason());skipEmotion(run,plan.reason());
+            var intent=ask?Intent.UNKNOWN:decision.light()?Intent.KNOWLEDGE:Intent.VIDEO_METRIC;
+            var resolution=new Resolution(specification.type(),specification.type(),plan.reason(),
+                    PreparationResolver.defaultFields(specification,contextInput),ask?"REQUIRED_CONDITIONS":"NONE");
+            run.checkpoint();
+            if(!ask)bindFocus(run,specification);
+            var request=new PreparedRequest(run.message,query,Emotion.UNKNOWN,degraded,skipped,intent,
+                    ask?null:specification,null,resolution,decision);
+            trace(Map.of("routing.effect","NOT_RUN"));
+            return new Result(ask?Route.CLARIFY:Route.HARNESS,request,null,ask?required.orElseThrow().question():null);
+        }
         boolean localReport = runPolicy.reportRuleRouting() && !resourceLookup
                 && specification.typed() instanceof TaskConditions.Report
                 && specification.reading() != null
@@ -226,127 +326,199 @@ public class PreparationService implements AutoCloseable {
         Instant intentEnd = deadline(run, runPolicy.intentTimeout());
         Instant emotionEnd = deadline(run, runPolicy.emotionTimeout());
         // All branches read the same immutable snapshot. Only this coordinator merges results.
-        Branch<Understanding> understanding = submit(run, "clarification", end, contextInput,
+        boolean combined=adaptive && features.jointRecognition() && !contextInput.intentCandidates().isEmpty()
+                && (features.jointV2()?model.supportsJointV2():model.supportsJoint());
+        boolean unified=combined && features.jointV2();
+        trace(Map.of("preparation.mode",unified?"JOINT_V2":combined?"JOINT_V1":"SPLIT",
+                "preparation.candidate_count",contextInput.intentCandidates().size()));
+        Instant jointEnd=end.isBefore(intentEnd)?end:intentEnd;
+        Branch<PreparationModelPort.Joint> joint=combined?submit(run,"joint",jointEnd,contextInput,
+                c->{
+                    if(!unified)return model.joint(contextInput,specification,required.isPresent(),c);
+                    try {
+                        return model.jointV2(contextInput,specification,required.isPresent(),runPolicy.emotionEnabled(),scope,c);
+                    } catch(PreparationModelPort.MalformedJoint invalid) {
+                        c.checkpoint();
+                        if(features.tuning().repairLimit()==0 || required.isPresent()
+                                || run.snapshot().totalModelCalls()+1>=run.modelCallLimit()
+                                || c.budget()!=null && !c.budget().canRetryWithHeadroom())throw invalid;
+                        run.preparationCallStarted();
+                        trace(Map.of("preparation.repair_count",1));
+                        return model.jointV2(contextInput,specification,false,runPolicy.emotionEnabled(),scope,c);
+                    }
+                }):null;
+        Branch<Understanding> understanding = combined?null:submit(run, "clarification", end, contextInput,
                 c -> model.clarification(contextInput, specification, required.isPresent(), c));
-        Branch<IntentRecognition> intent = submit(run, "intent", intentEnd, contextInput,
+        Branch<IntentRecognition> intent = combined?null:submit(run, "intent", intentEnd, contextInput,
                 c -> IntentCandidateCatalog.validate(contextInput,model.recognizeIntent(contextInput,c)));
         boolean typedWork = runPolicy.reportRuleRouting() && !resourceLookup && !specification.type().equals("unclassified");
         if (!runPolicy.emotionEnabled() || typedWork) skipEmotion(run, typedWork ? "RULE_TASK" : "CONFIG_DISABLED");
-        Branch<Emotion> emotion = runPolicy.emotionEnabled() && !typedWork
+        Branch<Emotion> emotion = !unified && runPolicy.emotionEnabled() && !typedWork
                 ? submit(run, "emotion", emotionEnd, contextInput, c -> model.emotion(contextInput, c)) : null;
         final var initialRequired=required;
         return harness.stage(run,"agent.prepare.merge",null,null,Map.of("node.type","ROUTING"),()->{
-        var requiredConditions=initialRequired;
-        try {
-            IntentRecognition recognition;
-            try { recognition = await(run, intent, intentEnd); }
-            catch (PreparationUnavailable e) { degraded.add("intent"); recognition = new IntentRecognition(Intent.UNKNOWN,null,List.of(),contextInput.intentCandidates()); }
-            Intent recognized=recognition.intent();
-            Understanding result;
-            try { result = await(run, understanding, end); }
-            catch (PreparationUnavailable e) {
-                degraded.add("understanding");
-                result = Understanding.clarify("前置识别暂不可用，请稍后重试。");
-            }
-            var effective=specification;
-            String mergeReason="RULE_MATCHED",clarificationReason="NONE";
+            try {
+                IntentRecognition recognition;
+                Understanding result;
+                Emotion jointEmotion=Emotion.UNKNOWN;
+                if(combined) {
+                    try {
+                        var pair=await(run,joint,jointEnd);
+                        recognition=IntentCandidateCatalog.validate(contextInput,pair.recognition());
+                        result=Objects.requireNonNull(pair.understanding());
+                        if(unified && runPolicy.emotionEnabled()) {
+                            jointEmotion=pair.emotion();
+                            if(pair.emotionInvalid())degraded.add("emotion");
+                        }
+                    } catch(PreparationUnavailable | IllegalArgumentException failure) {
+                        if(!unified || required.isEmpty())
+                            throw new AgentException("MODEL_UNAVAILABLE","联合识别暂不可用，请稍后重试。");
+                        degraded.addAll(Set.of("intent","understanding"));
+                        if(runPolicy.emotionEnabled())degraded.add("emotion");
+                        recognition=new IntentRecognition(Intent.UNKNOWN,null,List.of(),contextInput.intentCandidates());
+                        result=required.get().required()?Understanding.clarify(required.get().question()):Understanding.clarify("请补充必要条件。");
+                    }
+                } else {
+                    try { recognition = await(run, intent, intentEnd); }
+                    catch (PreparationUnavailable e) { degraded.add("intent"); recognition = new IntentRecognition(Intent.UNKNOWN,null,List.of(),contextInput.intentCandidates()); }
 
-            if("resource.lookup".equals(effective.type()) && !selectionRequired && !historicalReport
-                    && Set.of("audience-report","video-content","comment-analysis","danmaku-analysis","video-metrics","smart-comment","smart-danmaku")
-                    .contains(recognition.primary()==null?"":recognition.primary())) {
-                var upgraded=new HashMap<String,Object>(effective.conditions());
-                upgraded.put("selection_required",true);
-                effective=new com.tianmu.agent.core.TaskTypes.Specification("resource.lookup",upgraded,effective.provenance(),effective.analysis());
-                mergeReason="RESOURCE_LOOKUP";
-            }
-            if(requiredConditions.isEmpty() && effective.type().equals("unclassified")) {
-                try {
-                    var candidate=meaning.reportCandidate(contextInput,recognition,contextResolver.searchPort(),
-                            ()->run.callControl(deadline(run,runPolicy.understandingTimeout()),run.cancellation()),
-                            contextResolution.priorVideoTitle());
-                    if(candidate.isPresent()){
-                        effective=candidate.get();
-                        mergeReason="resource.lookup".equals(effective.type())?"RESOURCE_LOOKUP":"CAPABILITY_DEFAULTS";
-                    }
-                } catch(AgentException e) {
-                    if(!e.code().equals("AMBIGUOUS_ANALYSIS_SOURCES"))throw e;
-                    requiredConditions=Optional.of(new Clarification(true,e.getMessage()));
-                }
-            }
-            if(requiredConditions.isEmpty() && !runPolicy.deterministicRouting()
-                    && !"resource.lookup".equals(effective.type()) && !"CAPABILITY_DEFAULTS".equals(mergeReason)) {
-                final var mergedSpec = effective;
-                final var mergedIntent = recognition;
-                requiredConditions = validators.stream()
-                        .filter(v -> validatorAppliesAfterIntent(v, mergedSpec, mergedIntent))
-                        .map(v -> v.validate(validationInput)).flatMap(Optional::stream)
-                        .filter(Clarification::required).findFirst();
-            }
-            boolean isLookup = resourceLookup || "resource.lookup".equals(effective.type());
-            authorizeTask(effective,run.owner);
-            var defaults=defaultFields(effective,contextInput);
-            if(requiredConditions.isEmpty() && (degraded.contains("understanding") || degraded.contains("intent") && effective.type().equals("unclassified")))
-                throw new AgentException("MODEL_UNAVAILABLE","前置识别暂不可用，请稍后重试。");
-            if (requiredConditions.isPresent()) {
-                result=Understanding.clarify(requiredConditions.get().question());clarificationReason="REQUIRED_CONDITIONS";
-            } else if (recognized == Intent.UNKNOWN && effective.type().equals("unclassified")) {
-                result=Understanding.clarify("你希望完成什么任务？请简要说明目标。");clarificationReason="UNKNOWN_GOAL";
-            } else if(effective.type().equals("unclassified") && !validIntent(effective.type(),recognized)) {
-                if(!result.needsClarification()){
-                    result=Understanding.clarify(recognized==Intent.DANMAKU_REPORT?"请说明要生成哪类报告，以及要处理的视频。":"要查询哪个视频的什么数据？请补充必要条件。");
-                }
-                clarificationReason="UNRESOLVED_TASK";
-            } else {
-                // A parser miss is not a contradiction. An authoritative original/page-derived
-                // task also does not become ambiguous because a model misclassified or omitted it.
-                if((!validIntent(effective.type(),recognized) && !effective.type().equals("unclassified"))
-                        || effective.type().equals("video.content") && VideoContentTask.videoDespiteAbsentFeedback(contextInput.query())){
-                    recognized=intentFor(effective.type());mergeReason="RULE_PRESERVED";
-                    recognition=hostSelection(recognition,effective.type(),recognized);
-                }
-                if(result.needsClarification() && isLookup
-                        && (Boolean.TRUE.equals(effective.conditions().get("report_reference_required"))
-                            || Boolean.TRUE.equals(effective.conditions().get("selection_required")))
-                        && Set.of(ClarificationIssue.MISSING_FIELDS,ClarificationIssue.AMBIGUOUS_TARGET,ClarificationIssue.UNSPECIFIED).contains(result.issue())){
-                    result=Understanding.proceed(effective.conditions(),null);mergeReason="REPORT_REFERENCE_LOOKUP";
-                } else if(result.needsClarification() && result.issue()==ClarificationIssue.MISSING_FIELDS
-                        && !effective.type().equals("unclassified") && missingSatisfied(result,effective)){
-                    result=Understanding.proceed(effective.conditions(),null);mergeReason="DEFAULTS_SATISFIED";
-                } else if(!result.needsClarification() && !isLookup && !validConditions(effective.conditions(),result.conditions())){
-                    // Discard unsupported model values; never substitute them into the frozen task.
-                    if(!effective.type().equals("unclassified")){
-                        result=Understanding.proceed(effective.conditions(),null);mergeReason="MODEL_CONDITIONS_REJECTED";
-                    }else{
-                        result=Understanding.clarify("请补充这项任务需要的具体条件。");clarificationReason="UNRESOLVED_CONDITIONS";
+                    try { result = await(run, understanding, end); }
+                    catch (PreparationUnavailable e) {
+                        degraded.add("understanding");
+                        result = Understanding.clarify("前置识别暂不可用，请稍后重试。");
                     }
                 }
-                if(result.needsClarification() && clarificationReason.equals("NONE"))clarificationReason=result.issue().name();
-            }
-            var resolution=new Resolution(specification.type(),effective.type(),mergeReason,defaults,clarificationReason);
-            if (result.needsClarification()) {
-                resolution=resolution.withRewrite("SKIPPED","CLARIFICATION_REQUIRED");
-                skipped.add("rewrite");
+                if (adaptive) {
+                    var merged=new PreparationResolver(meaning).resolve(contextInput,specification,query,resourceLookup,
+                            contextResolution.videoDurationMs(),required,recognition,result,degraded);
+                    var resolution=merged.resolution();
+                    if(unified && !runPolicy.emotionEnabled())skipped.add("emotion");
+                    var feeling=unified?jointEmotion:readyEmotion(run,emotion,emotionEnd,degraded,skipped);
+                    run.checkpoint();
+                    if(merged.question()!=null)skipped.add("rewrite");
+                    else bindFocus(run,merged.effective());
+                    var prepared=new PreparedRequest(run.message,merged.rewritten(),feeling,degraded,skipped,
+                            merged.recognized(),merged.effective(),merged.recognition(),resolution,decision);
+                    if(features!=null)trace(Map.of("routing.effect",merged.question()!=null?"CLARIFIED":
+                            "unclassified".equals(specification.type()) && "unclassified".equals(resolution.effectiveTask())
+                                    ?"CONVERSATION_CLASSIFIED":resolution.reason()));
+                    return new Result(merged.question()==null?Route.HARNESS:Route.CLARIFY,prepared,null,merged.question());
+                }
+                var requiredConditions=initialRequired;
+                Intent recognized=recognition.intent();
+                var effective=specification;
+                String mergeReason="RULE_MATCHED",clarificationReason="NONE";
+
+                if("resource.lookup".equals(effective.type()) && !selectionRequired && !historicalReport
+                        && Set.of("audience-report","video-content","comment-analysis","danmaku-analysis","video-metrics","smart-comment","smart-danmaku")
+                        .contains(recognition.primary()==null?"":recognition.primary())) {
+                    var upgraded=new HashMap<String,Object>(effective.conditions());
+                    upgraded.put("selection_required",true);
+                    effective=new com.tianmu.agent.core.TaskTypes.Specification("resource.lookup",upgraded,effective.provenance(),effective.analysis());
+                    mergeReason="RESOURCE_LOOKUP";
+                }
+                if(requiredConditions.isEmpty() && effective.type().equals("unclassified")) {
+                    try {
+                        var candidate=meaning.reportCandidate(contextInput,recognition,contextResolver.searchPort(),
+                                ()->run.callControl(deadline(run,runPolicy.understandingTimeout()),run.cancellation()),
+                                contextResolution.priorVideoTitle());
+                        if(candidate.isPresent()){
+                            effective=candidate.get();
+                            mergeReason="resource.lookup".equals(effective.type())?"RESOURCE_LOOKUP":"CAPABILITY_DEFAULTS";
+                        }
+                    } catch(AgentException e) {
+                        if(!e.code().equals("AMBIGUOUS_ANALYSIS_SOURCES"))throw e;
+                        requiredConditions=Optional.of(new Clarification(true,e.getMessage()));
+                    }
+                }
+                if(requiredConditions.isEmpty() && !runPolicy.deterministicRouting()
+                        && !"resource.lookup".equals(effective.type()) && !"CAPABILITY_DEFAULTS".equals(mergeReason)) {
+                    final var mergedSpec = effective;
+                    final var mergedIntent = recognition;
+                    requiredConditions = validators.stream()
+                            .filter(v -> validatorAppliesAfterIntent(v, mergedSpec, mergedIntent))
+                            .map(v -> v.validate(validationInput)).flatMap(Optional::stream)
+                            .filter(Clarification::required).findFirst();
+                }
+                boolean isLookup = resourceLookup || "resource.lookup".equals(effective.type());
+                authorizeTask(effective,run.owner);
+                var defaults=defaultFields(effective,contextInput);
+                if(requiredConditions.isEmpty() && (degraded.contains("understanding") || degraded.contains("intent") && effective.type().equals("unclassified")))
+                    throw new AgentException("MODEL_UNAVAILABLE","前置识别暂不可用，请稍后重试。");
+                if (requiredConditions.isPresent()) {
+                    result=Understanding.clarify(requiredConditions.get().question());clarificationReason="REQUIRED_CONDITIONS";
+                } else if (recognized == Intent.UNKNOWN && effective.type().equals("unclassified")) {
+                    result=Understanding.clarify("你希望完成什么任务？请简要说明目标。");clarificationReason="UNKNOWN_GOAL";
+                } else if(effective.type().equals("unclassified") && !validIntent(effective.type(),recognized)) {
+                    if(!result.needsClarification()){
+                        result=Understanding.clarify(recognized==Intent.DANMAKU_REPORT?"请说明要生成哪类报告，以及要处理的视频。":"要查询哪个视频的什么数据？请补充必要条件。");
+                    }
+                    clarificationReason="UNRESOLVED_TASK";
+                } else {
+                    // A parser miss is not a contradiction. An authoritative original/page-derived
+                    // task also does not become ambiguous because a model misclassified or omitted it.
+                    if((!validIntent(effective.type(),recognized) && !effective.type().equals("unclassified"))
+                            || effective.type().equals("video.content") && VideoContentTask.videoDespiteAbsentFeedback(contextInput.query())){
+                        recognized=intentFor(effective.type());mergeReason="RULE_PRESERVED";
+                        recognition=hostSelection(recognition,effective.type(),recognized);
+                    }
+                    if(result.needsClarification() && isLookup
+                            && (Boolean.TRUE.equals(effective.conditions().get("report_reference_required"))
+                                || Boolean.TRUE.equals(effective.conditions().get("selection_required")))
+                            && Set.of(ClarificationIssue.MISSING_FIELDS,ClarificationIssue.AMBIGUOUS_TARGET,ClarificationIssue.UNSPECIFIED).contains(result.issue())){
+                        result=Understanding.proceed(effective.conditions(),null);mergeReason="REPORT_REFERENCE_LOOKUP";
+                    } else if(result.needsClarification() && result.issue()==ClarificationIssue.MISSING_FIELDS
+                            && !effective.type().equals("unclassified") && missingSatisfied(result,effective)){
+                        result=Understanding.proceed(effective.conditions(),null);mergeReason="DEFAULTS_SATISFIED";
+                    } else if(!result.needsClarification() && !isLookup && !validConditions(effective.conditions(),result.conditions())){
+                        // Discard unsupported model values; never substitute them into the frozen task.
+                        if(!effective.type().equals("unclassified")){
+                            result=Understanding.proceed(effective.conditions(),null);mergeReason="MODEL_CONDITIONS_REJECTED";
+                        }else{
+                            result=Understanding.clarify("请补充这项任务需要的具体条件。");clarificationReason="UNRESOLVED_CONDITIONS";
+                        }
+                    }
+                    if(result.needsClarification() && clarificationReason.equals("NONE"))clarificationReason=result.issue().name();
+                }
+                var resolution=new Resolution(specification.type(),effective.type(),mergeReason,defaults,clarificationReason);
+                if (result.needsClarification()) {
+                    resolution=resolution.withRewrite("SKIPPED","CLARIFICATION_REQUIRED");
+                    skipped.add("rewrite");
+                    Emotion feeling = readyEmotion(run, emotion, emotionEnd, degraded, skipped);
+                    return new Result(Route.CLARIFY, new PreparedRequest(run.message, query, feeling, degraded, skipped, recognized,null,recognition,resolution), null, result.clarificationQuestion());
+                }
+                String candidate=result.rewrittenQuery(),rewritten=query;
+                if(candidate!=null && !candidate.equals(query)) {
+                    boolean accepted=false;
+                    if(safeRewrite(query,candidate) && !isLookup && !effective.type().equals("unclassified"))try{
+                        var rewrittenInput=new Input(candidate,businessDate,run.owner,run.memory(),requestedAt,contextInput.intentCandidates());
+                        var proposed=meaning.resolve(candidate,businessDate,requestedAt,run.memory(),contextResolution.videoDurationMs());
+                        if(proposed.type().equals("unclassified"))proposed=meaning.reportCandidate(rewrittenInput,recognition,contextResolver.searchPort(),()->run.callControl(deadline(run,runPolicy.understandingTimeout()),run.cancellation()),contextResolution.priorVideoTitle()).orElse(proposed);
+                        accepted=sameTask(effective,proposed);
+                    }catch(AgentException|IllegalArgumentException rejected){ /* Untrusted rewrite never aborts the original request. */ }
+                    if(accepted){rewritten=candidate;resolution=resolution.withRewrite("ACCEPTED","TASK_EQUIVALENT");}
+                    else{degraded.add("rewrite");resolution=resolution.withRewrite("REJECTED","SEMANTIC_CHANGE_OR_UNVERIFIABLE");}
+                }
                 Emotion feeling = readyEmotion(run, emotion, emotionEnd, degraded, skipped);
-                return new Result(Route.CLARIFY, new PreparedRequest(run.message, query, feeling, degraded, skipped, recognized,null,recognition,resolution), null, result.clarificationQuestion());
-            }
-            String candidate=result.rewrittenQuery(),rewritten=query;
-            if(candidate!=null && !candidate.equals(query)) {
-                boolean accepted=false;
-                if(safeRewrite(query,candidate) && !isLookup && !effective.type().equals("unclassified"))try{
-                    var rewrittenInput=new Input(candidate,businessDate,run.owner,run.memory(),requestedAt,contextInput.intentCandidates());
-                    var proposed=meaning.resolve(candidate,businessDate,requestedAt,run.memory(),contextResolution.videoDurationMs());
-                    if(proposed.type().equals("unclassified"))proposed=meaning.reportCandidate(rewrittenInput,recognition,contextResolver.searchPort(),()->run.callControl(deadline(run,runPolicy.understandingTimeout()),run.cancellation()),contextResolution.priorVideoTitle()).orElse(proposed);
-                    accepted=sameTask(effective,proposed);
-                }catch(AgentException|IllegalArgumentException rejected){ /* Untrusted rewrite never aborts the original request. */ }
-                if(accepted){rewritten=candidate;resolution=resolution.withRewrite("ACCEPTED","TASK_EQUIVALENT");}
-                else{degraded.add("rewrite");resolution=resolution.withRewrite("REJECTED","SEMANTIC_CHANGE_OR_UNVERIFIABLE");}
-            }
-            Emotion feeling = readyEmotion(run, emotion, emotionEnd, degraded, skipped);
-            run.checkpoint();
-            bindFocus(run,effective);
-            return new Result(Route.HARNESS, new PreparedRequest(run.message, rewritten, feeling, degraded, skipped, recognized, effective,recognition,resolution), null, null);
-        } finally { dispose(understanding); dispose(intent); dispose(emotion); }
+                run.checkpoint();
+                bindFocus(run,effective);
+                return new Result(Route.HARNESS, new PreparedRequest(run.message, rewritten, feeling, degraded, skipped, recognized, effective,recognition,resolution,decision), null, null);
+            } finally { dispose(joint); dispose(understanding); dispose(intent); dispose(emotion); }
         });
+    }
+    private static void trace(Map<String,?> attributes) {
+        com.tianmu.agent.harness.trace.TraceAttributes.apply(io.opentelemetry.api.trace.Span.current(),attributes);
+    }
+    private QueryReadinessPolicy.Readiness assess(Input input,Clarification rule,boolean lookup) {
+        if(rule!=null || lookup)return new QueryReadinessPolicy.Readiness(QueryReadinessPolicy.State.REVIEW,
+                "RESOLUTION_REQUIRED",Optional.ofNullable(rule));
+        var selected=new QueryReadinessPolicy.Readiness(QueryReadinessPolicy.State.UNKNOWN,"NO_CHECK",Optional.empty());
+        for(var validator:validators) {
+            var next=validator.assess(input);
+            if(next.question().isPresent())return next;
+            if(next.state()==QueryReadinessPolicy.State.APPLIES_READY)selected=next;
+        }
+        return selected;
     }
     /**
      * Host-side semantic pass over the owner's own catalog. The model may only pick ids from the

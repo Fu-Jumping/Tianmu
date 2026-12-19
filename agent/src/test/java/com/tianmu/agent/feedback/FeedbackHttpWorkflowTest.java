@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tianmu.agent.core.*;
 import com.tianmu.agent.core.AgentTypes.*;
 import com.tianmu.agent.core.FeedbackAnalysis.*;
+import com.tianmu.agent.model.ContextPolicy;
+import com.tianmu.agent.model.HarnessContextBuilder;
 import com.tianmu.agent.model.ModelPort;
 import com.tianmu.agent.runtime.*;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -14,6 +16,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.junit.jupiter.api.*;
 import java.time.*;
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import static org.mockito.Mockito.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -25,6 +29,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class FeedbackHttpWorkflowTest {
     @Autowired MockMvc mvc;@Autowired ObjectMapper json;@Autowired RunService runs;
     @Autowired com.tianmu.agent.runtime.store.ConversationStore conversations;
+    @Autowired FeedbackJobStore jobs;
     @MockBean ModelPort model;@MockBean FeedbackSnapshotPort source;
     @MockBean com.tianmu.agent.video.VideoAnalysisService video;
     @Autowired com.tianmu.agent.interaction.CreatorDraftStore drafts;
@@ -34,13 +39,7 @@ class FeedbackHttpWorkflowTest {
     @BeforeEach void script(){
         empty.set(false);observedWait.set(false);
         when(video.analyze(anyLong(),any(),any(),anyString(),any(),any())).thenReturn(new VideoContent.Facts("video-content-v1",1001,"fixture",0,10000,"采样小鸭画面",List.of(),"","SAMPLED_FRAMES",List.of(1000L),"fixture",Instant.now()));
-        when(source.export(any(),any(),any(),any())).thenAnswer(inv->{
-            java.util.function.Consumer<List<Unit>> sink=inv.getArgument(3);var units=new ArrayList<Unit>();
-            Request request=inv.getArgument(0);
-            if(empty.get())return new FeedbackSnapshotPort.Receipt(Instant.now(),new Counts(0,0,0,0,0));
-            for(int i=1;i<=100;i++){var s=i%2==0?Source.COMMENT:Source.DANMAKU;if(request.sources().contains(s))units.add(new Unit((i%2==0?"C:":"D:")+i,s,""+i,"观众问题"+i,"",false,i%2==0?null:1000L,""+i,request.query().end().minusSeconds(1).atZone(DanmakuTypes.ZONE).toInstant()));}
-            sink.accept(units);return new FeedbackSnapshotPort.Receipt(Instant.now(),new Counts(request.sources().contains(Source.COMMENT)?50:0,request.sources().contains(Source.DANMAKU)?50:0,0,0,units.size()));
-        });
+        when(source.export(any(),any(),any(),any())).thenAnswer(inv->exportFeedback(inv.getArgument(0),inv.getArgument(3)));
         doAnswer(inv->{
             ModelContext c=inv.getArgument(0);
             if(!c.activeSkills().contains("audience-report"))return Decision.tool("read_skill",Map.of("name","audience-report"));
@@ -67,6 +66,12 @@ class FeedbackHttpWorkflowTest {
             }
             return Decision.tool("create_feedback_report",Map.of("evidence_id",result.get().evidenceId()));
         }).when(model).decide(any(),any());
+    }
+    private FeedbackSnapshotPort.Receipt exportFeedback(Request request, java.util.function.Consumer<List<Unit>> sink) {
+        var units=new ArrayList<Unit>();
+        if(empty.get())return new FeedbackSnapshotPort.Receipt(Instant.now(),new Counts(0,0,0,0,0));
+        for(int i=1;i<=100;i++){var s=i%2==0?Source.COMMENT:Source.DANMAKU;if(request.sources().contains(s))units.add(new Unit((i%2==0?"C:":"D:")+i,s,""+i,"观众问题"+i,"",false,i%2==0?null:1000L,""+i,request.query().end().minusSeconds(1).atZone(DanmakuTypes.ZONE).toInstant()));}
+        sink.accept(units);return new FeedbackSnapshotPort.Receipt(Instant.now(),new Counts(request.sources().contains(Source.COMMENT)?50:0,request.sources().contains(Source.DANMAKU)?50:0,0,0,units.size()));
     }
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
@@ -147,6 +152,90 @@ class FeedbackHttpWorkflowTest {
         assertEquals(Set.of(Source.COMMENT),evidence.feedback().request().sources());assertFalse(run.execution().hasReport(evidence.id()));
         assertTrue(run.execution().observations().stream().anyMatch(r->r.tool().equals("read_result")));
     }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+    void feedbackResumesWithTheOriginalToolPairAndRequiresReadEvidence(boolean readTopics)throws Exception {
+        String callId="provider-feedback-analysis";
+        var releaseExport=new CountDownLatch(1);
+        doAnswer(inv->{
+            assertTrue(releaseExport.await(15,TimeUnit.SECONDS),"Snapshot export should be released after observing the wait");
+            return exportFeedback(inv.getArgument(0),inv.getArgument(3));
+        }).when(source).export(any(),any(),any(),any());
+        var contextBuilder=new HarnessContextBuilder(json,ContextPolicy.defaults());
+        doAnswer(inv->{
+            ModelContext context=inv.getArgument(0);
+            if(!context.activeSkills().contains("audience-report"))return Decision.tool("read_skill",Map.of("name","audience-report"));
+            var analysis=context.observations().stream().filter(result->result.tool().equals("analyze_feedback")).findFirst();
+            if(analysis.isEmpty())return new Decision(Kind.TOOL,new ToolCall("analyze_feedback",Map.of(),callId),null,null);
+
+            var result=analysis.orElseThrow();
+            assertNull(result.pending());
+            assertEquals("READY",result.data().get("status"));
+            var messages=json.valueToTree(contextBuilder.build("test instructions",context));
+            int callIndex=-1;
+            int resultIndex=-1;
+            for(int index=0;index<messages.size();index++){
+                var message=messages.get(index);
+                for(var call:message.path("tool_calls")){
+                    if(!callId.equals(call.path("id").asText()))continue;
+                    assertEquals(-1,callIndex,"The resumed request should contain one original tool call");
+                    assertEquals("assistant",message.path("role").asText());
+                    assertEquals("analyze_feedback",call.path("function").path("name").asText());
+                    callIndex=index;
+                }
+                if(callId.equals(message.path("tool_call_id").asText())){
+                    assertEquals(-1,resultIndex,"The resumed request should contain one result for the original call");
+                    assertEquals("tool",message.path("role").asText());
+                    assertEquals("READY",json.readTree(message.path("content").asText()).path("data").path("status").asText());
+                    resultIndex=index;
+                }
+            }
+            assertTrue(callIndex>=0);
+            assertEquals(callIndex+1,resultIndex,"The final result must follow its original provider call");
+            if(readTopics && context.observations().stream().noneMatch(r->r.tool().equals("read_result")))
+                return Decision.tool("read_result",Map.of("result_id",result.evidenceId(),"section","topics"));
+            return Decision.answer("观众反馈分析完毕。",List.of(result.evidenceId()));
+        }).when(model).decide(any(),any());
+
+        String request=json.writeValueAsString(Map.of("message","分析视频1001的评论，不需要报告，也不读取视频内容"));
+        var response=mvc.perform(post("/api/agent/runs").header("Authorization","Bearer demo-alice")
+                        .contentType("application/json;charset=UTF-8").content(request))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        var run=runs.owned(UUID.fromString(json.readTree(response).path("runId").asText()),owner);
+        UUID jobId;
+        try {
+            long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
+            while(run.snapshot().status()!=Status.WAITING_OPERATION && !AgentTypes.terminal(run.snapshot().status()) && System.nanoTime()<until)
+                Thread.sleep(20);
+            assertEquals(Status.WAITING_OPERATION,run.snapshot().status(),run.snapshot().errorCode());
+            jobId=run.snapshot().operation().id();
+            assertEquals(jobId,jobs.forRun(run.id).id());
+            assertEquals(2,run.snapshot().modelCalls(),"The initial model calls activate the skill and submit the job");
+            assertNull(run.snapshot().answer());
+        } finally {
+            releaseExport.countDown();
+        }
+        await(run);
+        assertEquals(jobId,jobs.forRun(run.id).id());
+        verify(source,times(1)).export(any(),any(),any(),any());
+        var analyses=run.execution().exchanges().stream().filter(exchange->exchange.call().name().equals("analyze_feedback")).toList();
+        assertEquals(1,analyses.size());
+        assertEquals(callId,analyses.get(0).call().providerCallId());
+        var evidence=run.execution().evidence().snapshot().get(analyses.get(0).result().evidenceId());
+        assertEquals(Set.of(Source.COMMENT),evidence.feedback().request().sources());
+        assertFalse(run.execution().hasReport(evidence.id()));
+        if(readTopics){
+            assertEquals(Status.SUCCEEDED,run.snapshot().status(),run.snapshot().errorCode());
+            assertEquals(4,run.snapshot().modelCalls());
+            assertNotNull(run.snapshot().answer());
+        }else{
+            assertEquals(Status.FAILED,run.snapshot().status());
+            assertEquals(3,run.snapshot().modelCalls());
+            assertEquals("INVALID_EVIDENCE",run.snapshot().errorCode());
+            assertNull(run.snapshot().answer());
+        }
+    }
     @Test void sameSessionReadsRecentReportQuotesAndKeepsGenerationTimeSeparateFromCutoff()throws Exception{
         doAnswer(inv->{
             Request request=inv.getArgument(0);
@@ -211,14 +300,14 @@ class FeedbackHttpWorkflowTest {
         verify(source,times(1)).export(any(),any(),any(),any());
     }
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings={"NONE","summary","topics"})
+    @org.junit.jupiter.params.provider.ValueSource(strings={"summary","topics"})
     void readyMetadataOrAnEmptyLastPageCannotSubstituteForReadingTopics(String section)throws Exception {
         doAnswer(inv->{
             ModelContext c=inv.getArgument(0);
             if(!c.activeSkills().contains("audience-report"))return Decision.tool("read_skill",Map.of("name","audience-report"));
             var ready=c.observations().stream().filter(r->r.tool().equals("analyze_feedback")).findFirst();
             if(ready.isEmpty())return Decision.tool("analyze_feedback",Map.of());
-            if(!section.equals("NONE") && c.observations().stream().noneMatch(r->r.tool().equals("read_result")))
+            if(c.observations().stream().noneMatch(r->r.tool().equals("read_result")))
                 return Decision.tool("read_result",Map.of("result_id",ready.get().evidenceId(),"section",section,"offset",section.equals("topics")?999:0));
             return Decision.answer("直接给出尚未读取的反馈结论。",List.of(ready.get().evidenceId()));
         }).when(model).decide(any(),any());

@@ -25,6 +25,11 @@
     "path": "common/json-output.md"
   },
   {
+    "id": "preparation.joint",
+    "version": "2.0.0",
+    "path": "preparation/joint.md"
+  },
+  {
     "id": "preparation.emotion",
     "version": "1.2.0",
     "path": "preparation/emotion.md"

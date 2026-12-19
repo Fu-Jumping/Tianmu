@@ -124,3 +124,6 @@ jobs:
       - name: Verify explicit rule-only fallback over HTTP and SSE
         if: matrix.module == 'agent'
         run: python scripts/smoke_demo.py --jar agent/target/operations-agent-0.7.0-SNAPSHOT.jar --rule-only
+      - name: Verify adaptive routing over HTTP and SSE with the local demo model
+        if: matrix.module == 'agent'
+        run: python scripts/smoke_demo.py --jar agent/target/operations-agent-0.7.0-SNAPSHOT.jar --adaptive

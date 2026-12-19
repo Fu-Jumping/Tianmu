@@ -83,7 +83,7 @@ public final class MemoryRunRepository implements RunRepository, ReportStore, Co
         var clock = businessClock;
         RunState run = new RunState(UUID.randomUUID(), session, turn, owner, message, query, now, now.plusSeconds(30),
                 RunBackend.MEMORY, new InMemoryRunEventStore(), new InMemoryEvidenceStore(), false, clock==null?now:clock.instant());
-        run.pageContext(executionContext);run.modelChoice(model);run.initializePolicy(policyFactory==null?null:policyFactory.capture(now,model));
+        run.pageContext(executionContext);run.modelChoice(model);run.initializePolicy(policyFactory==null?null:policyFactory.capture(now,model,session));
         run.emit("PROGRESS", Map.of("stage", "queued", "run_id", run.id.toString()));
         runs.put(run.id, run); if (context != null) contexts.put(run.id, context); if (key != null) keys.put(identity, run.id);
         if(reply!=null){resumedClarifications.add(reply);replyOrigins.put(run.id,reply);}
@@ -139,7 +139,12 @@ public final class MemoryRunRepository implements RunRepository, ReportStore, Co
     }
     @Override public synchronized MemoryTypes.View memory(RunState run) {
         var focus = focuses.get(run.sessionId);
-        return new com.tianmu.agent.application.MemoryBuilder().build(run.turnSeq,history(run.sessionId,run.owner,run.turnSeq))
+        var policy=com.tianmu.agent.core.AdaptivePolicy.of(run.executionPolicy());
+        var builder=new com.tianmu.agent.application.MemoryBuilder();
+        var messages=history(run.sessionId,run.owner,run.turnSeq);
+        if(policy!=null && policy.enforced())return builder.scoped(run.turnSeq,messages,
+                focus!=null && focus.turn()<run.turnSeq?focus.value():null,run.pageContext());
+        return builder.build(run.turnSeq,messages)
                 .withContext(run.pageContext(),focus != null && focus.turn()<run.turnSeq ? focus.value() : null);
     }
     @Override public synchronized void focus(RunState run, MemoryTypes.Focus value) {

@@ -8,6 +8,33 @@ import java.util.List;
 
 /** Independent intent and clarification/condition candidates, plus optional emotion. */
 public interface PreparationModelPort {
+    record Joint(IntentRecognition recognition, Understanding understanding, Emotion emotion, boolean emotionInvalid) {
+        public Joint(IntentRecognition recognition, Understanding understanding) {
+            this(recognition, understanding, Emotion.UNKNOWN, false);
+        }
+    }
+    /** Only malformed structure in a completed response is eligible for a bounded repair. */
+    final class MalformedJoint extends RuntimeException {}
+    default boolean supportsJointV2(){return false;}
+    default Joint jointV2(Input input,Specification candidate,boolean required,boolean emotion,
+                          com.tianmu.agent.core.TurnScope scope,CallControl control) {
+        throw new UnsupportedOperationException("No joint v2 adapter");
+    }
+    /** Shadow routing still invokes the installed planner, so its prompt remains pinned. */
+    default String effectiveRevision(String projection,com.tianmu.agent.core.AdaptivePolicy policy,
+                                     PreparationPolicy preparation) {
+        return policy==null || !policy.adaptive()
+                ? revision(projection,preparation.aiFirst())
+                : policyRevision(projection,policy,preparation.emotionEnabled());
+    }
+    default String policyRevision(String projection,com.tianmu.agent.core.AdaptivePolicy policy,boolean emotion) {
+        return policy!=null && policy.jointRecognition() ? revision(projection)+"-joint-v1" : revision(projection);
+    }
+    default boolean supportsJoint(){return false;}
+    default Joint joint(Input input,Specification candidate,boolean required,CallControl control) {
+        throw new UnsupportedOperationException("No joint recognition adapter");
+    }
+
     default String revision(){return "preparation-v1";}
     default String revision(String projection){return revision();}
     default String revision(String projection, boolean aiFirst) { return revision(projection); }

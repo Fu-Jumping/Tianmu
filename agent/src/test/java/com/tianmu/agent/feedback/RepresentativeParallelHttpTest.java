@@ -81,6 +81,7 @@ class RepresentativeParallelHttpTest {
             if(!c.activeSkills().contains("video-content"))return Decision.tool("read_skill",Map.of("name","video-content"));
             var material=c.observations().stream().filter(r->r.tool().equals("prepare_feedback_materials")).findFirst();
             if(material.isEmpty()){
+                assertTrue(c.instructions().parallelToolCalls());
                 return new Decision(Kind.TOOL,new ToolCall("analyze_video_content",Map.of("video_id",1001),"video","sources"),null,null,List.of(new ToolCall("prepare_feedback_materials",Map.of(),"materials","sources")));
             }
             var visual=c.observations().stream().filter(r->r.tool().equals("analyze_video_content")).findFirst().orElseThrow();

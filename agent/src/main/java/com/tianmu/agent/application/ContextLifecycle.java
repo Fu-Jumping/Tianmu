@@ -12,7 +12,7 @@ public final class ContextLifecycle {
     private final ConversationStore conversations;
     private final RuntimeHarness harness;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private TranscriptChatService transcriptChat;
-    private boolean boundedContent(RunState run){return transcriptChat!=null && transcriptChat.protects(run);}
+    public boolean boundedContent(RunState run){return transcriptChat!=null && transcriptChat.protects(run);}
     @org.springframework.beans.factory.annotation.Autowired(required=false) private com.tianmu.agent.memory.MemoryRecallService recall;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private com.tianmu.agent.memory.CompactionService compaction;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private com.tianmu.agent.memory.MemoryLedger ledger;
@@ -43,6 +43,11 @@ public final class ContextLifecycle {
         else if(recall!=null && !overview)recall.inherit(run);
         if(compaction!=null)compaction.apply(run);
     }
+    public void restrict(RunState run) {
+        var request=run.preparedRequest();
+        if(request!=null && request.decision()!=null)
+            run.memory(request.decision().scope().filter(run.memory(),request.light()));
+    }
     public void recall(RunState run) { if(boundedContent(run)){transcriptChat.project(run);return;} if(recall!=null)recall.recall(run); }
     public void bindFocus(RunState run,com.tianmu.agent.core.TaskTypes.Specification specification) {
         var focus=run.memory().focus();
@@ -52,7 +57,7 @@ public final class ContextLifecycle {
             String resolved=resolvedVideoId(specification);
             if(resolved!=null)referenceVideoId=resolved;
         }
-        var updated=new com.tianmu.agent.core.MemoryTypes.Focus(focus.request(),focus.sourceRunId(),referenceVideoId,specification);
+        var updated=new com.tianmu.agent.core.MemoryTypes.Focus(focus.request(),focus.sourceRunId(),referenceVideoId,specification,run.memory().historyFloor());
         run.memory(run.memory().withContext(run.memory().environment(),updated));
         if(conversations!=null)conversations.focus(run,updated);
     }

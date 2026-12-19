@@ -1,6 +1,10 @@
 package com.tianmu.agent.model.deepseek;
 
 import com.tianmu.agent.core.AgentException;
+import com.tianmu.agent.core.AdaptivePolicy;
+import com.tianmu.agent.core.TurnScope;
+import com.tianmu.agent.harness.trace.TraceAttributes;
+import io.opentelemetry.api.trace.Span;
 import com.tianmu.agent.core.ExecutionPolicySnapshot.Context;
 import com.tianmu.agent.core.PreparationTypes.*;
 import com.tianmu.agent.core.TaskTypes.Specification;
@@ -29,6 +33,11 @@ final class DeepSeekPreparationModel implements PreparationModelPort {
     private final ObjectMapper mapper;
     private final String emotionPrompt, understandingPrompt, intentPrompt, legacyIntentPrompt, videoMatchPrompt, plannerPrompt;
     private final PromptCatalog prompts;
+    private String jointPrompt() {
+        return "联合识别。以下两个子任务各自的输出格式只适用于其对应子对象。\n"+
+                "子任务 recognition\n"+intentPrompt+"\n子任务 understanding\n"+understandingPrompt+
+                "\n只返回一个 JSON 对象，仅含 recognition 和 understanding 两个子对象。";
+    }
     DeepSeekPreparationModel(DeepSeekClient client, DeepSeekProperties config, ObjectMapper mapper, PromptCatalog prompts) {
         this.client = client; this.config = config; this.mapper = mapper;this.prompts=prompts;
         String common = "\n\n" + prompts.text("common.json-output");
@@ -82,7 +91,7 @@ final class DeepSeekPreparationModel implements PreparationModelPort {
         return memory;
     }
     private JsonNode call(String id,String variant,String prompt, Map<String, Object> payload, CallControl control, int tokens) {
-        return prompts.trace(id,variant,prompt,java.util.List.of("common.json-output"),()->client.complete(config.preparationModel(), client.messages(prompt, payload,control), tokens, control));
+        return prompts.trace(id,variant,prompt,java.util.List.of("common.json-output"),()->client.complete(config.preparationModel(), client.preparationMessages(prompt,payload,control,tokens), tokens, control));
     }
     @Override public String revision() {
         return revision(client.defaultHarnessProjection());
@@ -91,7 +100,7 @@ final class DeepSeekPreparationModel implements PreparationModelPort {
         return revision(projection, false);
     }
     @Override public String revision(String projection, boolean aiFirst) {
-        String inputVersion = Context.usesCompactPreparation(projection) ? "preparation-input-v4" : "preparation-input-v3";
+        String inputVersion = Context.scoped(projection) ? "preparation-input-v5" : Context.usesCompactPreparation(projection) ? "preparation-input-v4" : "preparation-input-v3";
         try {
             var material = new java.util.ArrayList<>(java.util.List.of("chat-native-v1",inputVersion,config.baseUrl().toString(),config.preparationModel(),config.preparationMaxTokens(),emotionPrompt,understandingPrompt,intentPrompt,legacyIntentPrompt,videoMatchPrompt));
             if (aiFirst) material.addAll(java.util.List.of("planner-input-v2", plannerPrompt));
@@ -296,7 +305,11 @@ final class DeepSeekPreparationModel implements PreparationModelPort {
         var payload = new LinkedHashMap<String, Object>();
         payload.put("intentCandidates", input.intentCandidates().stream().map(CandidateView::new).toList());
         payload.putAll(context(input,control,true));
-        JsonNode result=call("preparation.intent","CANDIDATES",intentPrompt,payload,control,256);fields(result,"primary","related");
+        JsonNode result=call("preparation.intent","CANDIDATES",intentPrompt,payload,control,256);
+        return parseIntent(input,result);
+    }
+    private IntentRecognition parseIntent(Input input,JsonNode result) {
+        fields(result,"primary","related");
         if(!result.path("related").isArray() || result.path("related").size()>4)throw new IllegalArgumentException("Invalid related goals");
         var related=new java.util.ArrayList<String>();
         for(var item:result.path("related")){if(!item.isTextual())throw new IllegalArgumentException("Invalid related goal");related.add(item.textValue());}
@@ -321,6 +334,113 @@ final class DeepSeekPreparationModel implements PreparationModelPort {
         candidate.put("requiresClarification", requiresClarification);
         payload.put("serverTaskCandidate", candidate);
         JsonNode result = call("preparation.understanding","CLARIFICATION",understandingPrompt, payload, control, config.preparationMaxTokens());
+        return parseUnderstanding(result);
+    }
+    @Override public boolean supportsJoint(){return true;}
+    @Override public Joint joint(Input input,Specification task,boolean required,CallControl control) {
+        var payload=context(input,control,true);
+        payload.put("businessDate",input.businessDate().toString());
+        payload.put("intentCandidates",input.intentCandidates().stream().map(CandidateView::new).toList());
+        ObjectNode candidate=mapper.valueToTree(task);
+        candidate.put("requiresClarification",required);
+        payload.put("serverTaskCandidate",candidate);
+        var result=call("preparation.understanding","JOINT_V1",jointPrompt(),payload,control,config.preparationMaxTokens());
+        fields(result,"recognition","understanding");
+        return new Joint(parseIntent(input,result.path("recognition")),parseUnderstanding(result.path("understanding")));
+    }
+    @Override public boolean supportsJointV2(){return true;}
+    @Override public String policyRevision(String projection,AdaptivePolicy policy,boolean emotion) {
+        if(policy==null || !policy.jointV2())return PreparationModelPort.super.policyRevision(projection,policy,emotion);
+        var prompt=prompts.get("preparation.joint");
+        try {
+            var contract=List.of("joint-v2.0",revision(projection),prompt.version(),prompt.content(),policy.tuning(),emotion);
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(mapper.writeValueAsBytes(contract)));
+        } catch(Exception e){throw new IllegalStateException("Cannot fingerprint joint recognition",e);}
+    }
+    private record ShortCandidate(String id,String label,String boundary,List<String> requiredConditions) {}
+    private Object candidate(IntentCandidate c,boolean compact) {
+        // Extensions without an explicit boundary keep their full descriptions.
+        if(!compact || c.boundary()==null || c.boundary().isBlank() || c.label().equals(c.id()))
+            return new CandidateView(c);
+        return new ShortCandidate(c.id(),c.label(),c.boundary(),c.requiredConditions());
+    }
+    private static boolean focusOnly(Input input,TurnScope scope) {
+        var focus=input.memory().focus();
+        if(focus==null || scope.explicitHistory() || scope.topic()!=TurnScope.Topic.CONTINUE
+                || !focus.sourceRunId().equals(scope.anchorRunId()) || focus.referenceVideoId()!=null
+                || focus.request().contains("已截断") || input.memory().environment()!=null)return false;
+        if(!focus.request().matches("(?s).*(?:什么是|解释|是什么|是什么意思).{0,32}"))return false;
+        return input.query().strip().matches("(?:再|继续)(?:举|给)(?:一|另一个|两|几)?个?(?:这种|该|这个)?(?:概念|手法|剪辑手法|技巧)?的?(?:例子|示例)(?:[，,]只用[一二两三四五0-9]句话)?[。！？?]?")
+            || input.query().strip().matches("再用更?通俗的话解释刚才的概念(?:[，,]只写一句)?[。？?]?");
+    }
+    @Override public Joint jointV2(Input input,Specification task,boolean required,boolean emotion,TurnScope scope,CallControl control) {
+        var tuning=control.frozenContext().adaptive().tuning();
+        var candidates=input.intentCandidates().stream().map(c->candidate(c,tuning.compactCandidates())).toList();
+        var memory=preparationMemory(input,true);
+        boolean focused=tuning.focusedHistory() && !required && "unclassified".equals(task.type()) && focusOnly(input,scope);
+        var options=tuning.response();
+        String subject=null;
+        if(options!=null && options.selection()!=AdaptivePolicy.Dynamic.OFF) {
+            var need=com.tianmu.agent.preparation.ResponsePlanner.dependency(input.query(),scope);
+            boolean scopedFocus=!required && "unclassified".equals(task.type()) && input.memory().environment()==null
+                    && input.memory().focus()!=null && input.memory().focus().referenceVideoId()==null
+                    && input.memory().focus().sourceRunId().equals(scope.anchorRunId())
+                    && !input.memory().focus().request().contains("已截断")
+                    && input.memory().focus().request().matches("(?s).*(?:什么是|解释|是什么意思|是什么).{0,32}")
+                    && (need==com.tianmu.agent.core.ResponsePlan.Need.TOPIC || need==com.tianmu.agent.core.ResponsePlan.Need.NEW_EXAMPLE);
+            TraceAttributes.apply(Span.current(),Map.of("context.reference_need",need.name(),"context.selection_mode",options.selection().name()));
+            if(options.selection()==AdaptivePolicy.Dynamic.ENFORCE) {
+                if(scopedFocus)subject=com.tianmu.agent.preparation.ResponsePlanner.subject(input.memory().focus().request());
+                focused=subject!=null;
+            }
+        }
+        if(options!=null && options.performance()!=null && options.performance().sufficiency()==AdaptivePolicy.Dynamic.ENFORCE
+                && !required && "unclassified".equals(task.type())
+                && com.tianmu.agent.model.ContextSelector.selfContainedTitle(input.query(),scope,input.memory())
+                && memory.path("recent") instanceof com.fasterxml.jackson.databind.node.ArrayNode recent){
+            while(recent.size()>2)recent.remove(0);
+        }
+        if(focused) {
+            memory.removeAll();
+            memory.putObject("focus").put("request",subject==null?input.memory().focus().request():subject);
+        }
+        var payload=new LinkedHashMap<String,Object>();
+        payload.put("intentCandidates",candidates);
+        payload.put("emotionEnabled",emotion);
+        payload.put("businessDate",input.businessDate().toString());
+        payload.put("topic",scope.topic().name());
+        payload.put("resource",scope.resource().name());
+        ObjectNode candidate=mapper.createObjectNode();
+        candidate.put("type",task.type()).put("requiresClarification",required);
+        candidate.set("conditions",mapper.valueToTree(task.conditions()));
+        if(task.analysis()!=null)candidate.set("analysis",mapper.valueToTree(task.analysis()));
+        payload.put("serverTaskCandidate",candidate);
+        payload.put("memory",memory);
+        payload.put("query",input.query());
+        String id="preparation.joint";
+        String prompt=prompts.text(id);
+        try {
+            TraceAttributes.apply(Span.current(),Map.of("preparation.candidate_bytes",mapper.writeValueAsBytes(candidates).length,
+                    "preparation.history_bytes",mapper.writeValueAsBytes(memory).length,"preparation.history_mode",focused?"FOCUS":"FULL"));
+        } catch(com.fasterxml.jackson.core.JsonProcessingException e){throw new IllegalArgumentException("Invalid joint input",e);}
+        try {
+            var response=prompts.trace(id,"JOINT_V2",prompt,List.of(),()->client.complete(config.preparationModel(),
+                    client.preparationMessages(prompt,payload,control,config.preparationMaxTokens()),config.preparationMaxTokens(),control));
+            var joint=JointRecognition.parse(input,response,emotion);
+            TraceAttributes.apply(Span.current(),Map.of("preparation.output_state","VALID",
+                    "preparation.emotion_degraded",joint.emotionInvalid()));
+            return joint;
+        } catch(AgentException error) {
+            if(!"INVALID_MODEL_RESPONSE".equals(error.code()))throw error;
+            TraceAttributes.apply(Span.current(),Map.of("preparation.output_state","MALFORMED"));
+            throw new MalformedJoint();
+        } catch(MalformedJoint | IllegalArgumentException e) {
+            TraceAttributes.apply(Span.current(),Map.of("preparation.output_state",e instanceof MalformedJoint?"MALFORMED":"REJECTED"));
+            throw e;
+        }
+    }
+    private Understanding parseUnderstanding(JsonNode result) {
         boolean structured=result.has("issue") || result.has("missingFields");
         if(structured)fields(result,"needsClarification","clarificationQuestion","conditions","rewrittenQuery","issue","missingFields");
         else fields(result, "needsClarification", "clarificationQuestion", "conditions", "rewrittenQuery");

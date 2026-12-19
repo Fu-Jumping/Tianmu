@@ -1,6 +1,9 @@
 package com.tianmu.agent.model.deepseek;
 
 import com.tianmu.agent.core.AgentException;
+import com.tianmu.agent.core.AdaptivePolicy;
+import com.tianmu.agent.core.ModelInstructions;
+import com.tianmu.agent.core.ModelInstructions.ToolChoice;
 import com.tianmu.agent.harness.trace.TraceAttributes;
 import com.tianmu.agent.harness.trace.TraceDetails;
 import com.tianmu.agent.runtime.control.CallControl;
@@ -89,14 +92,24 @@ public final class DeepSeekClient {
         return complete(model,messages,maxTokens,control,external,null);
     }
     public JsonNode completeHarness(String model,List<? extends Map<String,?>> messages,List<com.tianmu.agent.core.AgentTypes.ToolDefinition> tools,int maxTokens,CallControl control) {
-        return completeHarness(model,messages,tools,maxTokens,control,false);
+        return completeHarnessRequest(model,messages,tools,maxTokens,control,ModelInstructions.automatic());
     }
     public JsonNode completeHarness(String model,List<? extends Map<String,?>> messages,List<com.tianmu.agent.core.AgentTypes.ToolDefinition> tools,int maxTokens,CallControl control,boolean requireTool) {
-        return completeHarness(model,messages,tools,maxTokens,control,requireTool?"required":null);
+        return completeHarnessRequest(model,messages,tools,maxTokens,control,
+                requireTool?ModelInstructions.requireAny():ModelInstructions.automatic());
     }
     public JsonNode completeHarness(String model,List<? extends Map<String,?>> messages,List<com.tianmu.agent.core.AgentTypes.ToolDefinition> tools,int maxTokens,CallControl control,String requiredTool) {
-        if(requiredTool!=null && (tools.isEmpty() || !"required".equals(requiredTool) && tools.stream().noneMatch(t->t.name().equals(requiredTool))))throw new AgentException("INVALID_DECISION","Required resource tool is not exposed");
-        return complete(model,messages,maxTokens,control,false,List.copyOf(tools),requiredTool);
+        if (requiredTool == null || "required".equals(requiredTool))
+            return completeHarness(model,messages,tools,maxTokens,control,requiredTool!=null);
+        if (requiredTool.isBlank()) throw new AgentException("INVALID_DECISION", "Required tool is not exposed");
+        return completeHarnessRequest(model,messages,tools,maxTokens,control,ModelInstructions.requireNamed(requiredTool,""));
+    }
+    JsonNode completeHarnessRequest(String model, List<? extends Map<String,?>> messages,
+            List<com.tianmu.agent.core.AgentTypes.ToolDefinition> tools, int maxTokens, CallControl control, ModelInstructions instructions) {
+        if (tools.isEmpty() && (instructions.toolChoice()!=ToolChoice.AUTO || instructions.parallelToolCalls())
+                || instructions.toolChoice()==ToolChoice.REQUIRE_NAMED && tools.stream().noneMatch(t->t.name().equals(instructions.toolName())))
+            throw new AgentException("INVALID_DECISION", "Required tool is not exposed");
+        return complete(model,messages,maxTokens,control,false,List.copyOf(tools),instructions,false,4096);
     }
     public JsonNode toolArguments(String text) {
         try {
@@ -106,28 +119,22 @@ public final class DeepSeekClient {
         } catch(Exception e) { throw new AgentException("INVALID_DECISION","Invalid native tool arguments"); }
     }
     private JsonNode complete(String model,List<? extends Map<String,?>> messages,int maxTokens,CallControl control,boolean external,List<com.tianmu.agent.core.AgentTypes.ToolDefinition> nativeTools) {
-        return complete(model,messages,maxTokens,control,external,nativeTools,null);
-    }
-    private JsonNode complete(String model,List<? extends Map<String,?>> messages,int maxTokens,CallControl control,boolean external,List<com.tianmu.agent.core.AgentTypes.ToolDefinition> nativeTools,String requiredTool) {
-        return complete(model,messages,maxTokens,control,external,nativeTools,requiredTool,false);
+        return complete(model,messages,maxTokens,control,external,nativeTools,ModelInstructions.automatic(),false,4096);
     }
     public JsonNode completeFeedbackOnce(String model,List<? extends Map<String,?>> messages,CallControl control) {
-        return complete(model,messages,1024,control,true,null,null,true,FEEDBACK_CONFIRMATION_MAX_INPUT_BYTES);
+        return complete(model,messages,1024,control,true,null,ModelInstructions.automatic(),true,FEEDBACK_CONFIRMATION_MAX_INPUT_BYTES);
     }
     public JsonNode completeFeedbackDirect(String model,List<? extends Map<String,?>> messages,CallControl control) {
-        return complete(model,messages,2048,control,true,null,null,true,65536);
+        return complete(model,messages,2048,control,true,null,ModelInstructions.automatic(),true,65536);
     }
     /** Bounded structured background operation; no replayable HTTP body or implicit retry. */
     public JsonNode completeStructuredOnce(String model,List<? extends Map<String,?>> messages,int maxTokens,int maxInputBytes,CallControl control) {
         if(maxTokens<128 || maxTokens>16384 || maxInputBytes<1024 || maxInputBytes>1048576)
             throw new IllegalArgumentException("Invalid structured model limits");
-        return complete(model,messages,maxTokens,control,true,null,null,true,maxInputBytes);
+        return complete(model,messages,maxTokens,control,true,null,ModelInstructions.automatic(),true,maxInputBytes);
     }
-    private JsonNode complete(String model,List<? extends Map<String,?>> messages,int maxTokens,CallControl control,boolean external,List<com.tianmu.agent.core.AgentTypes.ToolDefinition> nativeTools,String requiredTool,boolean once) {
-        return complete(model,messages,maxTokens,control,external,nativeTools,requiredTool,once,4096);
-    }
-    private JsonNode complete(String model,List<? extends Map<String,?>> messages,int maxTokens,CallControl control,boolean external,List<com.tianmu.agent.core.AgentTypes.ToolDefinition> nativeTools,String requiredTool,boolean once,int onceBudget) {
-        if(tracer==null)return invoke(model,messages,maxTokens,control,external,nativeTools,requiredTool,once,onceBudget);
+    private JsonNode complete(String model,List<? extends Map<String,?>> messages,int maxTokens,CallControl control,boolean external,List<com.tianmu.agent.core.AgentTypes.ToolDefinition> nativeTools,ModelInstructions instructions,boolean once,int onceBudget) {
+        if(tracer==null)return invoke(model,messages,maxTokens,control,external,nativeTools,instructions,once,onceBudget);
         var span=tracer.spanBuilder("model.request").startSpan();
         com.tianmu.agent.harness.trace.TraceNode.begin(span,"model.request");
         TraceAttributes.apply(span,Map.of("model.dispatched",false,"model.name",model));
@@ -135,27 +142,16 @@ public final class DeepSeekClient {
         String run=io.opentelemetry.context.Context.current().get(com.tianmu.agent.harness.trace.TraceUsage.RUN_ID);
         if(run!=null)TraceAttributes.apply(span,Map.of("run.id",run));
         try(var scope=span.makeCurrent()){
-            var result=invoke(model,messages,maxTokens,control,external,nativeTools,requiredTool,once,onceBudget);
+            var result=invoke(model,messages,maxTokens,control,external,nativeTools,instructions,once,onceBudget);
             com.tianmu.agent.harness.trace.TraceNode.success(span);return result;
         }catch(RuntimeException error){com.tianmu.agent.harness.trace.TraceNode.failure(span,error);span.setStatus(io.opentelemetry.api.trace.StatusCode.ERROR);throw error;}
         finally{span.end();}
     }
-    private JsonNode invoke(String model,List<? extends Map<String,?>> messages,int maxTokens,CallControl control,boolean external,List<com.tianmu.agent.core.AgentTypes.ToolDefinition> nativeTools,String requiredTool,boolean once,int onceBudget) {        com.tianmu.agent.harness.trace.TracePrompt.capture(messages);
-        TraceAttributes.apply(Span.current(),Map.of("model.version_state","REQUESTED_ONLY"));
-        control.checkpoint();
-        if(quotaBlockedUntil!=0 && System.nanoTime()-quotaBlockedUntil<0)
-            throw new AgentException("MODEL_QUOTA_EXHAUSTED","Model provider quota is unavailable; calls paused for five minutes");
-        contexts(control).check(messages);
-        boolean streaming=nativeTools!=null && control.textOutput()!=null;
-        TraceAttributes.apply(Span.current(),Map.of("model.tool_protocol",nativeTools==null?"json_structured":"native_tools"));
-        // Declared before any trace attribute so the provider identity is recorded once, from the
-        // same selection the request body uses.
-        final String protocol=config.resolvedProtocol();
-        TraceAttributes.apply(Span.current(), Map.of("model.name", model, "model.provider", protocol, "model.max_tokens", maxTokens,
-                "model.temperature", 0, "model.streaming", streaming, "model.first_token_state", streaming?"PENDING":"NOT_APPLICABLE", "model.message_count", messages.size(), "model.reasoning_state", "DISABLED"));
-        long nanos = Duration.between(Instant.now(), control.deadline()).toNanos();
-        if (nanos <= 0) throw unavailable();
-        try {
+    private Map<String,Object> encodeRequest(String model,List<? extends Map<String,?>> messages,int maxTokens,
+            List<com.tianmu.agent.core.AgentTypes.ToolDefinition> nativeTools,ModelInstructions instructions,
+            boolean external,boolean once,boolean streaming,boolean record,CallControl control) {
+            final String protocol=config.resolvedProtocol();
+            if(record)TraceAttributes.apply(Span.current(),Map.of("model.thinking_contract",protocol));
             Map<String,Object> requestBody=new LinkedHashMap<>();
             // Thinking fields are chosen by the documented contract of the provider the request is
             // actually sent to, not by the model name: deepseek.com documents a `thinking` object
@@ -163,10 +159,13 @@ public final class DeepSeekClient {
             boolean deepseekProtocol="deepseek".equals(protocol);
             boolean siliconflowProtocol="siliconflow".equals(protocol);
             // DeepSeek rejects named or required tool_choice in thinking mode.
-            boolean thinking=deepseekProtocol && !once && config.thinkingEnabled() && requiredTool==null && (nativeTools!=null || external);
-            TraceAttributes.apply(Span.current(),Map.of("model.reasoning_state",thinking?"ENABLED":"DISABLED"));
-            TraceAttributes.apply(Span.current(),Map.of("model.thinking_contract",protocol));
-            if(thinking){String effort=external?config.analysisThinkingEffort():config.thinkingEffort();requestBody.put("reasoning_effort",effort);TraceAttributes.apply(Span.current(),Map.of("model.reasoning_effort",effort));}
+            boolean autoToolChoice = instructions.toolChoice() == ToolChoice.AUTO;
+            boolean thinking=instructions.reasoning()!=AdaptivePolicy.Reasoning.DISABLED && !once && deepseekProtocol && config.thinkingEnabled() && autoToolChoice && (nativeTools!=null || external);
+            if(record)TraceAttributes.apply(Span.current(),Map.of("model.reasoning_state",thinking?"ENABLED":"DISABLED",
+                "model.requested_reasoning",instructions.reasoning()==null?"INHERIT":instructions.reasoning().name(),
+                "model.effective_reasoning",thinking?(external?config.analysisThinkingEffort():
+                        instructions.reasoning()==AdaptivePolicy.Reasoning.LOW?"low":config.thinkingEffort()):"disabled"));
+            if(thinking){String effort=external?config.analysisThinkingEffort():instructions.reasoning()==AdaptivePolicy.Reasoning.LOW?"low":config.thinkingEffort();requestBody.put("reasoning_effort",effort);if(record)TraceAttributes.apply(Span.current(),Map.of("model.reasoning_effort",effort));}
             if(nativeTools!=null && deepseekProtocol && config.thinkingEnabled()) {
                 var replay=new ArrayList<Map<String,Object>>();
                 for(var message:messages){var copy=new LinkedHashMap<String,Object>(message);if("assistant".equals(copy.get("role")))copy.putIfAbsent("reasoning_content","");replay.add(copy);}
@@ -184,19 +183,109 @@ public final class DeepSeekClient {
             if(nativeTools==null)requestBody.put("response_format",Map.of("type","json_object"));
             if(nativeTools!=null && !nativeTools.isEmpty()) {
                 requestBody.put("tools",nativeTools.stream().map(t->Map.of("type","function","function",Map.of("name",t.name(),"description",t.description(),"parameters",t.inputSchema()))).toList());
-                Object choice=requiredTool==null?"auto":"required".equals(requiredTool)?"required":Map.of("type","function","function",Map.of("name",requiredTool));
-                boolean parallelSources=requiredTool==null
-                        && (nativeTools.stream().anyMatch(t->java.util.Set.of("query_video_metrics","query_danmaku","read_result","analyze_video_content").contains(t.name()))
-                        || nativeTools.stream().anyMatch(t->t.name().equals("analyze_comments")) && nativeTools.stream().anyMatch(t->t.name().equals("analyze_danmaku")));
-                requestBody.put("tool_choice",choice);requestBody.put("parallel_tool_calls",parallelSources);
-                TraceAttributes.apply(Span.current(),Map.of("model.tool_choice",requiredTool==null?"auto":requiredTool));
+                String choiceLabel = switch (instructions.toolChoice()) {
+                    case AUTO -> "auto";
+                    case REQUIRE_ANY -> "required";
+                    case REQUIRE_NAMED -> instructions.toolName();
+                };
+                Object choice = instructions.toolChoice() == ToolChoice.REQUIRE_NAMED
+                        ? Map.of("type","function","function",Map.of("name",choiceLabel)) : choiceLabel;
+                requestBody.put("tool_choice",choice);
+                requestBody.put("parallel_tool_calls",instructions.parallelToolCalls());
+                if(record)TraceAttributes.apply(Span.current(),Map.of("model.tool_choice",choiceLabel));
             }
+            var frozen=control.frozenContext();
+            if(!external && !once && frozen!=null && frozen.adaptive()!=null && frozen.adaptive().response()!=null
+                    && frozen.adaptive().response().prefix()==AdaptivePolicy.Dynamic.ENFORCE)
+                return StableRequest.order(requestBody);
+            return requestBody;
+    }
+    private com.tianmu.agent.model.ContextPressure pressure(CallControl control,String model,int output,
+            List<com.tianmu.agent.core.AgentTypes.ToolDefinition> tools,ModelInstructions instructions) {
+        var frozen=control.frozenContext();
+        if(frozen==null || frozen.adaptive()==null || frozen.adaptive().tuning()==null
+                || frozen.adaptive().tuning().dynamic()==com.tianmu.agent.core.AdaptivePolicy.Dynamic.OFF)return null;
+        return new com.tianmu.agent.model.ContextPressure(frozen.adaptive(),frozen.maxInputBytes(),output,messages->{
+            control.checkpoint();
+            var body=encodeRequest(model,messages,output,tools,instructions,false,false,tools!=null && control.textOutput()!=null,false,control);
+            try {
+                return new com.tianmu.agent.model.ContextPressure.Size(mapper.writeValueAsBytes(body).length,
+                        mapper.writeValueAsBytes(List.of(Map.of("request",body))).length);
+            } catch(com.fasterxml.jackson.core.JsonProcessingException e){throw new IllegalArgumentException("Invalid projection",e);}
+        });
+    }
+    List<Map<String,String>> preparationMessages(String instruction,Map<String,?> input,CallControl control,int output) {
+        return contexts(control).build(instruction,input,pressure(control,config.preparationModel(),output,null,ModelInstructions.automatic()));
+    }
+    JsonNode plannedRequest(String instruction,com.tianmu.agent.core.AgentTypes.ModelContext context,
+                            CallControl control,String action,List<com.tianmu.agent.core.AgentTypes.ToolDefinition> tools,
+                            ResolvedCallPlan proposed) {
+        // Preserve the normal authorized projection. Expansion must fit the same messages without eviction.
+        var messages = plannedMessages(instruction,context,control,action,tools,proposed.instructions());
+        var plan = proposed;
+        if (proposed.tokens() > config.harnessMaxTokens()) {
+            var dry = pressure(control,config.harnessModel(),proposed.tokens(),tools,proposed.instructions());
+            long bytes;
+            boolean hard;
+            if (dry != null) {
+                var size = dry.size(messages);
+                bytes = size.body();
+                hard = dry.hard(size) || size.guarded() > control.frozenContext().maxInputBytes();
+            } else {
+                var body = encodeRequest(config.harnessModel(),messages,proposed.tokens(),tools,proposed.instructions(),
+                        false,false,control.textOutput()!=null,false,control);
+                try {
+                    bytes = mapper.writeValueAsBytes(body).length;
+                    hard = mapper.writeValueAsBytes(List.of(Map.of("request",body))).length > control.frozenContext().maxInputBytes();
+                } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+                    throw new AgentException("MODEL_ERROR","Cannot measure model request");
+                }
+            }
+            plan = proposed.constrain(control,config.harnessMaxTokens(),bytes,hard);
+        }
+        var policy = com.tianmu.agent.core.CallPolicy.of(control.frozenContext());
+        if (policy != null) TraceAttributes.apply(Span.current(),Map.of(
+                "plan.intent",control.intent().name(),"plan.proposed_reasoning",plan.proposed().name(),
+                "plan.selected_cap",plan.tokens(),"plan.cap_reason",plan.limit(),
+                "plan.candidate_cap",control.intent()==com.tianmu.agent.core.CallIntent.LONG_ANSWER
+                        ?policy.longTokens():config.harnessMaxTokens()));
+        return completeHarnessRequest(config.harnessModel(),messages,tools,plan.tokens(),control,plan.instructions());
+    }
+
+    List<Map<String,Object>> plannedMessages(String instruction,com.tianmu.agent.core.AgentTypes.ModelContext context,
+            CallControl control,String action,List<com.tianmu.agent.core.AgentTypes.ToolDefinition> tools,ModelInstructions options) {
+        var frozen=control.frozenContext();
+        if(frozen==null || frozen.adaptive()==null || frozen.adaptive().tuning()==null)
+            return harnessMessages(instruction,context,control,action);
+        var builder=new com.tianmu.agent.model.HarnessContextBuilder(mapper,com.tianmu.agent.runtime.control.RunPolicies.context(frozen));
+        return builder.build(instruction,context,action,harnessProjection(control),
+                pressure(control,config.harnessModel(),config.harnessMaxTokens(),tools,options),
+                frozen.adaptive().tuning().compactTools(),frozen.adaptive().response());
+    }
+    private JsonNode invoke(String model,List<? extends Map<String,?>> messages,int maxTokens,CallControl control,boolean external,List<com.tianmu.agent.core.AgentTypes.ToolDefinition> nativeTools,ModelInstructions instructions,boolean once,int onceBudget) {
+        com.tianmu.agent.harness.trace.TracePrompt.capture(messages);
+        TraceAttributes.apply(Span.current(),Map.of("model.version_state","REQUESTED_ONLY"));
+        control.checkpoint();
+        if(quotaBlockedUntil!=0 && System.nanoTime()-quotaBlockedUntil<0)
+            throw new AgentException("MODEL_QUOTA_EXHAUSTED","Model provider quota is unavailable; calls paused for five minutes");
+        contexts(control).check(messages);
+        boolean streaming=nativeTools!=null && control.textOutput()!=null;
+        TraceAttributes.apply(Span.current(),Map.of("model.tool_protocol",nativeTools==null?"json_structured":"native_tools"));
+        TraceAttributes.apply(Span.current(), Map.of("model.name", model, "model.provider", config.resolvedProtocol(), "model.max_tokens", maxTokens,
+                "model.temperature", 0, "model.streaming", streaming, "model.first_token_state", streaming?"PENDING":"NOT_APPLICABLE", "model.message_count", messages.size(), "model.reasoning_state", "DISABLED"));
+        long nanos = Duration.between(Instant.now(), control.deadline()).toNanos();
+        if (nanos <= 0) throw unavailable();
+        try {
+            boolean autoToolChoice=instructions.toolChoice()==ToolChoice.AUTO;
+            var requestBody=encodeRequest(model,messages,maxTokens,nativeTools,instructions,external,once,streaming,true,control);
             TraceAttributes.apply(Span.current(),com.tianmu.agent.model.ModelPayloadMetrics.measure(mapper,requestBody));
             contexts(control).check(List.of(Map.of("request",requestBody)));
             TraceDetails.capture("input", requestBody, "MODEL_REQUEST");
             if(once && mapper.writeValueAsBytes(messages).length>onceBudget)
                 throw new AgentException("MODEL_CONTEXT_TOO_LARGE","Confirmation input exceeds the request budget");
             byte[] payload = mapper.writeValueAsBytes(requestBody);
+            if(control.frozenContext()!=null)
+                ModelWindow.check(control.frozenContext().adaptive(),payload.length,maxTokens);
             // Stage 4B-1 fee lifecycle: admit before dispatch; this dispatch's own response settles
             // its reservation, any dispatch failure retains it. Null handle = gate disarmed.
             // The exit key names the host the bytes actually go to: a price row belongs to the
@@ -229,9 +318,16 @@ public final class DeepSeekClient {
                             .timeout(Duration.ofNanos(attemptNanos)).header("Authorization", "Bearer " + config.apiKey())
                             .header("Content-Type", "application/json").POST(once || nonReplayable ? oneShot(payload) : HttpRequest.BodyPublishers.ofByteArray(payload)).build();
                     final var bound = feeReservation;
-                    body = com.tianmu.agent.runtime.control.ModelBudget.execute(control, model, external, reservation, () ->
-                            streaming ? exchangeStream(request, control, payload, bound, emitted)
-                                    : exchange(request, control, payload, bound));
+                    body = com.tianmu.agent.runtime.control.ModelBudget.execute(control, model, external, reservation, () -> {
+                        var frozen=control.frozenContext();
+                        var response=frozen==null || frozen.adaptive()==null ? null : frozen.adaptive().response();
+                        if (!once && !external && response!=null && response.prefix()!=AdaptivePolicy.Dynamic.OFF) {
+                            StableRequest.observe(mapper,requestBody,nativeTools!=null, response.performance()!=null
+                                    && response.performance().diagnostics()==AdaptivePolicy.Diagnostics.SEGMENTS);
+                        }
+                        return streaming ? exchangeStream(request, control, payload, bound, emitted)
+                                         : exchange(request, control, payload, bound);
+                    });
                     if (feeReservation != null) {
                         try {
                             feeReservation.settle(body);
@@ -284,16 +380,26 @@ public final class DeepSeekClient {
             if("length".equals(choice.path("finish_reason").asText()))throw new AgentException("MODEL_OUTPUT_LIMIT","Model output budget exhausted before a complete result");
             if(nativeTools!=null && choice.path("message").path("tool_calls").isArray() && !choice.path("message").path("tool_calls").isEmpty()) {
                 if(nativeTools.isEmpty() || !"tool_calls".equals(choice.path("finish_reason").asText()))throw new AgentException("INVALID_DECISION","Unexpected native tool call");
-                if(requiredTool!=null && !"required".equals(requiredTool))for(var call:choice.path("message").path("tool_calls"))
-                    if(!requiredTool.equals(call.path("function").path("name").asText()))throw new AgentException("INVALID_DECISION","Provider selected a tool outside the required resource step");
+                if(instructions.toolChoice()==ToolChoice.REQUIRE_NAMED)for(var call:choice.path("message").path("tool_calls"))
+                    if(!instructions.toolName().equals(call.path("function").path("name").asText()))throw new AgentException("INVALID_DECISION","Provider selected a tool outside the required resource step");
                 return choice.path("message");
             }
-            if(requiredTool!=null)throw new AgentException("INVALID_DECISION","Provider omitted the required resource tool call");
+            if(!autoToolChoice)throw new AgentException("INVALID_DECISION","Provider omitted the required resource tool call");
             if (!"stop".equals(choice.path("finish_reason").asText())) throw unavailable();
             JsonNode content = choice.path("message").path("content");
             if (!content.isTextual() || content.textValue().isBlank()) throw unavailable();
             if(nativeTools!=null)return choice.path("message");
-            JsonNode result = responseObject(content.textValue());
+            boolean strictJoint=nativeTools==null && !external && control.frozenContext()!=null
+                    && control.frozenContext().adaptive()!=null && control.frozenContext().adaptive().jointV2();
+            JsonNode result;
+            if(strictJoint) {
+                // Only this point is past a settled provider response with finish_reason=stop.
+                try {result=mapper.readTree(content.textValue());}
+                catch(com.fasterxml.jackson.core.JsonProcessingException malformed) {
+                    throw new AgentException("INVALID_MODEL_RESPONSE","Completed joint response is malformed");
+                }
+                if(result==null || !result.isObject())throw new AgentException("INVALID_MODEL_RESPONSE","Expected joint object");
+            } else result=responseObject(content.textValue());
             if (result == null || !result.isObject()) throw unavailable();
             return result;
         } catch (AgentException e) { throw e; }
@@ -412,9 +518,13 @@ public final class DeepSeekClient {
     private JsonNode exchangeStream(HttpRequest request, CallControl control, byte[] payload,
             com.tianmu.agent.evaluation.admission.EvaluationFeeGate.Reservation fee,
             java.util.concurrent.atomic.AtomicBoolean progressed) {
-        long started=System.nanoTime();var first=new java.util.concurrent.atomic.AtomicBoolean();
+        long started=System.nanoTime();
+        var timeline=StreamTiming.enabled(control)?new StreamTiming(started):null;
+        boolean received=false;
         control.beforeDispatch();
         correctionAttempt();
+        if (timeline!=null) TraceAttributes.apply(Span.current(),Map.of("time.remaining_at_dispatch_ms",
+                Math.max(0,Duration.between(Instant.now(),control.deadline()).toMillis())));
         TraceAttributes.apply(Span.current(),Map.of("model.dispatched",true));
         var future=http.send(request, HttpResponse.BodyHandlers.ofInputStream(), payload, fee);
         var body=new java.util.concurrent.atomic.AtomicReference<InputStream>();
@@ -422,7 +532,10 @@ public final class DeepSeekClient {
         long remaining=Math.max(1,Duration.between(Instant.now(),control.deadline()).toMillis());
         var timeout=STREAM_DEADLINES.schedule(close,remaining,TimeUnit.MILLISECONDS);
         try(var registration=control.cancellation().onCancel(close)){
-            var response=future.get(remaining,TimeUnit.MILLISECONDS);body.set(response.body());control.checkpoint();
+            var response=future.get(remaining,TimeUnit.MILLISECONDS);body.set(response.body());
+            if(timeline!=null) timeline.headers(System.nanoTime());
+            TraceAttributes.apply(Span.current(),Map.of("model.headers_ms",(System.nanoTime()-started)/1_000_000));
+            control.checkpoint();
             if(!Instant.now().isBefore(control.deadline()))throw failure("MODEL_UNAVAILABLE","Model response deadline exceeded",com.tianmu.agent.model.TransportFault.Kind.WAIT_TIMEOUT,0,-1,started);
             TraceAttributes.apply(Span.current(),Map.of("model.http_status",response.statusCode()));
             if (response.statusCode() == 400) {
@@ -440,11 +553,16 @@ public final class DeepSeekClient {
             TraceAttributes.apply(Span.current(),Map.of("model.streaming",true));
             if(!response.headers().firstValue("Content-Type").orElse("").contains("text/event-stream")) {
                 TraceAttributes.apply(Span.current(),Map.of("model.streaming",false,"model.first_token_state","NOT_APPLICABLE"));
-                return parse(readBounded(response.body(),131072,started),started);
+                timeline=null;return parse(readBounded(response.body(),131072,started),started);
             }
             var sink=control.textOutput();
             java.util.function.Consumer<String> guarded=sink==null?null:(text->{if(text!=null&&!text.isEmpty())progressed.set(true);sink.accept(text);});
-            var parser=new NativeSseResponse(mapper,guarded,()->{if(first.compareAndSet(false,true))TraceAttributes.apply(Span.current(),Map.of("model.first_token_state","RECEIVED","model.first_token_ms",(System.nanoTime()-started)/1_000_000));});
+            var parser=new NativeSseResponse(mapper,guarded,()->{}).timeline(timeline).observe((key,nanos)->{
+                long ms=Math.max(0,(nanos-started)/1_000_000);
+                if(key.equals("model.first_token_ms"))
+                    TraceAttributes.apply(Span.current(),Map.of(key,ms,"model.first_token_state","RECEIVED"));
+                else TraceAttributes.apply(Span.current(),Map.of(key,ms));
+            });
             var line=new ByteArrayOutputStream();var data=new StringBuilder();int total=0,next;
             while((next=response.body().read())!=-1){
                 if(++total>2097152||line.size()>131072)throw failure("MODEL_UNAVAILABLE","Model response too large",com.tianmu.agent.model.TransportFault.Kind.OVERSIZE,0,-1,started);
@@ -455,7 +573,7 @@ public final class DeepSeekClient {
                 else if(text.startsWith("data:")){if(!data.isEmpty())data.append('\n');data.append(text.substring(5).stripLeading());if(data.length()>131072)throw failure("MODEL_UNAVAILABLE","Model response too large",com.tianmu.agent.model.TransportFault.Kind.OVERSIZE,0,-1,started);}
             }
             if(line.size()>0){String tail=line.toString(java.nio.charset.StandardCharsets.UTF_8).stripTrailing();if(tail.startsWith("data:")){if(!data.isEmpty())data.append('\n');data.append(tail.substring(5).stripLeading());}}
-            if(!data.isEmpty())parser.accept(data.toString());return parser.result();
+            if(!data.isEmpty())parser.accept(data.toString());var result=parser.result();received=true;return result;
         }catch(AgentException e){throw e;}catch(Exception e){
             if(e instanceof InterruptedException) Thread.currentThread().interrupt();
             if(nonReplayable && (e instanceof TimeoutException || !Instant.now().isBefore(control.deadline())))
@@ -464,7 +582,7 @@ public final class DeepSeekClient {
             control.checkpoint();
             throw new com.tianmu.agent.model.TransportFailure("MODEL_UNAVAILABLE", "Model response unavailable", classify(e, started));
         }
-        finally{TraceAttributes.apply(Span.current(),Map.of("model.response_ms",millis(started)));timeout.cancel(false);close.run();}
+        finally{if(timeline!=null)timeline.finish(control,received);TraceAttributes.apply(Span.current(),Map.of("model.response_ms",millis(started)));timeout.cancel(false);close.run();}
     }
     private JsonNode exchange(HttpRequest request, CallControl control, byte[] payload,
             com.tianmu.agent.evaluation.admission.EvaluationFeeGate.Reservation fee) {

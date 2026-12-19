@@ -2,7 +2,10 @@ package com.tianmu.agent.harness;
 
 import com.tianmu.agent.core.AgentException;
 import com.tianmu.agent.core.AgentTypes.*;
+import com.tianmu.agent.core.ModelInstructions;
+import com.tianmu.agent.core.ReportTaskState;
 import com.tianmu.agent.runtime.*;
+import com.tianmu.agent.runtime.spi.TaskExecutionPolicy;
 import com.tianmu.agent.skill.SkillCatalog;
 import com.tianmu.agent.config.ExecutionConfiguration;
 import org.junit.jupiter.api.Test;
@@ -13,6 +16,41 @@ import java.util.concurrent.atomic.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class NativeToolBatchTest {
+    @Test void modelBatchHintUsesTheToolCatalogAfterContextTransforms() {
+        var keepClarification = new com.tianmu.agent.harness.hook.TransformHook<ModelContext>() {
+            public String name() { return "restrict-tools"; }
+            public com.tianmu.agent.harness.hook.TransformPoint<ModelContext> point() {
+                return com.tianmu.agent.harness.hook.TransformPoint.CONTEXT;
+            }
+            public ModelContext transform(ModelContext context, com.tianmu.agent.harness.hook.TransformContext scope) {
+                var available = context.availableTools().stream().filter(tool -> tool.name().equals("ask_clarification")).toList();
+                return new ModelContext(context.message(),context.businessDate(),context.scope(),context.activeSkills(),
+                        context.observations(),available,context.remainingSteps(),context.finalizing(),context.systemDirective(),
+                        context.preparation(),context.task(),context.memory(),context.exchanges(),context.reportState());
+            }
+        };
+        try (var fixture = new HarnessLifecycleTest.Fixture(List.of(keepClarification))) {
+            var run = fixture.run();
+            run.execution().activateSkill("video-metrics");
+            TaskExecutionPolicy policy = new TaskExecutionPolicy() {
+                public int maxTurns(Input input, int configured) { return configured; }
+                public ReportTaskState project(Input input) { return null; }
+                public ModelInstructions modelInstructions(ModelContext context) {
+                    return ModelInstructions.automatic().withParallelToolCalls(true);
+                }
+            };
+            var runtime = new AgentRuntime(context -> {
+                assertEquals(List.of("ask_clarification"), context.availableTools().stream().map(ToolDefinition::name).toList());
+                assertFalse(context.instructions().parallelToolCalls());
+                return Decision.clarify("请补充查询日期。");
+            }, fixture.tools, fixture.harness, new com.tianmu.agent.prompt.PromptCatalog(),
+                    new com.tianmu.agent.application.DeliveryService(fixture.harness), policy,
+                    new com.tianmu.agent.application.BusinessCompletionEvaluator());
+            runtime.execute(run);
+            assertEquals(Status.NEEDS_INPUT, run.snapshot().status(), run.snapshot().errorCode());
+        }
+    }
+
     @Test void invalidBatchArgumentsReturnPairedCorrectionWithoutExecutingAnyHandler(){
         try(var f=new HarnessLifecycleTest.Fixture()){
             var run=f.run();run.execution().activateSkill("video-metrics");var turns=new AtomicInteger();

@@ -15,6 +15,9 @@ class GovernanceArchitectureTest {
     private static final String BASE = "com.tianmu.agent.";
     // RequestOrchestrator is the existing application coordinator, not a generic execution component.
     private static final Set<String> APPLICATION_COORDINATORS = Set.of("runtime.RequestOrchestrator");
+    private static final Set<String> LOOP_TYPES = Set.of(BASE + "core.AgentException", BASE + "core.AgentTypes",
+            BASE + "core.AgentTypes$Answer", BASE + "core.AgentTypes$Decision", BASE + "core.AgentTypes$Kind",
+            BASE + "core.AgentTypes$ToolCall", BASE + "core.AgentTypes$ToolResult", BASE + "core.StopReason");
 
     @Test void frozenTaskAndPolicyHaveExplicitWriteOwners() {
         var classes=new ClassFileImporter().withImportOption(new ImportOption.DoNotIncludeTests()).importPackages(BASE);
@@ -31,11 +34,28 @@ class GovernanceArchitectureTest {
     @Test void executionKernelCannotGrowBusinessDependencies() {
         var classes = new ClassFileImporter().withImportOption(new ImportOption.DoNotIncludeTests()).importPackages(BASE);
         var actual = new TreeSet<String>();
+        var loopDependencies = new TreeSet<String>();
+        var providerDependencies = new TreeSet<String>();
         for (var type : classes) {
+            if (type.getName().startsWith(BASE + "model.deepseek.")) {
+                for (var dependency : type.getDirectDependenciesFromSelf()) {
+                    var target = dependency.getTargetClass().getBaseComponentType().getName();
+                    if (target.startsWith(BASE + "application."))
+                        providerDependencies.add(type.getSimpleName() + " -> " + target);
+                }
+            }
             if (!type.getName().startsWith(BASE + "runtime.")) continue;
             String origin = type.getName().substring(BASE.length()).split("\\$")[0];
             if (APPLICATION_COORDINATORS.contains(origin)) continue;
             for (var dependency : type.getDirectDependenciesFromSelf()) {
+                if (origin.startsWith("runtime.loop.")) {
+                    var component = dependency.getTargetClass().getBaseComponentType();
+                    String name = component.getName();
+                    if (!component.isPrimitive() && !name.startsWith("java.")
+                            && !name.startsWith(BASE + "runtime.loop.") && !LOOP_TYPES.contains(name)) {
+                        loopDependencies.add(origin + " -> " + name);
+                    }
+                }
                 String target = dependency.getTargetClass().getName();
                 if (target.startsWith(BASE + "application.") || target.startsWith(BASE + "feedback.")
                         || target.startsWith(BASE + "video.") || target.startsWith(BASE + "interaction.")
@@ -46,6 +66,8 @@ class GovernanceArchitectureTest {
         }
         var allowed = Set.of("runtime.ToolBatchLedger -> adapters.storage.FileObjectStore");
         assertEquals(new TreeSet<>(allowed), actual, "Known exceptions expire in batch 4; do not add a new business dependency to the kernel");
+        assertTrue(loopDependencies.isEmpty(), () -> "The turn loop only depends on its execution protocol: " + loopDependencies);
+        assertTrue(providerDependencies.isEmpty(), () -> "Model adapters consume instructions from the host: " + providerDependencies);
     }
 
     @Test void registeredBusinessToolNamesCannotSpreadThroughTheKernel() throws Exception {

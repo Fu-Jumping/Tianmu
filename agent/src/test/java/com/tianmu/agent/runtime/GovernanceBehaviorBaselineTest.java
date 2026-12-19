@@ -159,21 +159,29 @@ class GovernanceBehaviorBaselineTest {
         run.prepared(new Result(Route.HARNESS,new PreparedRequest(run.message,run.query(),Emotion.UNKNOWN,Set.of(),Set.of(),Intent.DANMAKU_REPORT,spec,null),null,null));
         run.task(new com.tianmu.agent.application.TaskAssembler(new com.tianmu.agent.skill.SkillCatalog(),new com.tianmu.agent.prompt.PromptCatalog(),new com.tianmu.agent.tool.ToolCatalog()).assemble(run));
         var call = new ToolCall("create_feedback_report", Map.of(), "report-call");
-        var result = new ToolResult("create_feedback_report", Map.of("status", "READY", "url", "/report"), "ev_report");
+        var ref = com.tianmu.agent.runtime.store.ReportStore.reference(run.id,"rp_fixture");
+        var result = new ToolResult("create_feedback_report", Map.of("status", "READY", "url", ref.url(), "artifact_id", ref.artifactId()), "ev_report");
+        var reports = org.mockito.Mockito.mock(com.tianmu.agent.runtime.store.ReportStore.class);
+        var authority = new com.tianmu.agent.application.FeedbackReportAuthority(reports);
+        var evaluator = new com.tianmu.agent.application.BusinessCompletionEvaluator();
+        org.mockito.Mockito.when(reports.describeReport(run.id,run.owner,ref.artifactId()))
+                .thenThrow(new AgentException("RESULT_NOT_FOUND", "Missing fixture"));
         run.execution().observe(call, result);
-        assertFalse((new com.tianmu.agent.application.BusinessCompletionEvaluator().evaluate(AgentRuntime.completionInput(run)) instanceof com.tianmu.agent.runtime.spi.CompletionEvaluator.Deliver), "A tool body cannot claim host registration");
         run.execution().reportReady("ev_report");
-        assertFalse(new com.tianmu.agent.application.BusinessCompletionEvaluator().evaluate(AgentRuntime.completionInput(run)) instanceof com.tianmu.agent.runtime.spi.CompletionEvaluator.Deliver,"Registration without a completed analysis asset is insufficient");
+        assertInstanceOf(com.tianmu.agent.runtime.spi.CompletionEvaluator.Reject.class,evaluator.evaluate(AgentRuntime.completionInput(run,authority)));
+        org.mockito.Mockito.doReturn(new com.tianmu.agent.runtime.store.ReportStore.Description("ev_report",Instant.now(),"STORED_REPORT_SOURCE"))
+                .when(reports).describeReport(run.id,run.owner,ref.artifactId());
+        assertFalse(evaluator.evaluate(AgentRuntime.completionInput(run,authority)) instanceof com.tianmu.agent.runtime.spi.CompletionEvaluator.Deliver,"Storage without completed analysis is insufficient");
         var request=com.tianmu.agent.application.FeedbackTaskPolicy.request(spec);
         run.execution().evidence().put(new Evidence("ev_report",run.id,run.owner,null,null,null,null,null,
                 new FeedbackAnalysis.Binding(UUID.randomUUID(),request,new FeedbackAnalysis.Counts(0,0,0,0,0),Instant.now(),"hash","fixture","fixture")));
-        assertTrue((new com.tianmu.agent.application.BusinessCompletionEvaluator().evaluate(AgentRuntime.completionInput(run)) instanceof com.tianmu.agent.runtime.spi.CompletionEvaluator.Deliver));
+        assertInstanceOf(com.tianmu.agent.runtime.spi.CompletionEvaluator.Deliver.class,evaluator.evaluate(AgentRuntime.completionInput(run,authority)));
         var operation = new PendingOperation(UUID.randomUUID(), "feedback-report", run.deadline());
         assertThrows(IllegalArgumentException.class, () -> new ToolResult("create_feedback_report",
                 Map.of("status", "READY", "url", "/report"), "ev_report", null, operation));
         run.execution().observe(new ToolCall("create_feedback_report", Map.of(), "pending-call"),
                 new ToolResult("create_feedback_report", Map.of("status", "PENDING"), null, null, operation));
-        assertFalse((new com.tianmu.agent.application.BusinessCompletionEvaluator().evaluate(AgentRuntime.completionInput(run)) instanceof com.tianmu.agent.runtime.spi.CompletionEvaluator.Deliver));
+        assertInstanceOf(com.tianmu.agent.runtime.spi.CompletionEvaluator.Await.class,evaluator.evaluate(AgentRuntime.completionInput(run,authority)));
         assertEquals(Status.RUNNING, run.snapshot().status(), "Ready inspection does not commit delivery");
         run.cancel();
     }

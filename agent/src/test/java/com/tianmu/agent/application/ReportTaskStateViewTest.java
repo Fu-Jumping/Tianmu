@@ -56,7 +56,7 @@ class ReportTaskStateViewTest {
     @Test void rawLegacyEvidenceOrFabricatedObservationsCannotClaimAnalysisCompletion() {
         var bins=java.util.stream.IntStream.range(0,12).mapToObj(i->new DanmakuTypes.Bucket(i,0)).toList();
         store.put(new Evidence("ev_raw",id,owner,null,new DanmakuTypes.Dataset(query,0,0,bins,List.of(),Instant.now(),"fixture",false)));
-        execution.observe(new ToolResult("analyze_feedback",Map.of("status","READY"),"ev_raw"));
+        execution.observe(new ToolCall("analyze_feedback",Map.of()),new ToolResult("analyze_feedback",Map.of("status","READY"),"ev_raw"));
         assertTrue(new ReportTaskStateView(context("danmaku.report"),execution).build().feedback().isEmpty());
     }
     @Test void foreignOwnerRunOrChangedRequestCannotAppear() {

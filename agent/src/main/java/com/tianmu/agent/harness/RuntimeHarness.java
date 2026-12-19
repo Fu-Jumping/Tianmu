@@ -1,6 +1,10 @@
 package com.tianmu.agent.harness;
 
 import com.tianmu.agent.core.AgentException;
+import com.tianmu.agent.core.CallIntent;
+import com.tianmu.agent.core.CallPolicy;
+import java.time.Duration;
+import java.time.Instant;
 import com.tianmu.agent.harness.hook.*;
 import com.tianmu.agent.harness.trace.*;
 import com.tianmu.agent.runtime.RunState;
@@ -58,14 +62,39 @@ public class RuntimeHarness implements AutoCloseable {
         start(run).marker(type, attributes);
     }
     public <T> T modelCall(RunState run, boolean finalizing, Function<CallControl, T> operation) {
+        return modelCall(run,finalizing,CallIntent.PROTECTED,operation);
+    }
+    public <T> T modelCall(RunState run, boolean finalizing, CallIntent intent, Function<CallControl,T> operation) {
         run.modelCallStarted();
-        run.emit("TEXT_START", java.util.Map.of("step",run.snapshot().steps()));
+        var current = policy(run);
+        Duration timeout = finalizing ? current.finalizeTimeout() : current.modelTimeout();
+        var options = run.executionPolicy()==null ? null : CallPolicy.of(run.executionPolicy().context());
+        if (!finalizing && intent==CallIntent.LONG_ANSWER && options!=null && options.extensionMillis()>0) {
+            var expanded = timeout.plusMillis(options.extensionMillis());
+            long reserve = current.finalizeEnabled()?current.finalizeTimeout().toMillis():0L;
+            boolean allow = Duration.between(Instant.now(),run.deadline()).toMillis() >= expanded.toMillis()+reserve+2000
+                    && loopControl.hasSpareWorker() && run.modelBudget().canRetryWithHeadroom();
+            if (allow) timeout = expanded;
+            TraceAttributes.apply(Span.current(),Map.of("time.extension_ms",allow?options.extensionMillis():0));
+        }
+        int step=run.snapshot().steps();
+        long began=System.nanoTime();
+        var first=new java.util.concurrent.atomic.AtomicLong(-1);
+        run.emit("TEXT_START", java.util.Map.of("step",step));
         boolean retain=false;
-        try { T result=loopControl.call(run, finalizing ? policy(run).finalizeTimeout() : policy(run).modelTimeout(),
-                "MODEL_CALL_TIMEOUT", "MODEL_ERROR", this::contextual, control -> operation.apply(control.withTextOutput(text -> { run.checkpoint(); run.emit("TEXT_DELTA",java.util.Map.of("text",text)); })), timing());
+        try { T result=loopControl.call(run, timeout,
+                "MODEL_CALL_TIMEOUT", "MODEL_ERROR", this::contextual, control -> operation.apply(control.withIntent(intent).withTextOutput(text -> { run.checkpoint(); run.emit("TEXT_DELTA",java.util.Map.of("text",text,"step",step));
+                    if(first.get()<0 && text.codePoints().anyMatch(Character::isLetterOrDigit))
+                        first.compareAndSet(-1,(System.nanoTime()-began)/1_000_000); })), timing());
             retain=result instanceof com.tianmu.agent.core.AgentTypes.Decision decision && decision.kind()==com.tianmu.agent.core.AgentTypes.Kind.ANSWER;
             return result;
-        } finally { if(!retain && !com.tianmu.agent.core.AgentTypes.terminal(run.snapshot().status()))run.emit("TEXT_END",java.util.Map.of()); }
+        } finally {
+            TraceAttributes.apply(Span.current(),Map.of("delivery.segment",step,
+                    "delivery.segment_state",first.get()<0?"NO_TEXT":retain?"ANSWER_CANDIDATE":"INTERMEDIATE"));
+            if(first.get()>=0)TraceAttributes.apply(Span.current(),Map.of("delivery.segment_readable_ms",first.get()));
+            if(!retain && !com.tianmu.agent.core.AgentTypes.terminal(run.snapshot().status()))
+                run.emit("TEXT_END",java.util.Map.of("step",step));
+        }
     }
     public <T> T toolCall(RunState run, Function<CallControl, T> operation) {
         return loopControl.toolCall(run, false, policy(run).toolTimeout(), this::contextual, operation, timing());

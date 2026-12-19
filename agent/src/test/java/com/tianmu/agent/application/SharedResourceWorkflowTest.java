@@ -71,14 +71,21 @@ class SharedResourceWorkflowTest {
         String ev="ev_"+UUID.randomUUID();old.execution().evidence().put(new Evidence(ev,old.id,owner,null,null,video));
         var artifact=reports.saveReport(old.id,owner,ev,"<html>old</html>".getBytes());old.succeed(new Answer("已生成",List.of(ev)));
         when(model.decide(any(),any())).thenAnswer(inv->{ModelContext c=inv.getArgument(0);
-            if(!c.activeSkills().contains("resource-discovery"))return Decision.tool("read_skill",Map.of("name","resource-discovery"));
+            if(!c.activeSkills().contains("resource-discovery")){
+                assertEquals("read_skill", c.instructions().toolName());
+                return Decision.tool("read_skill",Map.of("name","resource-discovery"));
+            }
             var result=c.observations().stream().filter(r->r.tool().equals("read_report")).findFirst();
-            if(result.isEmpty())return Decision.tool("read_report",Map.of("run_id",old.id.toString(),"artifact_id",artifact.artifactId()));
+            if(result.isEmpty()){
+                assertEquals("read_report", c.instructions().toolName());
+                return Decision.tool("read_report",Map.of("run_id",old.id.toString(),"artifact_id",artifact.artifactId()));
+            }
+            assertEquals(ModelInstructions.ToolChoice.AUTO, c.instructions().toolChoice());
             assertEquals(true,result.get().data().get("historical"));assertEquals("2026-10-01T00:00:00Z",result.get().data().get("data_as_of"));
             if(c.observations().stream().noneMatch(r->r.tool().equals("read_result")))return Decision.tool("read_result",Map.of("result_id",result.get().evidenceId(),"section","topics"));
             return Decision.answer("以下建议参考上次报告，不代表当前视频状态。",List.of(result.get().evidenceId()));
         });
-        var run=runs.create("根据上次报告给我几个选题",owner);await(run);
+        var run=runs.create("根据这份报告给我几个选题 /api/agent/runs/"+old.id+"/reports/"+artifact.artifactId(),owner);await(run);
         assertEquals(Status.SUCCEEDED,run.snapshot().status(),run.snapshot().errorCode());
         assertEquals(1,run.execution().evidence().snapshot().values().stream().filter(e->e.lookup()!=null).count());
         assertTrue(run.snapshot().answer().dataNotes().stream().anyMatch(n->n.label().equals("历史报告参考")));

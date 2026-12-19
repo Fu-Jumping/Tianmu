@@ -132,12 +132,39 @@ agent:
     sse: {core: 4, max: 4, queue: 128}
     termination: {core: 2, max: 4, queue: 32}
   context:
+    scope-mode: ${AGENT_CONTEXT_SCOPE_MODE:LEGACY}
+    projection-mode: ${AGENT_CONTEXT_PROJECTION_MODE:COMPAT}
+    window-mode: ${AGENT_CONTEXT_WINDOW_MODE:OFF}
+    dynamic-mode: ${AGENT_CONTEXT_DYNAMIC_MODE:OFF}
+    soft-percent: ${AGENT_CONTEXT_SOFT_PERCENT:70}
+    hard-percent: ${AGENT_CONTEXT_HARD_PERCENT:85}
+    answer-mode: ${AGENT_CONTEXT_ANSWER_MODE:OFF}
+    selection-mode: ${AGENT_CONTEXT_SELECTION_MODE:OFF}
+    simple-reasoning: ${AGENT_CONTEXT_SIMPLE_REASONING:INHERIT}
+    prefix-mode: ${AGENT_CONTEXT_PREFIX_MODE:OFF}
+    tool-descriptions: ${AGENT_CONTEXT_TOOL_DESCRIPTIONS:FULL}
+    sufficiency-mode: ${AGENT_CONTEXT_SUFFICIENCY_MODE:OFF}
+    brief-directive: ${AGENT_CONTEXT_BRIEF_DIRECTIVE:CURRENT}
+    followup-reasoning: ${AGENT_CONTEXT_FOLLOWUP_REASONING:INHERIT}
+    prefix-diagnostics: ${AGENT_CONTEXT_PREFIX_DIAGNOSTICS:CURRENT}
+    response-percent: ${AGENT_CONTEXT_RESPONSE_PERCENT:100}
+    compact-tools: ${AGENT_CONTEXT_COMPACT_TOOLS:false}
+    window-tokens: ${AGENT_CONTEXT_WINDOW_TOKENS:0}
+    safety-tokens: ${AGENT_CONTEXT_SAFETY_TOKENS:512}
     recent-max-messages: ${AGENT_CONTEXT_RECENT_MAX_MESSAGES:4}
     recent-max-bytes: ${AGENT_CONTEXT_RECENT_MAX_BYTES:8192}
     max-input-bytes: ${AGENT_CONTEXT_MAX_INPUT_BYTES:98304}
     max-history-bytes: ${AGENT_CONTEXT_MAX_HISTORY_BYTES:16384}
     tail-projection-enabled: ${AGENT_CONTEXT_TAIL_PROJECTION_ENABLED:true}
   preparation:
+    routing-mode: ${AGENT_PREPARATION_ROUTING_MODE:LEGACY}
+    adaptive-percent: ${AGENT_PREPARATION_ADAPTIVE_PERCENT:0}
+    joint-recognition: ${AGENT_PREPARATION_JOINT_RECOGNITION:false}
+    recognition-mode: ${AGENT_PREPARATION_RECOGNITION_MODE:COMPAT}
+    recognition-percent: ${AGENT_PREPARATION_RECOGNITION_PERCENT:100}
+    joint-repair-limit: ${AGENT_PREPARATION_JOINT_REPAIR_LIMIT:0}
+    compact-candidates: ${AGENT_PREPARATION_COMPACT_CANDIDATES:false}
+    focused-history: ${AGENT_PREPARATION_FOCUSED_HISTORY:false}
     deterministic-routing: ${AGENT_PREPARATION_RULE_ONLY:false}
     emotion-enabled: ${AGENT_PREPARATION_EMOTION_ENABLED:false}
     mode: ${AGENT_PREPARATION_MODE:ai-first}

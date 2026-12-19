@@ -59,13 +59,15 @@ class FeedbackReadCoverageTest {
         rejected(List.of());
     }
     @Test void restoredContinuationUsesTheSameReadCoverage(){
-        var state=new ExecutionState();var pages=List.of(page(evidence.id(),"topics",0,1,false),page(evidence.id(),"topics",1,1,true));
-        state.restore(new PendingOperation.Continuation(new PendingOperation(UUID.randomUUID(),"feedback-analysis",Instant.now().plusSeconds(30)),
-                Set.of("audience-report"),pages,MemoryTypes.View.empty(),new PendingOperation.Budget(100,0,0,0,0,false)));
-        accepted(state.exchanges());
-        state.rollbackOperation(new PendingOperation.Continuation(new PendingOperation(UUID.randomUUID(),"feedback-analysis",Instant.now().plusSeconds(30)),
-                Set.of("audience-report"),pages.subList(0,1),MemoryTypes.View.empty(),new PendingOperation.Budget(100,0,0,0,0,false)));
-        rejected(state.exchanges());
+        var pages=List.of(page(evidence.id(),"topics",0,1,false),page(evidence.id(),"topics",1,1,true));
+        var operation=new PendingOperation(UUID.randomUUID(),"feedback-analysis",Instant.now().plusSeconds(30));
+        var budget=new PendingOperation.Budget(100,0,0,0,0,false);
+        var complete=new ExecutionState();
+        complete.restore(new PendingOperation.Continuation(operation,Set.of("audience-report"),pages,MemoryTypes.View.empty(),budget));
+        accepted(complete.exchanges());
+        var partial=new ExecutionState();
+        partial.restore(new PendingOperation.Continuation(operation,Set.of("audience-report"),pages.subList(0,1),MemoryTypes.View.empty(),budget));
+        rejected(partial.exchanges());
     }
     @Test void reportRenderingDoesNotRequireMainModelToReadEveryTopic(){
         var report=TaskMeaning.defaults().resolve("视频1001的评论报告，不读取视频内容",LocalDate.now());

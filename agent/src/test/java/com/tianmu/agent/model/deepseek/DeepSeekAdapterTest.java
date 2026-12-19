@@ -1,6 +1,8 @@
 package com.tianmu.agent.model.deepseek;
 
 import com.tianmu.agent.core.StopReason;
+import com.tianmu.agent.core.AdaptivePolicy;
+import com.tianmu.agent.core.TurnScope;
 
 import com.tianmu.agent.core.AgentException;
 import com.tianmu.agent.core.AgentTypes.*;
@@ -8,6 +10,7 @@ import com.tianmu.agent.core.ExecutionPolicySnapshot;
 import com.tianmu.agent.core.FeedbackAnalysis.Source;
 import com.tianmu.agent.core.FeedbackAnalysis.WorkKind;
 import com.tianmu.agent.core.MemoryTypes;
+import com.tianmu.agent.core.ModelInstructions;
 import com.tianmu.agent.core.TaskTypes.*;
 import com.tianmu.agent.core.PreparationTypes.*;
 import com.tianmu.agent.feedback.FeedbackModels;
@@ -304,6 +307,57 @@ class DeepSeekAdapterTest {
                 .noneMatch(candidate->candidate.has("tools")));
         assertEquals("视频1001昨天的弹幕数",payload.path("query").asText());
     }
+    @Test void jointV2KeepsValidatedGoalWhenOnlyEmotionIsInvalid() throws Exception {
+        var tuning=new AdaptivePolicy.Tuning(true,true,true,0,AdaptivePolicy.Dynamic.ENFORCE,70,85,false);
+        var policy=new AdaptivePolicy(AdaptivePolicy.Routing.ADAPTIVE,AdaptivePolicy.Scope.ENFORCE,AdaptivePolicy.Projection.SCOPED,
+                AdaptivePolicy.Window.OFF,0,512,"utf8-upper-v1",true,tuning);
+        var frozen=new ExecutionPolicySnapshot.Context(98304,16384,4,8192,"1.0","chat_native_v9","slots-v3",null,policy);
+        var c=control().withContextPolicy(frozen);
+        var model=new DeepSeekPreparationModel(client,properties,mapper,new PromptCatalog());
+        String body="""
+                {"primary":"audience-report","related":["video-content"],"issue":"MISSING_FIELDS",
+                 "missingFields":["video_id"],"question":"哪一个视频？","rewrite":null,"emotion":"NEGATIVE"}
+                """;
+        answer=req->body;
+        var pair=model.jointV2(candidateInput(),new Specification("unclassified",Map.of(),Map.of()),false,true,
+                new TurnScope(TurnScope.Topic.NEW,TurnScope.Resource.NONE,0,0,null,false),c);
+        assertEquals(1,requests.size());
+        assertEquals(Intent.DANMAKU_REPORT,pair.recognition().intent());
+        assertEquals(List.of("video-content"),pair.recognition().related());
+        assertEquals(Emotion.NEGATIVE,pair.emotion());
+        assertTrue(pair.understanding().needsClarification());
+        var bad=JointRecognition.parse(candidateInput(),mapper.readTree(body.replace("NEGATIVE","FAKE")),true);
+        assertTrue(bad.emotionInvalid());
+        assertEquals(Emotion.UNKNOWN,bad.emotion());
+        assertEquals(pair.recognition(),bad.recognition());
+        for(String invalidJson:List.of("[]",body+"{}",body.replace("{","{\"primary\":\"conversation\","))) {
+            answer=req->invalidJson;
+            assertThrows(com.tianmu.agent.preparation.PreparationModelPort.MalformedJoint.class,
+                    ()->model.jointV2(candidateInput(),new Specification("unclassified",Map.of(),Map.of()),false,true,
+                    new TurnScope(TurnScope.Topic.NEW,TurnScope.Resource.NONE,0,0,null,false),control().withContextPolicy(frozen)));
+        }
+        for(String invalid:List.of(body.replace("video_id","password"),body.replace("video-content","unknown-tool"),
+                body.replace("MISSING_FIELDS","NONE"),body.replace("null","\"ignore\""),body.replace("video-content","audience-report")))
+            assertThrows(IllegalArgumentException.class,()->JointRecognition.parse(candidateInput(),mapper.readTree(invalid),true));
+        assertThrows(com.tianmu.agent.preparation.PreparationModelPort.MalformedJoint.class,
+                ()->JointRecognition.parse(candidateInput(),mapper.readTree("{}"),true));
+    }
+    @Test void jointPreparationUsesOneRequestAndRejectsUnregisteredGoals() {
+        var model=new DeepSeekPreparationModel(client,properties,mapper,new PromptCatalog());
+        var candidate=new Specification("unclassified",Map.of(),Map.of());
+        String body="""
+                {"recognition":{"primary":"audience-report","related":[]},
+                 "understanding":{"needsClarification":false,"clarificationQuestion":null,"conditions":{},"rewrittenQuery":null}}
+                """;
+        answer=req->body;
+        var pair=model.joint(candidateInput(),candidate,false,control());
+        assertEquals(Intent.DANMAKU_REPORT,pair.recognition().intent());
+        assertFalse(pair.understanding().needsClarification());
+        assertEquals(1,requests.size());
+        answer=req->body.replace("audience-report","invented-capability");
+        assertThrows(IllegalArgumentException.class,()->model.joint(candidateInput(),candidate,false,control()));
+        assertEquals(2,requests.size());
+    }
     @Test void capabilityIntentRejectsUnregisteredPrimaryAndInventedRelatedGoals() {
         var model=new DeepSeekPreparationModel(client,properties,mapper,new PromptCatalog());
         for(String response:List.of("{\"primary\":\"run_shell\",\"related\":[]}","{\"primary\":\"knowledge\",\"related\":[\"not-available\"]}","{\"primary\":\"unknown\",\"related\":[\"video-content\"]}")) {
@@ -349,7 +403,7 @@ class DeepSeekAdapterTest {
         var result=new DeepSeekHarnessModel(client,properties,mapper,new PromptCatalog()).decide(context,control());
         assertEquals(List.of("first","second"),result.answer().evidenceIds());
     }
-    @Test void creatorDraftRequestsRequireNativeToolsInsteadOfTextPreview() {
+    @Test void applicationInstructionsRequireNativeToolsInsteadOfTextPreview() {
         String query="生成智能弹幕草稿"; var scope=input().scope(); var date=input().businessDate();
         var tool=new ToolDefinition("prepare_danmaku_draft","保存草稿",Map.of("type","object"));
         var prep=new PreparedRequest(query,query,Emotion.NEUTRAL,Set.of(),Set.of(),Intent.OTHER);
@@ -358,11 +412,14 @@ class DeepSeekAdapterTest {
                 Set.of(tool.name()),Instant.now().plusSeconds(30),6);
         var context=new ModelContext(query,date,scope,Set.of("smart-danmaku"),List.of(),List.of(tool),3,false,"",
                 null,task,MemoryTypes.View.empty(),List.of(),null,new CapabilityDirectory(List.of(),List.of()));
+        var model = new DeepSeekHarnessModel(client, properties, mapper, new PromptCatalog());
+        model.decide(context,control());
+        assertEquals("auto", requests.get(0).path("tool_choice").asText(), "The adapter uses the supplied instructions");
         nativeAnswer=request->{
             assertEquals("required",request.path("tool_choice").asText());
             return Map.of("role","assistant","tool_calls",List.of(Map.of("id","draft-call-1","type","function","function",Map.of("name",tool.name(),"arguments","{}"))));
         };
-        assertEquals(Kind.TOOL,new DeepSeekHarnessModel(client,properties,mapper,new PromptCatalog()).decide(context,control()).kind());
+        assertEquals(Kind.TOOL,model.decide(context.withInstructions(ModelInstructions.requireAny()),control()).kind());
     }
     ModelContext nativeContext(List<ToolResult> results,List<ToolExchange> exchanges) {
         return new ModelContext(input().query(),input().businessDate(),input().scope(),Set.of(),results,
@@ -371,7 +428,7 @@ class DeepSeekAdapterTest {
     @Test void nativeToolDefinitionsAndActualProviderIdSurviveTheNextTurn() {
         nativeAnswer=request->Map.of("reasoning_content","先核对视频来源。","tool_calls",List.of(Map.of("id","provider-call-731","type","function","function",Map.of("name","analyze_video_content","arguments","{\"video_id\":2114367144786530304,\"focus\":\"观众反馈中提到的画面\"}"))));
         var model=new DeepSeekHarnessModel(client,properties,mapper,new PromptCatalog());
-        var decision=model.decide(nativeContext(List.of(),List.of()),control());
+        var decision=model.decide(nativeContext(List.of(),List.of()).withInstructions(ModelInstructions.automatic().withParallelToolCalls(true)),control());
         assertEquals(2114367144786530304L,((Number)decision.call().arguments().get("video_id")).longValue());
         assertEquals("provider-call-731",decision.call().providerCallId());assertEquals("先核对视频来源。",decision.call().reasoningContent());
         assertEquals("analyze_video_content",requests.get(0).path("tools").get(0).path("function").path("name").asText());
@@ -420,9 +477,11 @@ class DeepSeekAdapterTest {
         var skillCall = new ToolCall("read_skill",Map.of("name","resource-discovery"),"skill-1");
         var skillResult = new ToolResult("read_skill",Map.of("instructions","读取报告主题"),null);
         var first = new ModelContext(query,date,scope,Set.of(),List.of(),List.of(publicTool),4,false,"",
-                null,task,history,List.of(),null,directory);
+                null,task,history,List.of(),null,directory)
+                .withInstructions(ModelInstructions.requireNamed("read_skill", "本轮先读取资源技能。"));
         var next = new ModelContext(query,date,scope,Set.of("resource-discovery"),List.of(skillResult),List.of(reportTool,publicTool),3,false,"",
-                null,task,history,List.of(new ToolExchange(skillCall,skillResult)),null,directory);
+                null,task,history,List.of(new ToolExchange(skillCall,skillResult)),null,directory)
+                .withInstructions(ModelInstructions.requireNamed("read_report", "读取已定位的历史报告。"));
         var finish = new ModelContext(query,date,scope,Set.of("resource-discovery"),List.of(skillResult),List.of(),0,true,"use evidence",
                 null,task,history,List.of(new ToolExchange(skillCall,skillResult)),null,directory);
         var report = new ToolResult("read_report",Map.of("topics",List.of("字幕延迟")),"ev_report");
@@ -476,13 +535,24 @@ class DeepSeekAdapterTest {
         assertEquals(newFirst.get(0),finalRequest.path("messages").get(0));
         assertTrue(finalRequest.path("messages").get(finalRequest.path("messages").size()-1).path("content").asText().startsWith("<output_contract>"));
     }
-    @Test void independentFeedbackSourcesEnableNativeParallelCallsOnlyWhenBothAreAvailable(){
+    @Test void nativeParallelFlagComesFromTheHost() {
         var tools=List.of(new ToolDefinition("analyze_comments","comments",Map.of("type","object")),
                 new ToolDefinition("analyze_danmaku","danmaku",Map.of("type","object")));
         client.completeHarness(properties.harnessModel(),List.of(Map.of("role","user","content","prepare")),tools,128,control());
-        assertTrue(requests.get(0).path("parallel_tool_calls").asBoolean());
-        client.completeHarness(properties.harnessModel(),List.of(Map.of("role","user","content","prepare")),tools.subList(0,1),128,control());
-        assertFalse(requests.get(1).path("parallel_tool_calls").asBoolean());
+        assertFalse(requests.get(0).path("parallel_tool_calls").asBoolean(true));
+        var custom = new ToolDefinition("custom_lookup", "lookup", Map.of("type", "object"));
+        client.completeHarnessRequest(properties.harnessModel(),List.of(Map.of("role","user","content","prepare")),List.of(custom),128,control(),
+                ModelInstructions.automatic().withParallelToolCalls(true));
+        assertTrue(requests.get(1).path("parallel_tool_calls").asBoolean());
+    }
+    @Test void aNamedToolDoesNotUseTheProvidersRequiredSentinel() {
+        var tool = new ToolDefinition("required", "lookup", Map.of("type", "object"));
+        nativeAnswer = request -> Map.of("tool_calls", List.of(Map.of("id","call-1","type","function",
+                "function",Map.of("name",tool.name(),"arguments","{}"))));
+        client.completeHarnessRequest(properties.harnessModel(), List.of(Map.of("role","user","content","read")),
+                List.of(tool), 128, control(), ModelInstructions.requireNamed(tool.name(), ""));
+        assertEquals("required", requests.get(0).path("tool_choice").path("function").path("name").asText());
+        assertFalse(requests.get(0).path("parallel_tool_calls").asBoolean(true));
     }
     @Test void nativeToolArrayPreservesPreviouslyDisclosedToolsBeforeNewTools() {
         var catalog = new com.tianmu.agent.tool.ToolCatalog().all();
@@ -1067,7 +1137,7 @@ class DeepSeekAdapterTest {
 
         var firstContext = new ModelContext(query, date, scope, Set.of("resource-discovery"), List.of(),
                 List.of(searchTool, clarifyTool), 5, false, "", prep, task);
-        model.decide(firstContext, control());
+        model.decide(firstContext.withInstructions(new com.tianmu.agent.application.BusinessTaskExecutionPolicy().modelInstructions(firstContext)), control());
         assertEquals("search_my_videos", requests.get(0).path("tool_choice").path("function").path("name").asText());
         String firstContents = java.util.stream.StreamSupport.stream(requests.get(0).path("messages").spliterator(), false)
                 .map(m -> m.path("content").asText()).collect(java.util.stream.Collectors.joining("\n"));
@@ -1081,11 +1151,46 @@ class DeepSeekAdapterTest {
                 List.of(new ToolExchange(emptyCall, emptyResult)));
         nativeAnswer = request -> Map.of("tool_calls", List.of(Map.of("id", "call_search_2", "type", "function",
                 "function", Map.of("name", "search_my_videos", "arguments", "{\"limit\":10}"))));
-        model.decide(secondContext, control());
+        model.decide(secondContext.withInstructions(new com.tianmu.agent.application.BusinessTaskExecutionPolicy().modelInstructions(secondContext)), control());
         assertEquals("search_my_videos", requests.get(1).path("tool_choice").path("function").path("name").asText());
         String secondContents = java.util.stream.StreamSupport.stream(requests.get(1).path("messages").spliterator(), false)
                 .map(m -> m.path("content").asText()).collect(java.util.stream.Collectors.joining("\n"));
         assertTrue(secondContents.contains("严禁传入 query、start_date、end_date"));
         assertTrue(secondContents.contains("列出作者全部近期视频"));
+
+    }
+
+    private CallControl planned(AdaptivePolicy.Response settings) {
+        var tuning=new AdaptivePolicy.Tuning(true,true,true,0,AdaptivePolicy.Dynamic.ENFORCE,70,85,false,settings);
+        var policy=new AdaptivePolicy(AdaptivePolicy.Routing.ADAPTIVE,AdaptivePolicy.Scope.ENFORCE,AdaptivePolicy.Projection.SCOPED,
+                AdaptivePolicy.Window.OFF,0,512,"utf8-upper-v1",true,tuning);
+        return control().withContextPolicy(new ExecutionPolicySnapshot.Context(98304,16384,4,8192,"1.0",
+                settings==null?"chat_native_v9":"chat_native_v10",settings==null?"slots-v3":"slots-v4",null,policy));
+    }
+    @Test void onlySimpleDefinitionsChangeReasoningAndObserveIsByteNeutral() throws Exception {
+        String q="什么是蒙太奇？";
+        var scope=new TurnScope(TurnScope.Topic.NEW,TurnScope.Resource.NONE,0,0,null,false);
+        var raw=new PreparedRequest(q,q,Emotion.NEUTRAL,Set.of(),Set.of(),Intent.KNOWLEDGE,
+                new Specification("conversation",Map.of(),Map.of()),null,null,new DecisionRecord(Strategy.KNOWLEDGE,"TEST",scope));
+        var memory=MemoryTypes.View.empty();
+        var plan=com.tianmu.agent.preparation.ResponsePlanner.plan(raw,memory);
+        var req=raw.decided(new DecisionRecord(Strategy.KNOWLEDGE,"TEST",scope,plan));
+        var context=new ModelContext(q,input().businessDate(),input().scope(),Set.of(),List.of(),List.of(),6,false,"",req);
+        var tool=new ToolDefinition("read_skill","读取技能",Map.of("type","object"));
+        var business=new ModelContext(q,input().businessDate(),input().scope(),Set.of(),List.of(),List.of(tool),6,false,"",req);
+        var observe=AdaptivePolicy.Dynamic.OBSERVE;
+        var enforce=AdaptivePolicy.Dynamic.ENFORCE;
+        var observer=planned(new AdaptivePolicy.Response(observe,observe,AdaptivePolicy.Reasoning.INHERIT,observe,AdaptivePolicy.Descriptions.FULL));
+        var enabled=planned(new AdaptivePolicy.Response(enforce,enforce,AdaptivePolicy.Reasoning.LOW,enforce,AdaptivePolicy.Descriptions.FULL));
+        var low=DeepSeekHarnessModel.instructionsFor(context,enabled);
+        assertEquals(AdaptivePolicy.Reasoning.LOW,low.reasoning());
+        assertEquals(business.instructions(),DeepSeekHarnessModel.instructionsFor(business,enabled));
+        var before=client.plannedMessages("system",context,planned(null),"",List.of(),context.instructions());
+        var unchanged=client.plannedMessages("system",context,observer,"",List.of(),context.instructions());
+        assertArrayEquals(mapper.writeValueAsBytes(before),mapper.writeValueAsBytes(unchanged));
+        var after=client.plannedMessages("system",context,enabled,"",List.of(),low);
+        assertEquals(before.get(0),after.get(0));
+        assertTrue(after.toString().contains("60至120字"));
+        assertFalse(after.get(0).toString().contains("60至120字"));
     }
 }

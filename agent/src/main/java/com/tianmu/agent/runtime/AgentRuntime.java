@@ -4,16 +4,20 @@ import com.tianmu.agent.core.StopReason;
 
 import com.tianmu.agent.core.AgentException;
 import com.tianmu.agent.core.ExecutionPolicySnapshot;
+import com.tianmu.agent.core.ModelInstructions;
 import com.tianmu.agent.core.AgentTypes.*;
 import com.tianmu.agent.model.ModelPort;
 import com.tianmu.agent.tool.ToolDispatcher;
 import com.tianmu.agent.harness.RuntimeHarness;
 import com.tianmu.agent.harness.hook.*;
 import com.tianmu.agent.runtime.control.*;
+import com.tianmu.agent.runtime.loop.AgentLoop;
+import com.tianmu.agent.runtime.spi.ArtifactAuthority;
 import org.slf4j.*;
 import org.springframework.stereotype.Component;
 import java.time.*;
 import java.util.*;
+import java.util.function.Predicate;
 import com.tianmu.agent.core.PreparationTypes.*;
 import com.tianmu.agent.prompt.PromptCatalog;
 import com.tianmu.agent.harness.trace.*;
@@ -33,6 +37,8 @@ public class AgentRuntime {
     private final com.tianmu.agent.runtime.spi.TaskExecutionPolicy taskPolicy;
     private final com.tianmu.agent.runtime.spi.CompletionEvaluator completion;
     private final RuntimeHarness harness;
+    private final ArtifactAuthority artifacts;
+    private final AgentLoop loop = new AgentLoop();
     private static final class Progress {
         final Set<ToolCall> successfulCalls = new HashSet<>();
         String failingTool;
@@ -45,11 +51,17 @@ public class AgentRuntime {
             return consecutiveFailures;
         }
     }
-    @org.springframework.beans.factory.annotation.Autowired
     public AgentRuntime(ModelPort model,ToolDispatcher tools,RuntimeHarness harness,PromptCatalog prompts,
             com.tianmu.agent.runtime.spi.ResponseDelivery delivery,com.tianmu.agent.runtime.spi.TaskExecutionPolicy taskPolicy,
             com.tianmu.agent.runtime.spi.CompletionEvaluator completion) {
+        this(model,tools,harness,prompts,delivery,taskPolicy,completion,ArtifactAuthority.NONE);
+    }
+    @org.springframework.beans.factory.annotation.Autowired
+    public AgentRuntime(ModelPort model,ToolDispatcher tools,RuntimeHarness harness,PromptCatalog prompts,
+            com.tianmu.agent.runtime.spi.ResponseDelivery delivery,com.tianmu.agent.runtime.spi.TaskExecutionPolicy taskPolicy,
+            com.tianmu.agent.runtime.spi.CompletionEvaluator completion,ArtifactAuthority artifacts) {
         this.model=model;this.tools=tools;this.harness=harness;this.delivery=delivery;this.taskPolicy=taskPolicy;this.completion=completion;
+        this.artifacts=artifacts;
         this.finalizeDirective=prompts.text("harness.finalize");
     }
     public void execute(RunState run) {
@@ -78,7 +90,8 @@ public class AgentRuntime {
         var allowed = tools.definitions(run).stream().filter(t -> t.name().equals(tools.clarificationCall(question).name())).toList();
         var context = new ModelContext(run.query(), run.businessDate, run.owner, Set.of(), List.of(), allowed,
                 0, false, "", run.preparedRequest(), null, run.memory());
-        executeTool(run, context, tools.clarificationCall(question), new Progress(), false);
+        executeTool(run, context, tools.clarificationCall(question), new Progress(), false, false)
+                .ifPresent(result -> settle(run, AgentLoop.Proposal.fromTools(List.of(result))));
     }
     private void runLoop(RunState run, String message) {
         List<String> available = tools.definitions(run).stream()
@@ -90,7 +103,7 @@ public class AgentRuntime {
         if (run.modelOr(model).modelName() != null) start.put("model.name", run.modelOr(model).modelName());
         harness.marker(run, SpanType.AGENT_START, start);
         boolean returned = false;
-        try { runLoopBody(run, message); returned = true; }
+        try { loop.run(new HostedLoop(run, message)); returned = true; }
         finally {
             Map<String, Object> end = new HashMap<>();
             end.put("agent.total_turns", run.snapshot().steps());
@@ -101,58 +114,126 @@ public class AgentRuntime {
             harness.marker(run, SpanType.AGENT_END, end);
         }
     }
-    public static com.tianmu.agent.runtime.spi.CompletionEvaluator.Input completionInput(RunState run) {
-        return new com.tianmu.agent.runtime.spi.CompletionEvaluator.Input(run.task(),run.execution().exchanges(),run.execution().artifactEvidence(),null,null,com.tianmu.agent.core.StopReason.ANSWER,run.execution().evidence().snapshot());
+    public static com.tianmu.agent.runtime.spi.CompletionEvaluator.Input completionInput(RunState run, ArtifactAuthority artifacts) {
+        return completionInput(run, null, null, StopReason.ANSWER, artifacts);
+    }
+    private static com.tianmu.agent.runtime.spi.CompletionEvaluator.Input completionInput(RunState run, Answer answer,
+            String question, StopReason reason, ArtifactAuthority artifacts) {
+        var recorded = run.execution().snapshot();
+        var task = run.task();
+        return new com.tianmu.agent.runtime.spi.CompletionEvaluator.Input(task, recorded.exchanges(), artifacts.verify(task, recorded.exchanges()),
+                answer, question, reason, run.execution().evidence().snapshot(),
+                run.executionPolicy()==null?null:com.tianmu.agent.core.CallPolicy.of(run.executionPolicy().context()));
     }
     public boolean canCompleteWithoutModel(RunState run) {
-        return completion.evaluate(completionInput(run)) instanceof com.tianmu.agent.runtime.spi.CompletionEvaluator.Deliver;
+        return completion.evaluate(completionInput(run, artifacts)) instanceof com.tianmu.agent.runtime.spi.CompletionEvaluator.Deliver;
     }
-    private void runLoopBody(RunState run,String message) {
-        if(complete(run,null,null,StopReason.ANSWER,null))return;
-        run.emit("PROGRESS", Map.of("stage", "harness"));
-        Progress progress = new Progress();
-        for(var exchange:run.execution().exchanges()){
-            if(!exchange.result().data().containsKey("error_code"))progress.success(exchange.call());
-            else{progress.failure(exchange.call().name());if(exchange.result().data().containsKey("input_validation"))progress.argumentCorrections++;
-                if(exchange.result().data().get("batch_validation") instanceof Map<?,?> validation && validation.get("correction") instanceof Number count)
-                    progress.argumentCorrections=Math.max(progress.argumentCorrections,count.intValue());}
+    private final class HostedLoop implements AgentLoop.Host {
+        private final RunState run;
+        private final String message;
+        private final Progress progress = new Progress();
+
+        private HostedLoop(RunState run, String message) {
+            this.run = run;
+            this.message = message;
         }
-        int max = maxTurns(run);
-        if (run.snapshot().steps() == 0 && run.execution().exchanges().isEmpty() && run.execution().activeSkills().isEmpty()) {
-            var initial = taskPolicy.initialTool(policyInput(run));
-            if (initial.isPresent()) {
-                var context = context(run, message, max, false);
-                var call = initial.get();
-                if (context.availableTools().stream().anyMatch(tool -> tool.name().equals(call.name()))
-                        && executeTool(run, context, call, progress, true)) return;
+
+        @Override
+        public boolean settle(AgentLoop.Proposal proposal) {
+            return AgentRuntime.this.settle(run, proposal);
+        }
+
+        @Override
+        public AgentLoop.TurnBudget begin() {
+            run.emit("PROGRESS", Map.of("stage", "harness"));
+            for (var exchange : run.execution().exchanges()) {
+                var data = exchange.result().data();
+                if (!data.containsKey("error_code")) {
+                    progress.success(exchange.call());
+                    continue;
+                }
+                progress.failure(exchange.call().name());
+                if (data.containsKey("input_validation")) progress.argumentCorrections++;
+                if (data.get("batch_validation") instanceof Map<?, ?> validation && validation.get("correction") instanceof Number count)
+                    progress.argumentCorrections = Math.max(progress.argumentCorrections, count.intValue());
             }
+            int maximum = maxTurns(run);
+            return new AgentLoop.TurnBudget(run.snapshot().steps(), maximum);
         }
-        for (int step = run.snapshot().steps(); step < max; step++) {
+
+        @Override
+        public boolean inTurn(int remaining, Predicate<AgentLoop.Turn> advance) {
             run.checkpoint();
             run.nextStep();
-            final int remaining = max - step;
-            boolean done = harness.stage(run, "agent.loop", null, null, Map.of(),
-                    () -> iteration(run, message, remaining, progress));
-            if (done) return;
+            return harness.stage(run, "agent.loop", null, null, Map.of(), () -> {
+                var context = context(run, message, remaining, false);
+                return advance.test(new AgentLoop.Turn() {
+                    @Override
+                    public Decision requestModel() {
+                        if (run.snapshot().steps() == 1 && context.exchanges().isEmpty() && run.execution().activeSkills().isEmpty()) {
+                            var initial = taskPolicy.initialTool(policyInput(run));
+                            if (initial.isPresent() && context.availableTools().stream().anyMatch(tool -> tool.name().equals(initial.get().name())))
+                                return Decision.tool(initial.get().name(), initial.get().arguments());
+                        }
+                        var policy = run.executionPolicy();
+                        var calls = policy==null ? null : com.tianmu.agent.core.CallPolicy.of(policy.context());
+                        if (calls!=null && calls.skill()!=com.tianmu.agent.core.AdaptivePolicy.Dynamic.OFF
+                                && run.snapshot().steps()==1 && context.exchanges().isEmpty()) {
+                            for (var authority:contextAuthorities) authority.verify(run);
+                            var proposal=taskPolicy.initialSkill(context,policy.business().resources());
+                            boolean use=proposal.isPresent() && calls.skill()==com.tianmu.agent.core.AdaptivePolicy.Dynamic.ENFORCE;
+                            TraceAttributes.apply(io.opentelemetry.api.trace.Span.current(),Map.of(
+                                    "plan.skill_candidate",proposal.isPresent(),"plan.skill_action",use?"HOST":"MODEL"));
+                            if (use) {
+                                var call=proposal.orElseThrow();
+                                return Decision.tool(call.name(),call.arguments());
+                            }
+                        }
+                        var decision = decide(run, context);
+                        run.checkpoint();
+                        return decision;
+                    }
+
+                    @Override
+                    public boolean executeTools(List<ToolCall> calls, Predicate<List<ToolResult>> settle) {
+                        if (calls.size() > 1) return executeBatch(run, context, calls, progress, settle);
+                        return executeTool(run, context, calls.get(0), progress, true, false)
+                                .map(result -> settle.test(List.of(result))).orElse(false);
+                    }
+
+                    @Override
+                    public boolean executeClarification(String question, Predicate<List<ToolResult>> settle) {
+                        return executeTools(List.of(tools.clarificationCall(question)), settle);
+                    }
+                });
+            });
         }
-        if (!harness.policy(run).finalizeEnabled() || run.execution().evidence().isEmpty()) { run.fail("STEP_LIMIT"); return; }
-        finalizeWithoutTools(run, message);
+
+        @Override
+        public void finishAtLimit() {
+            if (!harness.policy(run).finalizeEnabled() || run.execution().evidence().isEmpty()) {
+                run.fail("STEP_LIMIT");
+                return;
+            }
+            finalizeWithoutTools(run, message);
+        }
     }
     private int maxTurns(RunState run){
         return run.executionPolicy()==null?taskPolicy.maxTurns(policyInput(run),harness.policy(run).maxTurns()):run.executionPolicy().foreground().effectiveTurns();
     }
     private com.tianmu.agent.runtime.spi.TaskExecutionPolicy.Input policyInput(RunState run){return new com.tianmu.agent.runtime.spi.TaskExecutionPolicy.Input(run.task(),run.modelCallLimit(),run.execution().evidence().snapshot(),run.execution().artifactEvidence(),run.executionPolicy());}
     private ModelContext context(RunState run, String message, int remaining, boolean finalizing) {
-        return harness.stage(run, "agent.context", null, null, Map.of("context.observation_count", run.execution().observations().size()),
+        var recorded = run.execution().snapshot();
+        return harness.stage(run, "agent.context", null, null, Map.of("context.observation_count", recorded.exchanges().size()),
                 () -> {
                     var input = policyInput(run);
                     var activeSkills = run.execution().activeSkills();
                     var available = tools.definitions(run).stream()
                             .filter(tool -> finalizing || taskPolicy.presentTool(input, activeSkills, tool.name())).toList();
                     var context = harness.transform(run, TransformPoint.CONTEXT, new ModelContext(message,
-                            run.businessDate, run.owner, run.execution().activeSkills(), run.execution().observations(),
+                            run.businessDate, run.owner, recorded.skills(), recorded.observations(),
                             finalizing ? List.of() : available, remaining, finalizing,
-                            finalizing ? finalizeDirective : "", run.preparedRequest(), run.task(), run.memory(),run.execution().exchanges(),
+                            finalizing ? finalizeDirective : "", run.preparedRequest(), run.task(), run.memory(), recorded.exchanges(),
                             taskPolicy.project(input)));
                     var capabilities = tools.capabilities(run, finalizing ? available : context.availableTools());
                     if (!finalizing) capabilities = new CapabilityDirectory(capabilities.publicTools(),
@@ -160,7 +241,19 @@ public class AgentRuntime {
                     var policy = run.executionPolicy();
                     if (!finalizing && (policy == null || ExecutionPolicySnapshot.Context.usesStableToolOrder(policy.context().projectionVersion())))
                         capabilities = run.execution().orderTools(context.availableTools(), capabilities);
-                    return context.withCapabilities(capabilities);
+                    var requestContext = context.withCapabilities(capabilities);
+                    var instructions = taskPolicy.modelInstructions(requestContext);
+                    var adaptive=policy==null?null:policy.context().adaptive();
+                    var performance=adaptive==null || adaptive.response()==null?null:adaptive.response().performance();
+                    if(performance!=null && performance.sufficiency()!=com.tianmu.agent.core.AdaptivePolicy.Dynamic.OFF
+                            && !finalizing && instructions.toolChoice()==ModelInstructions.ToolChoice.AUTO
+                            && taskPolicy.clarificationOnly(requestContext.withInstructions(instructions),performance)){
+                        var name=tools.clarificationCall("").name();
+                        return requestContext.restrictTo(name,instructions.withParallelToolCalls(false).withReasoning(performance.followup()));
+                    }
+                    boolean allowBatch = !finalizing && (run.preparedRequest()==null || !run.preparedRequest().light()) && instructions.toolChoice() == ModelInstructions.ToolChoice.AUTO
+                            && tools.supportsBatchProposals(requestContext.availableTools());
+                    return requestContext.withInstructions(instructions.withParallelToolCalls(allowBatch));
                 });
     }
     private Decision decide(RunState run, ModelContext context) {
@@ -171,7 +264,10 @@ public class AgentRuntime {
             TraceDetails.capture("input", context, "MODEL_CONTEXT");
             TraceAttributes.apply(io.opentelemetry.api.trace.Span.current(), Map.of("model.name", run.modelOr(model).modelName() == null ? "unspecified" : run.modelOr(model).modelName(),
                     "model.streaming", run.modelOr(model).streamsText(), "model.first_token_state", run.modelOr(model).streamsText()?"PENDING":"NOT_APPLICABLE"));
-            Decision raw = harness.modelCall(run, context.finalizing(), control -> {
+            var calls = run.executionPolicy() == null ? null :
+                    com.tianmu.agent.core.CallPolicy.of(run.executionPolicy().context());
+            var intent = calls == null ? com.tianmu.agent.core.CallIntent.PROTECTED : taskPolicy.callIntent(context);
+            Decision raw = harness.modelCall(run, context.finalizing(), intent, control -> {
                 var guarded=control.withDispatchBarrier(()->{control.dispatchBarrier().run();for(var authority:contextAuthorities)authority.verify(run);});
                 if(contextAuthorities.stream().anyMatch(authority->!authority.permitsStreaming(run)))guarded=guarded.withTextOutput(text->{});
                 guarded.beforeDispatch();
@@ -181,21 +277,8 @@ public class AgentRuntime {
             return harness.transform(run, TransformPoint.MODEL_RESULT, raw);
         });
     }
-    private boolean iteration(RunState run, String message, int remaining, Progress progress) {
-        ModelContext context = context(run, message, remaining, false);
-        Decision decision = decide(run, context);
-        run.checkpoint();
-        return switch (decision.kind()) {
-            case TOOL -> {
-                if(decision.additionalCalls().isEmpty())yield executeTool(run,context,decision.call(),progress,true);
-                var batch=new ArrayList<ToolCall>();batch.add(decision.call());batch.addAll(decision.additionalCalls());
-                yield executeBatch(run,context,batch,progress);
-            }
-            case CLARIFY -> executeTool(run,context,tools.clarificationCall(decision.clarification()),progress,true);
-            case ANSWER -> complete(run,decision.answer(),null,StopReason.ANSWER,null);
-        };
-    }
-    private boolean executeBatch(RunState run,ModelContext context,List<ToolCall> requested,Progress progress){
+    private boolean executeBatch(RunState run, ModelContext context, List<ToolCall> requested, Progress progress,
+            Predicate<List<ToolResult>> settle) {
         return harness.stage(run,"agent.tool.batch",null,null,Map.of("tool.batch_count",requested.size()),()->{
             try { tools.checkBatch(requested,run); }
             catch(ToolDispatcher.BatchAdmissionRejected | ToolDispatcher.BatchInputRejected rejected) {
@@ -260,8 +343,8 @@ public class AgentRuntime {
             if(batchLedger!=null)batchLedger.prepare(run,calls,parallel);
             String batchId=ToolBatchLedger.id(run);
             TraceAttributes.apply(io.opentelemetry.api.trace.Span.current(),Map.of("tool.batch_id",batchId));
+            int settlementStart=run.execution().exchanges().size();
             if(parallel){
-                int settlementStart=run.execution().exchanges().size();
                 var results=toolBatches.execute(run,calls,tools);
                 int callIndex=0;
                 for(var item:results){
@@ -273,30 +356,23 @@ public class AgentRuntime {
                     run.execution().observe(item.call(),result);
                     run.emit("PROGRESS",Map.of("stage",item.success()?"tool_completed":"tool_failed","tool",item.call().name(),"batch_id",batchId,"call_id",item.call().providerCallId()==null?"native-"+callIndex:item.call().providerCallId(),"call_index",callIndex++));
                 }
-                return completeBatch(run,run.execution().exchanges().subList(settlementStart,run.execution().exchanges().size()).stream().map(ToolExchange::result).toList());
-            }
-            int settlementStart=run.execution().exchanges().size();
-            boolean done=false;
-            for(int index=0;index<calls.size();index++){
-                var call=calls.get(index);done=executeTool(run,context,call,progress,false,true,true);
-                var exchanges=run.execution().exchanges();
-                if(batchLedger!=null && run.snapshot().status()==Status.RUNNING && !exchanges.isEmpty()){
-                    var exchange=exchanges.get(exchanges.size()-1);
-                    if(exchange.call().equals(call))batchLedger.complete(run,index,exchange.result(),!exchange.result().data().containsKey("error_code"));
+            } else {
+                for(int index=0;index<calls.size();index++){
+                    var call=calls.get(index);
+                    executeTool(run,context,call,progress,false,true);
+                    var exchanges=run.execution().exchanges();
+                    if(batchLedger!=null && run.snapshot().status()==Status.RUNNING && !exchanges.isEmpty()){
+                        var exchange=exchanges.get(exchanges.size()-1);
+                        if(exchange.call().equals(call))batchLedger.complete(run,index,exchange.result(),!exchange.result().data().containsKey("error_code"));
+                    }
                 }
-                if(done)break;
             }
-            if(!done)return completeBatch(run,run.execution().exchanges().subList(settlementStart,run.execution().exchanges().size()).stream().map(ToolExchange::result).toList());
-            return done;
+            var exchanges = run.execution().exchanges();
+            return settle.test(exchanges.subList(settlementStart, exchanges.size()).stream().map(ToolExchange::result).toList());
         });
     }
-    private boolean executeTool(RunState run, ModelContext context, ToolCall call, Progress progress, boolean allowCorrection) {
-        return executeTool(run,context,call,progress,allowCorrection,false);
-    }
-    private boolean executeTool(RunState run,ModelContext context,ToolCall call,Progress progress,boolean allowCorrection,boolean deferWait){
-        return executeTool(run,context,call,progress,allowCorrection,deferWait,false);
-    }
-    private boolean executeTool(RunState run,ModelContext context,ToolCall call,Progress progress,boolean allowCorrection,boolean deferWait,boolean prepared){
+    private Optional<ToolResult> executeTool(RunState run, ModelContext context, ToolCall call, Progress progress,
+            boolean allowCorrection, boolean prepared) {
         if (call == null) throw new AgentException("INVALID_DECISION", "Missing tool call");
         if (context.availableTools().stream().noneMatch(tool -> tool.name().equals(call.name())))
             throw new AgentException("TOOL_NOT_AVAILABLE", "Tool is not exposed in the current model context");
@@ -314,7 +390,20 @@ public class AgentRuntime {
                 if (context.availableTools().stream().noneMatch(tool -> tool.name().equals(actual.name())))
                     throw new AgentException("TOOL_NOT_AVAILABLE", "Transformed tool is outside the exposed set");
                 executed.set(actual);
-                if (progress.successfulCalls.contains(new ToolCall(actual.name(),actual.arguments()))) throw new AgentException("NO_PROGRESS", "Repeated successful tool call");
+                var adaptive=com.tianmu.agent.core.AdaptivePolicy.of(run.executionPolicy());
+                var perf=adaptive==null || adaptive.response()==null?null:adaptive.response().performance();
+                boolean alreadyCovered=!prepared && perf!=null
+                        && perf.sufficiency()==com.tianmu.agent.core.AdaptivePolicy.Dynamic.ENFORCE
+                        && taskPolicy.coveredRead(context,actual);
+                if (alreadyCovered || progress.successfulCalls.contains(new ToolCall(actual.name(),actual.arguments()))) {
+                    var question=taskPolicy.repeatedReadQuestion(context,actual);
+                    if(prepared || question.isEmpty())throw new AgentException("NO_PROGRESS","Repeated successful tool call");
+                    TraceAttributes.apply(io.opentelemetry.api.trace.Span.current(),Map.of(
+                            "tool.handler_executed",false,"tool.error_code","NO_PROGRESS"));
+                    var stopped=new ToolResult(actual.name(),Map.of("error_code","NO_PROGRESS","retryable",false),
+                            null,null,null,question.get());
+                    return harness.transform(run,TransformPoint.TOOL_RESULT,stopped);
+                }
                 ToolDispatcher.DispatchOutcome dispatched=allowCorrection?tools.dispatch(actual,run):new ToolDispatcher.Completed(tools.execute(actual,run));
                 ToolResult raw;
                 if(dispatched instanceof ToolDispatcher.ValidationRejected rejected) {
@@ -351,27 +440,23 @@ public class AgentRuntime {
             result = harness.transform(run, TransformPoint.TOOL_RESULT, new ToolResult(name, feedback, null));
             run.execution().observe(executed.get(),result);
             run.emit("PROGRESS", Map.of("stage", "tool_failed", "tool", name, "code", e.code(), "attempt", attempt));
-            return false;
+            return Optional.empty();
         }
         run.execution().observe(executed.get(),result);
         if(inputRejected.get()) {
             run.emit("PROGRESS",Map.of("stage","tool_failed","tool",name,"code","INVALID_ARGUMENTS","attempt",progress.consecutiveFailures));
-            return false;
+            return Optional.empty();
         }
         run.emit("PROGRESS", Map.of("stage", "tool_completed", "tool", name));
-        if(deferWait)return false;
-        return complete(run,result.terminalAnswer(),result.terminalClarification(),StopReason.TOOL_DELIVERY,null);
+        return Optional.of(result);
     }
-    private boolean completeBatch(RunState run,List<ToolResult> results){
-        var answers=results.stream().map(ToolResult::terminalAnswer).filter(Objects::nonNull).toList();
-        var questions=results.stream().map(ToolResult::terminalClarification).filter(Objects::nonNull).toList();
-        if(answers.size()+questions.size()>1)throw new AgentException("INVALID_TOOL_RESULT","A batch cannot race multiple terminal proposals");
-        return complete(run,answers.isEmpty()?null:answers.get(0),questions.isEmpty()?null:questions.get(0),StopReason.TOOL_DELIVERY,null);
+
+    private boolean settle(RunState run, AgentLoop.Proposal proposal) {
+        return complete(run, proposal.answer(), proposal.clarification(), proposal.reason(), null);
     }
     private boolean complete(RunState run,Answer answer,String question,StopReason reason,TurnControl.Reservation reservation){
         run.checkpoint();
-        var input=new com.tianmu.agent.runtime.spi.CompletionEvaluator.Input(run.task(),run.execution().exchanges(),run.execution().artifactEvidence(),answer,question,reason,run.execution().evidence().snapshot());
-        var decision=completion.evaluate(input);
+        var decision=completion.evaluate(completionInput(run, answer, question, reason, artifacts));
         if(decision instanceof com.tianmu.agent.runtime.spi.CompletionEvaluator.Deliver done){delivery.answer(run,done.draft(),reservation==null?delivery.reserve(run):reservation,done.reason());return true;}
         if(decision instanceof com.tianmu.agent.runtime.spi.CompletionEvaluator.Clarify clarify){delivery.clarification(run,clarify.question(),reservation==null?delivery.reserve(run):reservation);return true;}
         if(decision instanceof com.tianmu.agent.runtime.spi.CompletionEvaluator.Await waiting){run.waitFor(waiting.operation());return true;}

@@ -3,7 +3,7 @@ package com.tianmu.agent.model;
 import com.tianmu.agent.core.AgentTypes.*;
 import com.tianmu.agent.runtime.control.CallControl;
 
-/** Implementations must set network timeouts and return a validated structured decision. */
+/** Provider implementations apply the context's model instructions, set network timeouts and validate decisions. */
 public interface ModelPort {
     /** Optional stable provider model identifier, never a credential or request body. */
     default String modelName() { return null; }

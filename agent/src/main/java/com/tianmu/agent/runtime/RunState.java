@@ -172,7 +172,7 @@ public class RunState implements EvidenceContext {
         if(status!=Status.WAITING_OPERATION || !value.operation().equals(operation))throw new IllegalArgumentException("Invalid durable continuation");
         if(!Objects.equals(value.policyHash(),executionPolicy==null?null:executionPolicy.contentHash()))throw new com.tianmu.agent.core.AgentException("POLICY_SNAPSHOT_INVALID","Continuation policy mismatch");
         if(executionPolicy!=null && (value.budget().limit()!=executionPolicy.foreground().tokenLimit() || value.budget().reservation()!=executionPolicy.foreground().tokenReservation()))throw new com.tianmu.agent.core.AgentException("POLICY_SNAPSHOT_INVALID","Continuation budget mismatch");
-        continuation=value;memory=value.memory();execution.restore(value);modelBudget=new ModelBudget(value.budget());
+        execution.restore(value);continuation=value;memory=value.memory();modelBudget=new ModelBudget(value.budget());
     }
     public synchronized void executionWindow(Duration timeout){
         checkpoint();if(executionPolicy!=null)throw new IllegalStateException("Versioned policy must bind task and window atomically");if(task!=null || prepared==null || timeout.compareTo(Duration.ofHours(6))>0 || timeout.isNegative())throw new IllegalStateException("Execution window must be fixed before task assembly");
@@ -180,9 +180,13 @@ public class RunState implements EvidenceContext {
     }
     public synchronized void waitFor(com.tianmu.agent.core.PendingOperation pending){
         checkpoint();if(status!=Status.RUNNING || pending.deadline().isAfter(deadline))throw new IllegalStateException("Invalid operation wait");
+        var recorded = execution.snapshot();
+        if (recorded.exchanges().stream().noneMatch(exchange -> pending.equals(exchange.result().pending())))
+            throw new IllegalStateException("Operation wait requires a recorded tool call");
         var span=io.opentelemetry.api.trace.Span.current().getSpanContext();
         String traceParent=span.isValid()?"00-"+span.getTraceId()+"-"+span.getSpanId()+"-"+span.getTraceFlags().asHex():null;
-        operation=pending;continuation=new com.tianmu.agent.core.PendingOperation.Continuation(pending,execution.activeSkills(),execution.exchanges(),memory.withPersistent(List.of()).withCompaction(List.of()),modelBudget.snapshot(),traceParent,executionPolicy==null?null:executionPolicy.contentHash(),execution.toolOrder());
+        var frame = new com.tianmu.agent.core.PendingOperation.Continuation(pending,recorded.skills(),recorded.exchanges(),memory.withPersistent(List.of()).withCompaction(List.of()),modelBudget.snapshot(),traceParent,executionPolicy==null?null:executionPolicy.contentHash(),recorded.toolOrder());
+        operation=pending;continuation=frame;
         status=Status.WAITING_OPERATION;
         try{backend.save(this);}catch(RuntimeException failure){status=Status.RUNNING;operation=null;continuation=null;throw failure;}
         emit("PROGRESS",Map.of("stage","waiting_operation","operation_id",pending.id().toString()));
@@ -193,9 +197,10 @@ public class RunState implements EvidenceContext {
     public synchronized boolean completeOperations(com.tianmu.agent.core.PendingOperation expected,java.util.List<ToolResult> results){
         checkpoint();if(status!=Status.WAITING_OPERATION || !expected.equals(operation))return false;
         var saved=continuation;
+        var beforeCompletion=execution.snapshot();
         execution.completeOperations(expected,results);status=Status.RUNNING;operation=null;continuation=null;
         try{backend.save(this);}catch(RuntimeException failure){
-            status=Status.WAITING_OPERATION;operation=expected;continuation=saved;execution.rollbackOperation(saved);throw failure;
+            status=Status.WAITING_OPERATION;operation=expected;continuation=saved;execution.rollbackOperation(beforeCompletion);throw failure;
         }
         return true;
     }

@@ -33,10 +33,11 @@ class CompletionRequirementsTest {
         var task=task("视频1001的评论和弹幕报告，不读取视频内容");
         var result=new ToolResult("create_feedback_report",Map.of("status","READY","url","/private/report","artifact_id","rp_fixture"),"ev_fixture");
         var exchanges=List.of(new ToolExchange(new ToolCall("create_feedback_report",Map.of()),result));
+        var verified=Set.of(new CompletionEvaluator.ArtifactReceipt("rp_fixture","ev_fixture","/private/report"));
         var partial=evidence(task,Set.of(FeedbackAnalysis.Source.COMMENT));
-        assertInstanceOf(CompletionEvaluator.Continue.class,evaluator.evaluate(new CompletionEvaluator.Input(task,exchanges,Set.of(partial.id()),null,null,StopReason.ANSWER,Map.of(partial.id(),partial))));
+        assertInstanceOf(CompletionEvaluator.Continue.class,evaluator.evaluate(new CompletionEvaluator.Input(task,exchanges,verified,null,null,StopReason.ANSWER,Map.of(partial.id(),partial))));
         var complete=evidence(task,Set.of(FeedbackAnalysis.Source.COMMENT,FeedbackAnalysis.Source.DANMAKU));
-        assertInstanceOf(CompletionEvaluator.Deliver.class,evaluator.evaluate(new CompletionEvaluator.Input(task,exchanges,Set.of(complete.id()),null,null,StopReason.ANSWER,Map.of(complete.id(),complete))));
+        assertInstanceOf(CompletionEvaluator.Deliver.class,evaluator.evaluate(new CompletionEvaluator.Input(task,exchanges,verified,null,null,StopReason.ANSWER,Map.of(complete.id(),complete))));
     }
     @Test void analysisProposalRequiresContiguousRecordedTopicReading() {
         var task=task("分析视频1001的评论");var item=evidence(task,Set.of(FeedbackAnalysis.Source.COMMENT));var answer=new Answer("已分析",List.of(item.id()));

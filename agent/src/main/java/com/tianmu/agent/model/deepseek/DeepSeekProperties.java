@@ -21,8 +21,16 @@ public record DeepSeekProperties(@DefaultValue("https://api.deepseek.com") URI b
         @DefaultValue("deepseek-flash") String analysisModel,@DefaultValue("true") boolean thinkingEnabled,
         @DefaultValue("high") String thinkingEffort,@DefaultValue("low") String analysisThinkingEffort,
         @DefaultValue("16384") int analysisMaxTokens,
-        @DefaultValue("auto") String protocol) {
-    public DeepSeekProperties(URI baseUrl,String apiKey,String preparationModel,String harnessModel,Duration connectTimeout,int preparationMaxTokens,int harnessMaxTokens,String analysisModel,boolean thinkingEnabled){this(baseUrl,apiKey,preparationModel,harnessModel,connectTimeout,preparationMaxTokens,harnessMaxTokens,analysisModel,thinkingEnabled,"high","low",16384,"auto");}
+        @DefaultValue("auto") String protocol,
+        @DefaultValue("0") int harnessOutputCeiling) {
+    public DeepSeekProperties(URI baseUrl,String apiKey,String preparationModel,String harnessModel,Duration connectTimeout,
+            int preparationMaxTokens,int harnessMaxTokens,String analysisModel,boolean thinkingEnabled,
+            String thinkingEffort,String analysisThinkingEffort,int analysisMaxTokens,String protocol) {
+        this(baseUrl,apiKey,preparationModel,harnessModel,connectTimeout,preparationMaxTokens,harnessMaxTokens,analysisModel,
+                thinkingEnabled,thinkingEffort,analysisThinkingEffort,analysisMaxTokens,protocol,0);
+    }
+    public int allowedOutput(){ return harnessOutputCeiling==0?harnessMaxTokens:harnessOutputCeiling; }
+    public DeepSeekProperties(URI baseUrl,String apiKey,String preparationModel,String harnessModel,Duration connectTimeout,int preparationMaxTokens,int harnessMaxTokens,String analysisModel,boolean thinkingEnabled){this(baseUrl,apiKey,preparationModel,harnessModel,connectTimeout,preparationMaxTokens,harnessMaxTokens,analysisModel,thinkingEnabled,"high","low",16384);}
     public DeepSeekProperties(URI baseUrl,String apiKey,String preparationModel,String harnessModel,Duration connectTimeout,int preparationMaxTokens,int harnessMaxTokens,String analysisModel){this(baseUrl,apiKey,preparationModel,harnessModel,connectTimeout,preparationMaxTokens,harnessMaxTokens,analysisModel,true);}
     public DeepSeekProperties(URI baseUrl, String apiKey, String preparationModel, String harnessModel,
             Duration connectTimeout, int preparationMaxTokens, int harnessMaxTokens) {
@@ -33,6 +41,8 @@ public record DeepSeekProperties(@DefaultValue("https://api.deepseek.com") URI b
     }
     @org.springframework.boot.context.properties.bind.ConstructorBinding
     public DeepSeekProperties {
+        if(harnessOutputCeiling!=0 && (harnessOutputCeiling<harnessMaxTokens || harnessOutputCeiling>8192))
+            throw new IllegalArgumentException("Invalid output ceiling");
         if(thinkingEffort==null || analysisThinkingEffort==null || !java.util.Set.of("low","high","max").contains(thinkingEffort) || !java.util.Set.of("low","high","max").contains(analysisThinkingEffort)
                 || analysisMaxTokens<8192 || analysisMaxTokens>32768)throw new IllegalArgumentException("Invalid thinking policy");
         if (protocol == null || !java.util.Set.of("auto","deepseek","siliconflow","none").contains(protocol))

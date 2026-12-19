@@ -60,6 +60,19 @@ public class ToolRegistry {
                 .filter(tool -> tool.exposure() == AgentTool.Exposure.GENERAL || active.contains(tool.name()))
                 .map(tool -> definitions.get(tool.name())).toList();
     }
+    /** A request may advertise batch proposals for isolated reads or a complete pair of suspension members. */
+    public boolean supportsBatchProposals(List<ToolDefinition> visibleTools) {
+        var names = new HashSet<String>();
+        var suspensionGroups = new HashSet<String>();
+        for (var definition : visibleTools) {
+            if (!names.add(definition.name())) continue;
+            var tool = get(definition.name());
+            if (!tool.batchable()) continue;
+            String group = tool.suspensionGroup();
+            if (group == null ? tool.parallelSafe() : !suspensionGroups.add(group)) return true;
+        }
+        return false;
+    }
     public AgentTool admit(String name, Set<String> activeSkills, Set<String> snapshotTools) {
         AgentTool tool = get(name);
         if (!snapshotTools.contains(name)) throw new AgentException("TOOL_NOT_AVAILABLE", "Tool was not in this run's registry snapshot");

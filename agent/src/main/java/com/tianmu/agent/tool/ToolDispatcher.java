@@ -65,9 +65,13 @@ public class ToolDispatcher {
         var publicTools = available.stream()
                 .filter(tool -> registry.get(tool.name()).exposure() == AgentTool.Exposure.GENERAL)
                 .map(tool -> new CapabilitySummary(tool.name(), tool.description())).toList();
-        var skillEntries = visibleSkills(run).stream()
+        var skillEntries = run.preparedRequest()!=null && run.preparedRequest().light()
+                ?List.<CapabilitySummary>of():visibleSkills(run).stream()
                 .map(skill -> new CapabilitySummary(skill.get("name"), skill.get("description"))).toList();
         return new CapabilityDirectory(publicTools, skillEntries);
+    }
+    public boolean supportsBatchProposals(List<ToolDefinition> available) {
+        return registry.supportsBatchProposals(available);
     }
     private List<Map<String, String>> visibleSkills(RunState run) {
         return skills.list().stream().filter(item -> skillAvailable(skills.read(item.get("name")),run)).toList();
@@ -79,6 +83,7 @@ public class ToolDispatcher {
                 .anyMatch(name -> allowed.contains(name) && permitted(name,run));
     }
     private boolean permitted(String name, RunState run) {
+        if(run.preparedRequest()!=null && run.preparedRequest().light() && !name.equals("ask_clarification"))return false;
         boolean compressed=run.task()!=null && run.task().resourceVersions().containsKey(com.tianmu.agent.application.TaskAssembler.COMPRESSION_RESOURCE)
                 && run.task().specification().reading()!=null && run.task().specification().reading().reportRequired();
         if(Set.of("prepare_feedback_materials","generate_feedback_report").contains(name) && !compressed)return false;
@@ -338,7 +343,9 @@ public class ToolDispatcher {
         private final com.tianmu.agent.application.HistoryQueryService history;
         HostContext(RunState run, AgentTool tool) {
             this.run = run; this.tool = tool;
-            this.history = new com.tianmu.agent.application.HistoryQueryService(conversations, run.sessionId, run.owner, run.turnSeq,messages->memoryLedger!=null?memoryLedger.inherit(run,messages):messages);
+            var decision=run.preparedRequest()==null?null:run.preparedRequest().decision();
+            long floor=decision==null || decision.scope().explicitHistory()?0:decision.scope().historyFloor();
+            this.history = new com.tianmu.agent.application.HistoryQueryService(conversations, run.sessionId, run.owner, run.turnSeq,messages->memoryLedger!=null?memoryLedger.inherit(run,messages):messages,floor);
         }
         public UUID runId() { return run.id; }
         public AccessScope scope() { return run.owner; }

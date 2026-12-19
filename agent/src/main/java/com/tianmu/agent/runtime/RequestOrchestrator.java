@@ -13,6 +13,7 @@ import java.util.Map;
 @Component
 public class RequestOrchestrator {
     @org.springframework.beans.factory.annotation.Autowired private com.tianmu.agent.application.ContextLifecycle contexts;
+    @org.springframework.beans.factory.annotation.Autowired private com.tianmu.agent.application.MetricFollowUp metricFollowUp;
     private final PreparationService preparation;
     private final AgentRuntime runtime;
     private final RuntimeHarness harness;
@@ -52,11 +53,14 @@ public class RequestOrchestrator {
                     case CLARIFY -> runtime.clarifyPrepared(run, result.clarification());
                     case HARNESS -> {
                         contexts.recall(run);
+                        contexts.restrict(run);
                         var task = harness.stage(run, "agent.assemble", null, null, Map.of(), () -> {
                             com.tianmu.agent.harness.trace.TraceDetails.input(Map.of("preparation", result, "memory", run.memory()));
                             return assembler.assemble(run);
                         });
-                        if(run.task()!=task)run.task(task); runtime.runPrepared(run, task);
+                        if(run.task()!=task)run.task(task);
+                        if(metricFollowUp!=null)metricFollowUp.attach(run);
+                        runtime.runPrepared(run, task);
                     }
                 }
             });
@@ -67,8 +71,10 @@ public class RequestOrchestrator {
         try{assembler.verifyPolicy(run.executionPolicy());harness.execute(run,()->{
             if(run.snapshot().status()!=Status.RUNNING || run.task()==null)throw new AgentException("INVALID_OPERATION_STATE","No resumable prepared task");
             assembler.verify(run.task());
+            assembler.verifyDecision(run,run.task().specification());
             boolean direct=runtime.canCompleteWithoutModel(run);
             contexts.resume(run,direct);
+            contexts.restrict(run);
             runtime.runPrepared(run,run.task());
         });}
         catch(AgentException e){recover(run,e.code());}catch(Exception e){recover(run,"INTERNAL_ERROR");}

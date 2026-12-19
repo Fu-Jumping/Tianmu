@@ -8,11 +8,21 @@ import java.util.*;
 
 /** Pure whole-ledger decision. An eligible proposal still passes the transactional delivery boundary. */
 public interface CompletionEvaluator {
-    record Input(PreparedTask task,List<ToolExchange> exchanges,Set<String> registeredArtifacts,
-                 Answer answerProposal,String clarificationProposal,StopReason proposalReason,Map<String,Evidence> evidence) {
-        public Input(PreparedTask task,List<ToolExchange> exchanges,Set<String> registeredArtifacts,Answer answerProposal,String clarificationProposal,StopReason proposalReason){this(task,exchanges,registeredArtifacts,answerProposal,clarificationProposal,proposalReason,Map.of());}
-        public Input(PreparedTask task,List<ToolExchange> exchanges,Set<String> registeredArtifacts){this(task,exchanges,registeredArtifacts,null,null,StopReason.ANSWER);}
-        public Input { exchanges=List.copyOf(exchanges);registeredArtifacts=Set.copyOf(registeredArtifacts);evidence=Map.copyOf(evidence); }
+    record ArtifactReceipt(String artifactId, String evidenceId, String url) {}
+
+    record Input(PreparedTask task,List<ToolExchange> exchanges,Set<ArtifactReceipt> verifiedArtifacts,
+                 Answer answerProposal,String clarificationProposal,StopReason proposalReason,Map<String,Evidence> evidence,
+                 com.tianmu.agent.core.CallPolicy policy) {
+        public Input(PreparedTask task,List<ToolExchange> exchanges,Set<ArtifactReceipt> verifiedArtifacts,
+                     Answer answer,String question,StopReason reason,Map<String,Evidence> evidence) {
+            this(task,exchanges,verifiedArtifacts,answer,question,reason,evidence,null);
+        }
+        public Input(PreparedTask task,List<ToolExchange> exchanges,Set<ArtifactReceipt> verifiedArtifacts,Answer answerProposal,String clarificationProposal,StopReason proposalReason){this(task,exchanges,verifiedArtifacts,answerProposal,clarificationProposal,proposalReason,Map.of());}
+        public Input(PreparedTask task,List<ToolExchange> exchanges,Set<ArtifactReceipt> verifiedArtifacts){this(task,exchanges,verifiedArtifacts,null,null,StopReason.ANSWER);}
+        public Set<String> registeredArtifacts() {
+            return verifiedArtifacts.stream().map(ArtifactReceipt::evidenceId).collect(java.util.stream.Collectors.toUnmodifiableSet());
+        }
+        public Input { exchanges=List.copyOf(exchanges);verifiedArtifacts=Set.copyOf(verifiedArtifacts);evidence=Map.copyOf(evidence); }
     }
     sealed interface Decision permits Continue,Await,Deliver,Clarify,Reject {}
     record Continue(String reason) implements Decision {}
