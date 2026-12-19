@@ -486,6 +486,9 @@ public final class MysqlRunRepository implements RunRepository, ReportStore, Con
     @Override public com.tianmu.agent.core.DanmakuTypes.ReportRef saveReport(UUID runId, AccessScope owner, String evidenceId, byte[] html) {
         return reports.saveReport(runId, owner, evidenceId, html);
     }
+    @Override public com.tianmu.agent.core.DanmakuTypes.ReportRef reuseOrSaveReport(UUID runId, AccessScope owner, String evidenceId, byte[] html) {
+        return reports.reuseOrSaveReport(runId, owner, evidenceId, html);
+    }
     @Override public byte[] report(UUID runId, AccessScope owner, String artifactId) { return reports.report(runId, owner, artifactId); }
     @Override public com.tianmu.agent.runtime.store.ReportStore.Description describeReport(UUID runId,AccessScope owner,String artifact){return reports.describeReport(runId,owner,artifact);}
     public byte[] artifact(UUID runId, String id, AccessScope owner) {

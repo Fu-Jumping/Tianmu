@@ -10,12 +10,15 @@ public final class ReportArtifacts {
     private final BusinessEvidencePolicy policy = new BusinessEvidencePolicy();
     public ReportArtifacts(ReportStore reports) { this.reports = reports; }
     public DanmakuTypes.ReportRef save(RunState run,String evidenceId,byte[] html){
-        return save(run,evidenceId,html,null);
+        return save(run,evidenceId,html,null,false);
     }
     DanmakuTypes.ReportRef saveRepresentative(RunState run,String evidenceId,byte[] html,long eligible){
-        return save(run,evidenceId,html,eligible);
+        return save(run,evidenceId,html,eligible,true);
     }
-    private DanmakuTypes.ReportRef save(RunState run,String evidenceId,byte[] html,Long eligible){
+    DanmakuTypes.ReportRef reuseOrSave(RunState run, String evidenceId, byte[] html) {
+        return save(run, evidenceId, html, null, true);
+    }
+    private DanmakuTypes.ReportRef save(RunState run, String evidenceId, byte[] html, Long eligible, boolean reuse) {
         var value = run.execution().evidence().get(evidenceId);
         if (value == null || !value.owner().equals(run.owner) || !value.runId().equals(run.id))
             throw new AgentException("RESULT_NOT_FOUND", "Result is not accessible in this run");
@@ -26,9 +29,11 @@ public final class ReportArtifacts {
             policy.checkVideoQuery(run,value.videoContent().videoId(),value.videoContent().startMs(),value.videoContent().endMs());
         else throw new AgentException("INVALID_EVIDENCE", "Report evidence differs from the requested artifact");
         if (reports == null) throw new AgentException("STORAGE_REQUIRED", "Report storage unavailable");
-        var ref = reports.saveReport(run.id, run.owner, evidenceId, html);
-        run.checkpoint(); run.execution().reportReady(evidenceId);
-        run.emit("ARTIFACT_READY", Map.of("artifact_id", ref.artifactId(), "url", ref.url(), "media_type", "text/html"));
+        var ref = reuse ? reports.reuseOrSaveReport(run.id, run.owner, evidenceId, html) : reports.saveReport(run.id, run.owner, evidenceId, html);
+        run.checkpoint();
+        boolean newlyRegistered = run.execution().reportReady(evidenceId);
+        if (!reuse || newlyRegistered)
+            run.emit("ARTIFACT_READY", Map.of("artifact_id", ref.artifactId(), "url", ref.url(), "media_type", "text/html"));
         return ref;
     }
 }
