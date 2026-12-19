@@ -40,6 +40,20 @@ class ContextEnvelopeTest {
         var orphan=part(Slot.CURRENT_CONTEXT,Map.of("messages",List.of(Map.of("role","tool","tool_call_id","never_called","content","result"))));
         assertThrows(AgentException.class,()->new NativeContextProjector(json,ContextPolicy.defaults()).project(envelope(List.of(rules(),orphan))));
     }
+    @Test void modelInstructionsCannotRequireAnUnexposedTool() {
+        var scope = new AccessScope("t", "u", Set.of());
+        var tool = new ToolDefinition("visible", "", Map.of());
+        var context = new ModelContext("question", LocalDate.now(), scope, Set.of(), List.of(), List.of(tool), 1);
+        assertEquals("visible", context.withInstructions(ModelInstructions.requireNamed("visible", "")).instructions().toolName());
+        assertEquals("INVALID_DECISION", assertThrows(AgentException.class,
+                () -> context.withInstructions(ModelInstructions.requireNamed("hidden", ""))).code());
+        var finalizing = new ModelContext("question", LocalDate.now(), scope, Set.of(), List.of(), List.of(), 0, true, "finish");
+        assertEquals("INVALID_DECISION", assertThrows(AgentException.class,
+                () -> finalizing.withInstructions(ModelInstructions.requireAny())).code());
+        assertEquals("INVALID_DECISION", assertThrows(AgentException.class,
+                () -> finalizing.withInstructions(ModelInstructions.automatic().withParallelToolCalls(true))).code());
+        assertThrows(IllegalArgumentException.class, () -> ModelInstructions.requireAny().withParallelToolCalls(true));
+    }
     @Test void parallelCallsKeepOneVisibleAssistantMessageAndRealIds() throws Exception {
         String text="我先查询两个来源。", reasoning="先比较两个来源。";var first=new ToolCall("one",Map.of(),"id1","group",text,reasoning);var second=new ToolCall("two",Map.of(),"id2","group",text,reasoning);
         var a=new ToolResult("one",Map.of("value",1),null);var b=new ToolResult("two",Map.of("value",2),null);

@@ -13,12 +13,18 @@ public final class HistoryQueryService {
     private final UUID session;
     private final AccessScope owner;
     private final long turn;
+    private final long floor;
     private final java.util.function.UnaryOperator<List<Message>> consumption;
 
     public HistoryQueryService(ConversationStore conversations, UUID session, AccessScope owner, long turn) {
         this(conversations,session,owner,turn,java.util.function.UnaryOperator.identity());
     }
     public HistoryQueryService(ConversationStore conversations,UUID session,AccessScope owner,long turn,java.util.function.UnaryOperator<List<Message>> consumption){
+        this(conversations,session,owner,turn,consumption,0);
+    }
+    public HistoryQueryService(ConversationStore conversations,UUID session,AccessScope owner,long turn,
+                               java.util.function.UnaryOperator<List<Message>> consumption,long floor){
+        this.floor=floor;
         this.conversations = conversations;
         this.session = Objects.requireNonNull(session);
         this.owner = Objects.requireNonNull(owner);
@@ -38,6 +44,7 @@ public final class HistoryQueryService {
         long cursor = Math.min(before, boundary);
         var loaded = conversations.messages(session, owner, cursor);
         validate(loaded, cursor);
+        loaded=loaded.stream().filter(m->m.sequence()>=floor).toList();
         String needle = query.toLowerCase(Locale.ROOT);
         var matched = loaded.stream().filter(m -> needle.isEmpty() || m.text().toLowerCase(Locale.ROOT).contains(needle)).toList();
         int start = Math.max(0, matched.size() - limit);
@@ -51,9 +58,9 @@ public final class HistoryQueryService {
         }
         boolean remainingMatches = start > 0;
         // before is exclusive: retain unreturned matches, or advance past the fully searched window.
-        long next = remainingMatches ? matched.get(start).sequence() : loaded.isEmpty() ? 0 : loaded.get(0).sequence();
+        long next = remainingMatches ? matched.get(start).sequence() : loaded.isEmpty() || loaded.get(0).sequence()<=floor ? 0 : loaded.get(0).sequence();
         return Map.of("messages", List.copyOf(records), "next_before", next,
-                "more_available", remainingMatches || loaded.size() == ConversationStore.MESSAGE_PAGE_SIZE);
+                "more_available", remainingMatches || next>0 && loaded.size() == ConversationStore.MESSAGE_PAGE_SIZE);
     }
 
     private void validate(List<Message> messages, long before) {

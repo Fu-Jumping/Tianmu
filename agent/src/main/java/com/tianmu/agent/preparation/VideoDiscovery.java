@@ -355,6 +355,7 @@ public final class VideoDiscovery {
     }
 
     public static Optional<Search> request(String text,LocalDate date){
+        if(com.tianmu.agent.core.MetricReference.parse(text).isPresent())return Optional.empty();
         if(DanmakuTarget.matcher(text).find() || AudienceReportTask.isImpureOrNonReport(text)
                 || !requiresSelection(text) && !text.matches("(?s).*(视频|作品|投稿).*"))
             return Optional.empty();

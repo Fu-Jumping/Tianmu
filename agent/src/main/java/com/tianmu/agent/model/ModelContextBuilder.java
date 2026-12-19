@@ -18,15 +18,47 @@ public final class ModelContextBuilder {
     }
 
     public List<Map<String, String>> build(String instruction, Map<String, ?> input) {
+        return build(instruction,input,null);
+    }
+    public List<Map<String,String>> build(String instruction,Map<String,?> input,ContextPressure pressure) {
         ObjectNode view = json.valueToTree(input);
         int before = bytes(messages(instruction, view));
         int removed = 0, schemas = deduplicateSchemas(view);
         JsonNode memory = view.path("memory");
-        while (bytes(memory) > policy.maxHistoryBytes() && trimHistory(memory)) removed++;
+        boolean enforce=pressure!=null && pressure.enforce();
+        boolean verbatim=ContextPressure.requiresVerbatim(Objects.toString(input.get("query"),""))
+                || pressure!=null && pressure.protectSource(Objects.toString(input.get("query"),""));
+        while (bytes(memory) > policy.maxHistoryBytes() && (!enforce || !verbatim && removable(memory))
+                && trimHistory(memory)) removed++;
+        if(enforce && bytes(memory)>policy.maxHistoryBytes() && memory.isObject() && !memory.isEmpty())
+            throw new AgentException("MODEL_CONTEXT_TOO_LARGE","Required preparation memory exceeds the history budget");
         List<Map<String, String>> result = messages(instruction, view);
-        while (bytes(result) > policy.maxInputBytes() && trimHistory(memory)) {
+        while (!enforce && bytes(result) > policy.maxInputBytes() && trimHistory(memory)) {
             removed++;
             result = messages(instruction, view);
+        }
+        if(pressure!=null) {
+            var initial=pressure.size(result);
+            var measured=initial;
+            var copy=view.deepCopy();
+            var working=copy.path("memory");
+            int steps=0;
+            if(pressure.soft(initial) && !verbatim && working instanceof ObjectNode o) {
+                // Retain the most recent pair and its focus. Never split a source turn.
+                if(pressure.hard(initial) && o.has("olderSummary")) {
+                    o.remove("olderSummary");o.put("truncated",true);steps++;
+                }
+                while(o.path("olderSummary").asText("").isEmpty() && removable(o) && trimHistory(o))steps++;
+                if(steps>0) {
+                    var alternate=messages(instruction,copy);
+                    var size=pressure.size(alternate);
+                    if(size.body()<initial.body()) {
+                        measured=size;
+                        if(pressure.enforce()){result=alternate;removed+=steps;}
+                    } else steps=0;
+                }
+            }
+            pressure.finish(initial,measured,steps,"PREPARATION");
         }
         TraceAttributes.apply(Span.current(), Map.of("context.input_bytes", before,
                 "context.output_bytes", bytes(result), "context.changed", removed > 0 || schemas > 0,
@@ -41,6 +73,19 @@ public final class ModelContextBuilder {
             throw new AgentException("MODEL_CONTEXT_TOO_LARGE", "Required instructions, task and evidence exceed model context budget");
     }
 
+    private boolean removable(JsonNode memory) {
+        if(!memory.path("olderSummary").asText("").isEmpty())return true;
+        var recent=memory.path("recent");
+        if(!recent.isArray() || recent.isEmpty() || !hasLaterUser(recent))return false;
+        var first=recent.get(0);
+        var focus=memory.path("focus");
+        if(focus.hasNonNull("sourceRunId") && first.path("runId").equals(focus.get("sourceRunId")))return false;
+        return !focus.hasNonNull("request") || !first.path("text").equals(focus.get("request"));
+    }
+    private boolean hasLaterUser(JsonNode recent) {
+        for(int i=1;i<recent.size();i++)if("user".equals(recent.get(i).path("role").asText()))return true;
+        return false;
+    }
     private boolean trimHistory(JsonNode memory) {
         if (!(memory instanceof ObjectNode object)) return false;
         if (!object.path("olderSummary").asText("").isEmpty()) {

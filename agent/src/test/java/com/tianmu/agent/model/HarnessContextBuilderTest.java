@@ -9,6 +9,81 @@ import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class HarnessContextBuilderTest {
+    ContextPressure pressure(AdaptivePolicy.Dynamic mode,int limit) {
+        var tuning=new AdaptivePolicy.Tuning(false,false,false,0,mode,70,85,false);
+        var policy=new AdaptivePolicy(AdaptivePolicy.Routing.ADAPTIVE,AdaptivePolicy.Scope.ENFORCE,AdaptivePolicy.Projection.SCOPED,
+                AdaptivePolicy.Window.OFF,0,512,"utf8-upper-v1",false,tuning);
+        return new ContextPressure(policy,limit,1024,m->{
+            try {int bytes=json.writeValueAsBytes(m).length;return new ContextPressure.Size(bytes,bytes+14);}
+            catch(Exception e){throw new AssertionError(e);}
+        });
+    }
+    @Test void protectPreparationAnchorAndVerbatimHistoryEvenAtHardLimit() {
+        var old=Map.of("role","user","text","原始片名"+"雾".repeat(800));
+        var memory=Map.of("recent",List.of(old,Map.of("role","assistant","text","收到"),Map.of("role","user","text","后来"),
+                Map.of("role","assistant","text","知道了")));
+        var builder=new ModelContextBuilder(json,new ContextPolicy(1500,1500));
+        var p=pressure(AdaptivePolicy.Dynamic.ENFORCE,1500);
+        assertThrows(AgentException.class,()->builder.build("rules",Map.of("query","逐字复述原文","memory",memory),p));
+        var anchored=Map.of("recent",memory.get("recent"),"focus",Map.of("request",old.get("text")));
+        assertThrows(AgentException.class,()->builder.build("rules",Map.of("query","继续","memory",anchored),p));
+        var shortened=builder.build("rules",Map.of("query","新问题","memory",memory),p);
+        assertFalse(shortened.toString().contains("原始片名"));
+        assertTrue(shortened.toString().contains("后来"));
+        assertEquals(4,memory.get("recent").size());
+    }
+    @Test void pressureBoundariesAndHardRefusal() {
+        var p=pressure(AdaptivePolicy.Dynamic.ENFORCE,10000);
+        for(int value:new int[]{60,70,75,85,90,105}) {
+            var size=new ContextPressure.Size(value*100-14,value*100);
+            assertEquals(value>=70,p.soft(size));
+            assertEquals(value>=85,p.hard(size));
+            if(value>100)assertThrows(AgentException.class,()->p.finish(size,size,0,"LOOP"));
+            else p.finish(size,size,0,"LOOP");
+        }
+    }
+    @Test void shadowIsIdenticalAndPressureDropsOnlyCompleteOlderTurns(){
+        for(int turns:new int[]{8,16,32}) {
+            var history=new ArrayList<MemoryTypes.Message>();
+            for(int i=0;i<turns;i++){
+                var id=UUID.randomUUID();
+                history.add(m(id,i*2+1,"user","q-"+i+"x".repeat(180)));
+                history.add(m(id,i*2+2,"assistant","a-"+i));
+            }
+            var input=context(new MemoryTypes.View(1,"",history,false),List.of(),List.of());
+            var b=new HarnessContextBuilder(json,new ContextPolicy(98304,65536,80,65536));
+            String v=ExecutionPolicySnapshot.Context.SCOPED_PROJECTION;
+            var before=b.build("rules",input,"",v);
+            var observe=b.build("rules",input,"",v,pressure(AdaptivePolicy.Dynamic.OBSERVE,1500),false);
+            var after=b.build("rules",input,"",v,pressure(AdaptivePolicy.Dynamic.ENFORCE,1500),false);
+            assertEquals(before,observe);
+            assertTrue(before.toString().contains("q-0"));
+            assertFalse(after.toString().contains("q-0"));
+            assertFalse(after.toString().contains("a-0"));
+            assertTrue(after.toString().contains("a-"+(turns-1)));
+            assertEquals(turns*2,history.size());
+        }
+    }
+    @Test void pressureRequiresReadbackAndKeepsLatestNativeResult() {
+        var large=new ToolResult("query_video_metrics",Map.of("video_id",1001,"date","2026-01-02","metric","views",
+                "value",42,"extra","x".repeat(6000)),"ev_a");
+        var last=new ToolResult("query_video_metrics",Map.of("value",17),"ev_b");
+        var raw=List.of(large,last);
+        var exchanges=raw.stream().map(r->new ToolExchange(new ToolCall(r.tool(),Map.of()),r)).toList();
+        var b=new HarnessContextBuilder(json,ContextPolicy.defaults());
+        var p=pressure(AdaptivePolicy.Dynamic.ENFORCE,3600);
+        String v=ExecutionPolicySnapshot.Context.SCOPED_PROJECTION;
+        assertThrows(AgentException.class,()->b.build("rules",context(MemoryTypes.View.empty(),raw,exchanges),"",v,p,false));
+        var input=new ModelContext("查询",LocalDate.now(),new AccessScope("t","1",Set.of(1001L)),Set.of(),raw,
+                List.of(new ToolDefinition("read_result","回读",Map.of("type","object"))),6,false,"",null,null,MemoryTypes.View.empty(),exchanges);
+        var out=b.build("rules",input,"",v,p,false);
+        var replies=out.stream().filter(x->"tool".equals(x.get("role"))).toList();
+        assertEquals(2,replies.size());
+        assertTrue(replies.get(0).toString().contains("EVIDENCE_REFERENCE_V2"));
+        assertTrue(replies.get(1).toString().contains("ev_b"));
+        assertFalse(replies.get(1).toString().contains("projection"));
+        assertTrue(large.data().containsKey("extra"));
+    }
     @Test void configurableRecentWindowKeepsWholeTurnsAndDoesNotMutateHistory() {
         var history = new ArrayList<MemoryTypes.Message>();
         for (int i = 0; i < 4; i++) {
