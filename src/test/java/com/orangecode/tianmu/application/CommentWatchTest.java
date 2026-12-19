@@ -3536,9 +3536,11 @@ class CommentWatchTest {
                 db.update("UPDATE comment_watch_plan SET next_run_at=? WHERE video_id=96", past());
                 multiWorker.review();
                 if (attempt < 3) {
-                    assertEquals(18, db.queryForObject(
+                    assertEquals(2, db.queryForObject(
                         "SELECT COUNT(*) FROM comment_watch_item WHERE video_id=96 AND state='PENDING'", Integer.class),
-                        "Multi-chunk attempt " + attempt + " must back off");
+                        "Multi-chunk attempt " + attempt + " must persist chunk1 and only back off chunk2");
+                    assertEquals(16, db.queryForObject(
+                        "SELECT COUNT(*) FROM comment_watch_item WHERE video_id=96 AND state='REVIEW' AND category='SUGGESTED'", Integer.class));
                 }
             }
         } finally {
@@ -3586,7 +3588,7 @@ class CommentWatchTest {
             try (exchange) {
                 exchange.getRequestBody().readAllBytes();
                 int seq = reqCount.incrementAndGet();
-                if (seq % 2 == 1) {
+                if (seq == 1) {
                     var items = new java.util.ArrayList<Map<String, Object>>();
                     for (int idx = 1; idx <= 16; idx++) {
                         items.add(Map.of("index", idx, "type", "REPLY", "draft", "谢谢你的鼓励！"));
@@ -3615,11 +3617,14 @@ class CommentWatchTest {
                 db.update("UPDATE comment_watch_plan SET next_run_at=? WHERE video_id=97", past());
                 httpWorker.review();
                 if (attempt < 3) {
-                    assertEquals(20, db.queryForObject(
+                    assertEquals(4, db.queryForObject(
                         "SELECT COUNT(*) FROM comment_watch_item WHERE video_id=97 AND state='PENDING'", Integer.class),
-                        "Real HTTP 2-chunk attempt " + attempt + " must back off");
+                        "Real HTTP 2-chunk attempt " + attempt + " must persist chunk1 and only retry chunk2");
+                    assertEquals(16, db.queryForObject(
+                        "SELECT COUNT(*) FROM comment_watch_item WHERE video_id=97 AND state='REVIEW' AND category='SUGGESTED'", Integer.class));
                 }
             }
+            assertEquals(4, reqCount.get(), "Chunk1 must NOT be re-sent on retries (1:chunk1+2:chunk2+3:chunk2+4:chunk2)");
         } finally {
             httpWorker.stop();
             server.stop(0);
@@ -3927,6 +3932,44 @@ class CommentWatchTest {
         assertThrows(BusinessException.class,
             () -> watch.batchApprove(1L, 11L, List.of(new CommentWatch.BatchApproveInput("9601", "越界回复"))));
         assertEquals("REVIEW", db.queryForObject("SELECT state FROM comment_watch_item WHERE comment_id=9601", String.class));
+    }
+
+    @Test
+    void round7DismissOwnershipPrecheckAndUnsavedUsageLogBackoffCap() {
+        // 1. dismiss() rejects cross-video and non-existent IDs with NOT_FOUND_ERROR (40400)
+        db.update("INSERT INTO video(video_id,user_id,title,description,cover_url,duration,status,is_delete) VALUES (98,1,'OtherVideo','Brief','/cover/98.jpg',60,2,0)");
+        db.update("INSERT INTO video_stats VALUES (98,0)");
+        watch.setEnabled(1L, 10L, true);
+        watch.setEnabled(1L, 98L, true);
+        postTo(98L, 9801L, 2L, "谢谢分享");
+        processVideo(98L);
+
+        BusinessException crossEx = assertThrows(BusinessException.class, () -> watch.dismiss(1L, 10L, 9801L));
+        assertEquals(ErrorCode.NOT_FOUND_ERROR.getCode(), crossEx.getCode());
+        assertEquals("REVIEW", db.queryForObject("SELECT state FROM comment_watch_item WHERE comment_id=9801", String.class));
+
+        BusinessException maxEx = assertThrows(BusinessException.class, () -> watch.dismiss(1L, 10L, Long.MAX_VALUE));
+        assertEquals(ErrorCode.NOT_FOUND_ERROR.getCode(), maxEx.getCode());
+
+        // 2. Persistent comment_watch_usage_log write failures still cap retryable backoff at 3 attempts
+        JdbcTemplate failingLogDb = new JdbcTemplate(db.getDataSource()) {
+            @Override
+            public int update(String sql, Object... args) {
+                if (sql != null && sql.contains("INSERT INTO comment_watch_usage_log")) {
+                    throw new org.springframework.dao.DataAccessResourceFailureException("simulated usage log outage");
+                }
+                return super.update(sql, args);
+            }
+        };
+        var failingWatch = new CommentWatch(failingLogDb, inbox, comments, null, ZoneOffset.UTC);
+        var failRecord = List.of(new CommentWatchModel.UsageRecord(4, 0, 0, 120, true));
+        failingWatch.recordUsageLogs(10L, 1L, failRecord);
+        assertTrue(failingWatch.shouldBackoffRetryableReview(10L), "Attempt 1 unsaved failure must back off");
+        failingWatch.recordUsageLogs(10L, 1L, failRecord);
+        assertTrue(failingWatch.shouldBackoffRetryableReview(10L), "Attempt 2 unsaved failure must back off");
+        failingWatch.recordUsageLogs(10L, 1L, failRecord);
+        assertFalse(failingWatch.shouldBackoffRetryableReview(10L), "Attempt 3 unsaved failure must stop retrying");
+        assertTrue(failingWatch.shouldBackoffRetryableReview(10L), "Counter resets after stopping retry loop");
     }
 
     private CommentWatch createService() {

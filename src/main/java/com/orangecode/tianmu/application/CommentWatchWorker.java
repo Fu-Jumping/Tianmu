@@ -63,7 +63,11 @@ public class CommentWatchWorker {
                             if (Thread.currentThread().isInterrupted()) return;
                             watch.recordUsageLogs(video, claimedBatch.ownerId(), result.usageLogs());
                             if (result.retryableFailure() && watch.shouldBackoffRetryableReview(video)) {
-                                watch.backoffReview(video, claimedBatch.nextRunAt());
+                                if (!result.suggestions().isEmpty()) {
+                                    watch.processPartialAndBackoff(video, claimedBatch, result.suggestions());
+                                } else {
+                                    watch.backoffReview(video, claimedBatch.nextRunAt());
+                                }
                                 continue;
                             }
                             watch.process(video, claimedBatch, result.suggestions());
@@ -109,5 +113,10 @@ public class CommentWatchWorker {
     @PreDestroy
     public void stop() {
         scheduler.shutdownNow();
+        try {
+            scheduler.awaitTermination(5, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 }

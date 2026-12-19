@@ -66,6 +66,7 @@ let controller;
 let generation = 0;
 let scopeGeneration = 0;
 const confirming = ref(false);
+let activeConfirmBox = null;
 let unsubscribeWatch = null;
 let selfEmittingWatchUpdate = false;
 
@@ -204,6 +205,8 @@ async function mutateWithNormalConfirm(action, confirmation, successText = "已�
   if (busy.value || impactSubmitting.value || confirming.value) return;
   if (confirmation) {
     confirming.value = true;
+    const box = { settled: false };
+    activeConfirmBox = box;
     try {
       await ElMessageBox.confirm(confirmation, "确认操作", {
         type: "warning",
@@ -213,6 +216,8 @@ async function mutateWithNormalConfirm(action, confirmation, successText = "已�
     } catch {
       return;
     } finally {
+      box.settled = true;
+      if (activeConfirmBox === box) activeConfirmBox = null;
       confirming.value = false;
     }
   }
@@ -524,9 +529,13 @@ watch(
   () => [props.kind, users.user?.userId, users.isLogin],
   () => {
     scopeGeneration++;
-    if (confirming.value) {
+    if (confirming.value || activeConfirmBox) {
+      const box = activeConfirmBox;
+      activeConfirmBox = null;
       confirming.value = false;
-      ElMessageBox.close?.();
+      nextTick(() => {
+        if (!box || !box.settled) ElMessageBox.close?.();
+      });
     }
     page.value = 1;
     statusFilter.value = "all";
@@ -572,9 +581,13 @@ onMounted(() => {
 onBeforeUnmount(() => {
   scopeGeneration++;
   generation++;
-  if (confirming.value) {
+  if (confirming.value || activeConfirmBox) {
+    const box = activeConfirmBox;
+    activeConfirmBox = null;
     confirming.value = false;
-    ElMessageBox.close?.();
+    nextTick(() => {
+      if (!box || !box.settled) ElMessageBox.close?.();
+    });
   }
   controller?.abort();
   unsubscribeWatch?.();

@@ -94,8 +94,12 @@ public final class CommentWatchFastPath {
         "求", "教", "问", "逃", "跑", "笑", "离谱", "尴尬", "假", "水", "骗", "抄", "糊", "烂", "坑", "雷", "吐",
         "错", "投诉", "取关", "维权",
         "无语", "难吃", "举报", "救命", "逆天",
+        "傻逼", "煞笔", "滚", "难看", "垃圾", "蠢", "脑残", "弱智",
         "fake", "scam", "trash", "bad", "help", "how", "why", "what"
     );
+
+    private static final Pattern AT_MENTION_BOUNDED_INSULT_PATTERN =
+        Pattern.compile("(?:^|[^a-z0-9])(?:sb|nt)(?:$|[^a-z0-9])", Pattern.CASE_INSENSITIVE);
 
     private static final List<String> EXPLICIT_QUESTION_CUES = List.of(
         "请问", "求问", "问一下", "问下", "多少钱", "怎么买", "哪里买", "在哪买",
@@ -103,7 +107,7 @@ public final class CommentWatchFastPath {
     );
 
     private static final Pattern AT_MENTION_PATTERN =
-        Pattern.compile("(?:^|(?<=[\\s\\p{Z}，,。.！!？?：:；;、~～()（）【】]))@[^\\s@，,。.！!？?：:；;、~～()（）【】\\[\\]]{1,16}");
+        Pattern.compile("(?:^|(?<=[\\s\\p{Z}，,。.！!？?：:；;、~～()（）【】]))@[^\\s@，,。.！!？?：:；;、~～()（）【】\\[\\]/\"“”‘’]{1,16}");
     private static final Pattern BRACKET_EMOTE_PATTERN =
         Pattern.compile("\\[([^\\[\\]\\r\\n\\s，,。.！!？?：:；;]{1,8})\\]");
     private static final Pattern PUNCTUATION_AND_SPACE =
@@ -242,6 +246,10 @@ public final class CommentWatchFastPath {
                 if (handleLower.contains(blocked) || handleCompact.contains(blocked)) {
                     return false;
                 }
+            }
+            if (AT_MENTION_BOUNDED_INSULT_PATTERN.matcher(handleLower).find()
+                    || AT_MENTION_BOUNDED_INSULT_PATTERN.matcher(handleCompact).find()) {
+                return false;
             }
         }
         if (mentionCount == 0) {

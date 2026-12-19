@@ -60,6 +60,7 @@ const comments = ref([]);
 
 const quickReplyId = ref("");
 const quickReplyText = ref("");
+const quickReplyWrapRef = ref(null);
 const quickReplyInputRef = ref(null);
 let quickReplyTriggerEl = null;
 
@@ -351,6 +352,16 @@ function setPickerOptionRef(idx, el) {
   pickerOptionRefs.value[idx] = el || null;
 }
 
+function setQuickReplyWrapRef(id, el) {
+  if (el) {
+    if (String(id) === quickReplyId.value) {
+      quickReplyWrapRef.value = el;
+    }
+  } else if (!quickReplyId.value || String(id) === quickReplyId.value) {
+    quickReplyWrapRef.value = null;
+  }
+}
+
 function setQuickReplyInputRef(id, el) {
   if (el) {
     if (String(id) === quickReplyId.value) {
@@ -432,13 +443,20 @@ async function loadData() {
       if (quickReplyId.value) {
         const openRow = comments.value.find((r) => String(r.itemId) === quickReplyId.value);
         if (!openRow || !isVideoPublished(openRow)) {
-          const hadFocusInside =
-            typeof document !== "undefined" &&
-            quickReplyInputRef.value &&
-            (document.activeElement === quickReplyInputRef.value ||
-              quickReplyInputRef.value.contains?.(document.activeElement));
+          const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+          const hadFocusInside = Boolean(
+            activeEl &&
+            ((quickReplyWrapRef.value &&
+              (activeEl === quickReplyWrapRef.value ||
+                quickReplyWrapRef.value.contains?.(activeEl))) ||
+              (quickReplyInputRef.value &&
+                (activeEl === quickReplyInputRef.value ||
+                  quickReplyInputRef.value.contains?.(activeEl))))
+          );
           quickReplyId.value = "";
           quickReplyText.value = "";
+          quickReplyWrapRef.value = null;
+          quickReplyInputRef.value = null;
           quickReplyTriggerEl = null;
           if (hadFocusInside) {
             nextTick(() => {
@@ -459,9 +477,13 @@ async function loadData() {
 }
 
 function switchPortalTab(tab) {
+  if (actionBusy.value || deleting.value) return;
   const next = tab === "watch" ? "watch" : "all";
   pickerOpen.value = false;
   quickReplyId.value = "";
+  deleteTarget.value = null;
+  deleteError.value = "";
+  deleteTriggerEl = null;
   if (activeTab.value === next && !error.value) {
     return;
   }
@@ -700,16 +722,16 @@ async function sendQuickReply(row) {
       if (tableScrollWrapRef.value && typeof tableScrollWrapRef.value.focus === "function") {
         tableScrollWrapRef.value.focus();
       } else {
-        document.getElementById("portal-tab-all")?.focus?.();
+        document.getElementById(activeTab.value === "watch" ? "portal-tab-watch" : "portal-tab-all")?.focus?.();
       }
     }
   } catch (err) {
-    if (!isAbortError(err) && !unmounted && mutationController === localController) {
+    if (!isAbortError(err) && !unmounted && actor === users.user?.userId && mutationController === localController) {
       sendFailed = true;
       ElMessage.error(extractRequestError(err, "回复发送失败，请重试"));
     }
   } finally {
-    if (!unmounted && mutationController === localController) {
+    if (!unmounted && actor === users.user?.userId && mutationController === localController) {
       actionBusy.value = false;
       if (
         sendFailed &&
@@ -742,11 +764,11 @@ async function enableWatch(videoId) {
     notifyCommentWatchUpdated();
     await loadData();
   } catch (err) {
-    if (!isAbortError(err) && !unmounted && mutationController === localController) {
+    if (!isAbortError(err) && !unmounted && actor === users.user?.userId && mutationController === localController) {
       ElMessage.error(extractRequestError(err, "开启值守失败，请重试"));
     }
   } finally {
-    if (!unmounted && mutationController === localController) {
+    if (!unmounted && actor === users.user?.userId && mutationController === localController) {
       actionBusy.value = false;
       if (typeof document !== "undefined" && document.activeElement === document.body) {
         nextTick(() => {
@@ -854,18 +876,18 @@ async function confirmDeleteComment() {
       if (tableScrollWrapRef.value && typeof tableScrollWrapRef.value.focus === "function") {
         tableScrollWrapRef.value.focus();
       } else if (typeof document !== "undefined") {
-        document.getElementById("portal-tab-all")?.focus?.();
+        document.getElementById(activeTab.value === "watch" ? "portal-tab-watch" : "portal-tab-all")?.focus?.();
       }
     }
   } catch (err) {
-    if (!isAbortError(err) && !unmounted && mutationController === localController) {
+    if (!isAbortError(err) && !unmounted && actor === users.user?.userId && mutationController === localController) {
       deleteFailed = true;
       const msg = extractRequestError(err, "删除评论失败，请重试");
       deleteError.value = msg;
       ElMessage.error(msg);
     }
   } finally {
-    if (!unmounted && mutationController === localController) {
+    if (!unmounted && actor === users.user?.userId && mutationController === localController) {
       deleting.value = false;
       if (
         deleteFailed &&
@@ -942,6 +964,9 @@ watch(
       activeTab.value = target;
       pickerOpen.value = false;
       quickReplyId.value = "";
+      deleteTarget.value = null;
+      deleteError.value = "";
+      deleteTriggerEl = null;
       loadData();
     }
   }
@@ -958,6 +983,7 @@ watch(
   () => [users.isLogin, users.user?.userId],
   () => {
     mutationController?.abort();
+    mutationController = null;
     resetPortalState();
     loadData();
   },
@@ -1329,6 +1355,7 @@ onBeforeUnmount(() => {
                   </div>
                   <div
                     v-if="isVideoPublished(row) && quickReplyId === String(row.itemId)"
+                    :ref="(el) => setQuickReplyWrapRef(row.itemId, el)"
                     class="inline-quick-reply"
                   >
                     <input

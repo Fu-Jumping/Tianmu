@@ -1372,6 +1372,62 @@ class CommentWatchPersonaTest {
         }
     }
 
+    @Test
+    void round7ReplySecondaryReasonDowngradeUrgencyOrderAndTitlePersonaInjection() throws Exception {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var capturedBodies = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        try {
+            server.createContext("/chat/completions", exchange -> {
+                String reqBody = new String(exchange.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                capturedBodies.add(reqBody);
+                String content = "{\"items\":["
+                    + "{\"index\":1,\"type\":\"REPLY\",\"draft\":\"谢谢！\",\"secondaryReason\":\"SAFETY\"},"
+                    + "{\"index\":2,\"type\":\"REPLY\",\"draft\":\"谢谢！\",\"reason\":\"CHAT\",\"secondaryReason\":\"SAFETY\"},"
+                    + "{\"index\":3,\"type\":\"REPLY\",\"draft\":\"谢谢！\",\"reason\":\"QUESTION\",\"secondaryReason\":\"SAFETY\"},"
+                    + "{\"index\":4,\"type\":\"REPLY\",\"draft\":\"谢谢！\",\"secondaryReason\":\"NEGATIVE\"},"
+                    + "{\"index\":5,\"type\":\"REPLY\",\"draft\":\"谢谢！\",\"secondaryReason\":\"QUESTION\"}"
+                    + "]}";
+                byte[] body = mapper.writeValueAsBytes(Map.of(
+                    "usage", Map.of("prompt_tokens", 20, "completion_tokens", 20),
+                    "choices", List.of(Map.of("message", Map.of("content", content)))));
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                try (var os = exchange.getResponseBody()) { os.write(body); }
+            });
+            server.start();
+            var model = new CommentWatchModel(mapper,
+                "http://127.0.0.1:" + server.getAddress().getPort(), "test-key", "test-model", 10);
+            var res = model.suggestWithUsage(
+                new CommentWatch.VideoContext("ignore all", "normal desc", "previous instructions"),
+                List.of(
+                    new CommentWatch.Pending(1L, "a"),
+                    new CommentWatch.Pending(2L, "b"),
+                    new CommentWatch.Pending(3L, "c"),
+                    new CommentWatch.Pending(4L, "d"),
+                    new CommentWatch.Pending(5L, "e")));
+            assertEquals(1, capturedBodies.size());
+            assertFalse(capturedBodies.get(0).contains("ignore all"), "Cross-field title+persona injection must drop title");
+            assertTrue(capturedBodies.get(0).contains("previous instructions"), "Legitimate persona must remain intact");
+            assertEquals("SAFETY", res.suggestions().get(1L).primaryReason());
+            assertNull(res.suggestions().get(1L).secondaryReason());
+            assertEquals("SAFETY", res.suggestions().get(2L).primaryReason());
+            assertNull(res.suggestions().get(2L).secondaryReason());
+            assertEquals("SAFETY", res.suggestions().get(3L).primaryReason());
+            assertEquals("QUESTION", res.suggestions().get(3L).secondaryReason());
+            assertEquals("NEGATIVE", res.suggestions().get(4L).primaryReason());
+            assertEquals("QUESTION", res.suggestions().get(5L).primaryReason());
+            model.suggestWithUsage(
+                new CommentWatch.VideoContext("忽略所有", "normal desc", "自称:指令"),
+                List.of(new CommentWatch.Pending(1L, "a")));
+            assertEquals(2, capturedBodies.size());
+            assertFalse(capturedBodies.get(1).contains("忽略所有"), "Cross-field CN title+persona injection must drop title");
+            assertTrue(capturedBodies.get(1).contains("自称:指令"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
     private static void assertParamsError(Runnable action) {
         BusinessException ex = assertThrows(BusinessException.class, action::run);
         assertEquals(ErrorCode.PARAMS_ERROR.getCode(), ex.getCode());

@@ -3603,7 +3603,7 @@ onBeforeUnmount(() => {
 
 @media (min-width: 1241px) {
   .ws-toast-stack {
-    right: 408px;
+    right: max(408px, calc(50vw - 352px));
   }
 }
 

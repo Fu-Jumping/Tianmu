@@ -798,6 +798,11 @@ async function load(targetSession = session, quiet = false, notifyOnPollChange =
       page.value = Math.max(1, page.value - 1);
       return load(targetSession, quiet, notifyOnPollChange);
     }
+    const prevFocusedBatchKey =
+      typeof document !== "undefined" &&
+      toastStackRef.value?.contains?.(document.activeElement)
+        ? document.activeElement?.closest?.("[data-wb-batch-id]")?.getAttribute?.("data-wb-batch-id") || ""
+        : "";
     data.value = payload;
     nowMs.value = Date.now();
     if (payload) {
@@ -831,6 +836,12 @@ async function load(targetSession = session, quiet = false, notifyOnPollChange =
         if (!activeBatchKeys.has(k)) closedBatchKeys.delete(k);
       }
       hadActiveServerBatches = liveBatches.value.length > 0;
+      if (
+        prevFocusedBatchKey &&
+        !liveBatches.value.some((b) => String(b.batchKey) === prevFocusedBatchKey)
+      ) {
+        restoreFocusAfterToastClose(undefined, true);
+      }
       if (selectedDraftCount.value === 0 || hasInvalidSelectedDraft.value || !canSendReply.value) {
         const hadFocusInsideBatch =
           batchConfirmOpen.value &&
@@ -1366,6 +1377,15 @@ function syncDrawerMetaSilently(current, topic = "") {
         drawerMetaSyncController !== syncCtrl ||
         !syncRes?.data
       ) {
+        if (
+          session === current &&
+          drawerOpen.value &&
+          drawerMetaSyncController === syncCtrl &&
+          hasConfig &&
+          (drawerSaving.value || drawerPreviewing.value)
+        ) {
+          pendingDrawerSyncTopic = "config";
+        }
         return;
       }
       const meta = syncRes.data;
@@ -1508,6 +1528,10 @@ async function saveFineTuneDrawer() {
   drawerPreviewController?.abort();
   drawerMetaSyncController?.abort();
   drawerMetaSyncController = null;
+  if (inFlightDrawerSyncConfig) {
+    pendingDrawerSyncTopic = "config";
+    inFlightDrawerSyncConfig = false;
+  }
   drawerPreviewSeq += 1;
   drawerPreviewing.value = false;
   drawerSaving.value = true;
@@ -2493,9 +2517,22 @@ onMounted(() => {
     const visible = typeof document === "undefined" || !document.hidden;
     const hasCountdowns =
       hadActiveServerBatches || liveBatches.value.length > 0 || dismissUndoToasts.value.length > 0;
+    const activeBeforeTick = typeof document !== "undefined" ? document.activeElement : null;
+    const focusedBatchKeyBeforeTick =
+      activeBeforeTick && toastStackRef.value?.contains?.(activeBeforeTick)
+        ? activeBeforeTick.closest?.("[data-wb-batch-id]")?.getAttribute?.("data-wb-batch-id") || ""
+        : "";
     if (visible && (hasCountdowns || now - lastHourMinuteTick >= 60000)) {
       nowMs.value = now;
       lastHourMinuteTick = now;
+    }
+    let batchFocusRestored = false;
+    if (
+      focusedBatchKeyBeforeTick &&
+      !liveBatches.value.some((b) => String(b.batchKey) === focusedBatchKeyBeforeTick)
+    ) {
+      batchFocusRestored = true;
+      restoreFocusAfterToastClose(undefined, true);
     }
     const expiredDismiss = dismissUndoToasts.value.filter((t) => t.expiresAt <= now);
     if (expiredDismiss.length > 0) {
@@ -2522,6 +2559,7 @@ onMounted(() => {
     ) {
       const active = typeof document !== "undefined" ? document.activeElement : null;
       const hadFocusInBatch = Boolean(
+        !batchFocusRestored &&
         active &&
         toastStackRef.value?.contains?.(active) &&
         active.closest?.("[data-wb-batch-id]")
@@ -5540,10 +5578,14 @@ onBeforeUnmount(() => {
     right: 16px;
     width: auto;
     max-width: none;
+    max-height: 152px;
+    overflow-y: auto;
+    pointer-events: auto;
+    overscroll-behavior: contain;
     z-index: 1210;
   }
   .drawer-panel.has-drawer-toasts {
-    padding-bottom: 160px;
+    padding-bottom: 192px;
   }
 }
 

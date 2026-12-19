@@ -278,6 +278,20 @@ public class CommentWatchModel {
         if (video != null && video.persona() != null && !video.persona().isBlank()) {
             String persona = CommentWatchGuard.sanitizeContext(video.persona(), CommentWatchPersona.PROMPT_CHARS_LIMIT);
             if (!persona.isEmpty() && !CommentWatchGuard.isPromptInjectionAttempt(persona)) {
+                if (!title.isEmpty() && CommentWatchGuard.isPromptInjectionAttempt(title + " " + persona)) {
+                    title = "";
+                }
+                if (!desc.isEmpty() && CommentWatchGuard.isPromptInjectionAttempt(desc + " " + persona)) {
+                    desc = "";
+                }
+                if (title.isEmpty() && desc.isEmpty()) {
+                    wrapper.remove("video");
+                } else {
+                    Map<String, String> videoMap = new LinkedHashMap<>();
+                    if (!title.isEmpty()) videoMap.put("title", title);
+                    if (!desc.isEmpty()) videoMap.put("description", desc);
+                    wrapper.put("video", videoMap);
+                }
                 wrapper.put("persona", persona);
             }
         }
@@ -1191,10 +1205,20 @@ public class CommentWatchModel {
     private static ParsedItem parseSingleItem(JsonNode item) {
         String rawType = item.path("type").asText("").strip().toUpperCase(Locale.ROOT);
         if ("REPLY".equals(rawType)) {
-            String replyReason = normalizeReason(item.path("reason"));
-            if ("SAFETY".equals(replyReason) || "NEGATIVE".equals(replyReason) || "QUESTION".equals(replyReason)) {
+            String replyPrimary = normalizeReason(item.path("reason"));
+            String replySecondary = normalizeReason(item.path("secondaryReason"));
+            boolean primaryUrgent = isUrgentManualReason(replyPrimary);
+            boolean secondaryUrgent = isUrgentManualReason(replySecondary);
+            if (primaryUrgent || secondaryUrgent) {
+                String p = primaryUrgent ? replyPrimary : replySecondary;
+                String s = (primaryUrgent && secondaryUrgent && !replyPrimary.equals(replySecondary)) ? replySecondary : null;
+                if (s != null && reasonUrgency(s) < reasonUrgency(p)) {
+                    String tmp = p;
+                    p = s;
+                    s = tmp;
+                }
                 return new ParsedItem(
-                    new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, replyReason, null), false);
+                    new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, p, s), false);
             }
             JsonNode text = item.path("draft");
             if (!text.isTextual()) {
@@ -1261,6 +1285,10 @@ public class CommentWatchModel {
         }
         String code = node.textValue().strip().toUpperCase(Locale.ROOT);
         return VALID_REASONS.contains(code) ? code : null;
+    }
+
+    private static boolean isUrgentManualReason(String reason) {
+        return "SAFETY".equals(reason) || "NEGATIVE".equals(reason) || "QUESTION".equals(reason);
     }
 
     private static int reasonUrgency(String reason) {

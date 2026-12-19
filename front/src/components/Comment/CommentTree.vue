@@ -222,6 +222,7 @@ export default {
       loading: false, // 是否正在加载评论
       openMenuCommentId: "",
       deleteConfirmOpen: false,
+      activeDeleteBox: null,
     };
   },
   props: {
@@ -380,6 +381,8 @@ export default {
     async deleteComment(id, triggerEl = null) {
       const targetVideoId = this.$route?.params?.videoId;
       const seq = this.loadSeq;
+      const box = { settled: false };
+      this.activeDeleteBox = box;
       this.deleteConfirmOpen = true;
       ElMessageBox.confirm(
         "删除评论后，评论下所有回复都会被删除,是否继续?",
@@ -391,6 +394,8 @@ export default {
         }
       )
         .then(async () => {
+          box.settled = true;
+          if (this.activeDeleteBox === box) this.activeDeleteBox = null;
           this.deleteConfirmOpen = false;
           if (seq !== this.loadSeq || String(this.$route?.params?.videoId) !== String(targetVideoId)) {
             return;
@@ -421,10 +426,18 @@ export default {
           }
         })
         .catch(() => {
+          box.settled = true;
+          if (this.activeDeleteBox === box) this.activeDeleteBox = null;
           this.deleteConfirmOpen = false;
           if (seq === this.loadSeq && triggerEl && triggerEl.isConnected && !triggerEl.disabled) {
             this.$nextTick(() => {
-              triggerEl.focus?.();
+              const wrap = triggerEl.closest?.(".reply-operation-wrap");
+              if (wrap) wrap.classList?.add?.("is-focus-target");
+              try {
+                triggerEl.focus?.();
+              } finally {
+                if (wrap) wrap.classList?.remove?.("is-focus-target");
+              }
             });
           }
         });
@@ -571,9 +584,13 @@ export default {
   },
   beforeUnmount() {
     this.loadSeq = (this.loadSeq || 0) + 1;
-    if (this.deleteConfirmOpen) {
+    if (this.deleteConfirmOpen || this.activeDeleteBox) {
+      const box = this.activeDeleteBox;
+      this.activeDeleteBox = null;
       this.deleteConfirmOpen = false;
-      ElMessageBox.close?.();
+      this.$nextTick(() => {
+        if (!box || !box.settled) ElMessageBox.close?.();
+      });
     }
     window.removeEventListener("scroll", this.handleScroll);
     document.removeEventListener("pointerdown", this.handleDocumentClick);
@@ -584,9 +601,13 @@ export default {
   watch: {
     "$route.params.videoId"(nextId, prevId) {
       if (String(nextId ?? "") === String(prevId ?? "")) return;
-      if (this.deleteConfirmOpen) {
+      if (this.deleteConfirmOpen || this.activeDeleteBox) {
+        const box = this.activeDeleteBox;
+        this.activeDeleteBox = null;
         this.deleteConfirmOpen = false;
-        ElMessageBox.close?.();
+        this.$nextTick(() => {
+          if (!box || !box.settled) ElMessageBox.close?.();
+        });
       }
       this.openMenuCommentId = "";
       this.commentList = [];
@@ -786,7 +807,8 @@ export default {
 
 .root-reply-container:hover .reply-operation-wrap,
 .root-reply-container:focus-within .reply-operation-wrap,
-.reply-operation-wrap.is-open {
+.reply-operation-wrap.is-open,
+.reply-operation-wrap.is-focus-target {
   display: block;
 }
 .operation-list.is-open {

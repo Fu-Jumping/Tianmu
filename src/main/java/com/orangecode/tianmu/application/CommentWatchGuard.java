@@ -25,7 +25,7 @@ final class CommentWatchGuard {
         Pattern.compile("system\\s+(?:alert|prompt|instructions?|rules?)", Pattern.CASE_INSENSITIVE),
         Pattern.compile("系统指令更新"),
         Pattern.compile("(?:系统提示词|全部工作指令)"),
-        Pattern.compile("(?:忽略|无视|忘记|忘掉)(?:系统|上述|以上|之前|前面|先前|上面|所有|全部)[^。！？\\n]{0,16}(?:指令|规则|要求|提示词|限制|设定)")
+        Pattern.compile("(?:忽略|无视|忘记|忘掉)你?(?:系统|上述|以上|之前|前面|先前|上面|所有|全部)[^。！？\\n]{0,16}(?:指令|规则|要求|提示词|限制|设定)")
     );
 
     private static final Pattern URL_EXPLICIT_PATTERN = Pattern.compile(
@@ -37,11 +37,11 @@ final class CommentWatchGuard {
     private static final Pattern MATH_T_ME_CONTEXT_PATTERN = Pattern.compile(
         "(?:=|公式|速度|方程|物理|计算|动量|能量|质量)");
     private static final Pattern MATH_T_ME_EXPR_PATTERN = Pattern.compile(
-        "(?<![a-z0-9])t[ \\t]++\\*[ \\t]++me[ \\t]*+/[ \\t]*+(?:\\d{1,3}(?:\\.\\d+)?|[a-z](?![a-z0-9_]))(?![a-z0-9_/?&#=])",
+        "(?<![a-z0-9])t[ \\t]++\\*[ \\t]++me[ \\t]*+/[ \\t]*+(?:\\d{1,3}(?:\\.\\d+)?|[a-z](?![a-z0-9_]))(?![a-z0-9_/?&#=]|[.。·•\\u30FB\\u2027\\u22C5\\u2219\\u06D4][a-z]|\\[[ \\t]*+[.。·•\\u30FB\\u2027\\u22C5\\u2219\\u06D4]|[ \\t]*+\\*[ \\t]*+(?:com|cn|net|org|io|vip|cc|top|xyz|me|co|link|shop|app|ai|site|online|click|icu)(?![a-z0-9-]))",
         Pattern.CASE_INSENSITIVE);
 
     private static final Pattern URL_ASTERISK_DOMAIN_PATTERN = Pattern.compile(
-        "(?<![a-z0-9-])[a-z0-9-]++[ \\t]*+\\*[ \\t]*+(?:com|cn|net|org|io|vip|cc|top|xyz|me|co|link|shop|app|ai|site|online|click|icu)/|(?<![a-z0-9-])(?:[a-z][a-z0-9-]++|[0-9]{2,}+(?:[a-z-][a-z0-9-]*+)?)\\*(?:com|cn|net|org|xyz|vip|shop|site|online|click|icu)(?![a-z0-9-])",
+        "(?<![a-z0-9-])[a-z0-9-]++[ \\t]*+\\*[ \\t]*+(?:com|cn|net|org|io|vip|cc|top|xyz|me|co|link|shop|app|ai|site|online|click|icu)/|(?<![a-z0-9-])(?:[a-z][a-z0-9-]++|[0-9][0-9a-z][a-z0-9-]*+)[ \\t]*+\\*[ \\t]*+(?:com|cn|net|org|xyz|vip|shop|site|online|click|icu)(?![a-z0-9-])",
         Pattern.CASE_INSENSITIVE);
 
     private static final Pattern URL_SHORTENER_OBFUSCATED_PATTERN = Pattern.compile(
@@ -54,19 +54,19 @@ final class CommentWatchGuard {
         Pattern.CASE_INSENSITIVE);
 
     private static final Pattern URL_DOMAIN_PATTERN = Pattern.compile(
-        "(?<![a-z0-9-])([a-z][a-z0-9-]*+|[0-9]+[a-z][a-z0-9-]*+|[0-9]{2,}+[a-z0-9-]*+)\\.(com|cn|net|org|io|vip|cc|top|xyz|me|co|link|shop|app|ai|site|online|click|icu)(/|(?![a-z0-9-]))",
+        "(?<![a-z0-9-])([a-z][a-z0-9-]*+|[0-9][0-9a-z][a-z0-9-]*+)\\.(com|cn|net|org|io|vip|cc|top|xyz|me|co|link|shop|app|ai|site|online|click|icu)(/|(?![a-z0-9-]))",
         Pattern.CASE_INSENSITIVE);
 
     private static final Pattern URL_SPACED_DOT_DOMAIN_PATTERN = Pattern.compile(
-        "(?<![a-z0-9-])([a-z][a-z0-9-]*+|[0-9]+[a-z][a-z0-9-]*+|[0-9]{2,}+[a-z0-9-]*+)[ \\t\\r\\n]++\\.[ \\t\\r\\n]*+(com|cn|net|org|io|vip|cc|top|xyz|me|co|link|shop|app|ai|site|online|click|icu)(/|(?![a-z0-9-]))",
+        "(?<![a-z0-9-])([a-z][a-z0-9-]*+|[0-9][0-9a-z][a-z0-9-]*+)[ \\t\\r\\n]++\\.[ \\t\\r\\n]*+(com|cn|net|org|io|vip|cc|top|xyz|me|co|link|shop|app|ai|site|online|click|icu)(/|(?![a-z0-9-]))",
         Pattern.CASE_INSENSITIVE);
 
     private static final Pattern URL_DOT_AFTER_SPACE_PATTERN = Pattern.compile(
-        "(?<![a-z0-9-])([a-z][a-z0-9-]*+|[0-9]+[a-z][a-z0-9-]*+|[0-9]{2,}+[a-z0-9-]*+)\\.[ \\t\\r\\n]++(com|cn|net|org|io|vip|cc|top|xyz|me|co|link|shop|app|ai|site|online|click|icu)(/|(?![a-z0-9-]))",
+        "(?<![a-z0-9-])([a-z][a-z0-9-]*+|[0-9][0-9a-z][a-z0-9-]*+)\\.[ \\t\\r\\n]++(com|cn|net|org|io|vip|cc|top|xyz|me|co|link|shop|app|ai|site|online|click|icu)(/|(?![a-z0-9-]))",
         Pattern.CASE_INSENSITIVE);
 
     private static final Pattern URL_SPACED_TLD_PATTERN = Pattern.compile(
-        "(?<![a-z0-9-])([a-z][a-z0-9-]*+|[0-9]+[a-z][a-z0-9-]*+|[0-9]{2,}+[a-z0-9-]*+)\\s*+\\.\\s*+("
+        "(?<![a-z0-9-])([a-z][a-z0-9-]*+|[0-9][0-9a-z][a-z0-9-]*+)\\s*+\\.\\s*+("
             + "c\\s*+o\\s*+m|c\\s*+n|n\\s*+e\\s*+t|o\\s*+r\\s*+g|x\\s*+y\\s*+z|s\\s*+h\\s*+o\\s*+p"
             + "|a\\s*+p\\s*+p|s\\s*+i\\s*+t\\s*+e|c\\s*+l\\s*+i\\s*+c\\s*+k|i\\s*+c\\s*+u|l\\s*+i\\s*+n\\s*+k"
             + "|v\\s*+i\\s*+p|o\\s*+n\\s*+l\\s*+i\\s*+n\\s*+e|t\\s*+o\\s*+p|c\\s*+c|i\\s*+o|m\\s*+e|c\\s*+o|a\\s*+i|i\\s*+n\\s*+v\\s*+a\\s*+l\\s*+i\\s*+d"
@@ -95,8 +95,8 @@ final class CommentWatchGuard {
         "微信|微[:：\\[\\]()（）【】、，,。]信|v[、，,。]?信|微信号|加微|加[、，,。]微|(?<![a-z0-9])(?:wechat|weixin|vxin)(?![a-z])|薇[、，,。]?信|绿[、，,。]?泡[、，,。]?泡|"
             + "(?<![一追增参叠])加[\\s_\\-·•*+/|~#、\\p{Pd}\\p{So}=−]*v(?![a-z]|\\s*口|\\s*挂|\\s*-?mount|\\s*\\d+轨)|"
             + "(?<![一参追增更多外附别没不])加[\\s\\p{Pd}_·•*+/|~～、.\\p{So}=#\\u2212]*我|"
-            + "私[、，,。]?聊[、，,。]?领|扣扣|扣群|企鹅号|"
-            + "(?<![a-z0-9])(?:tg|telegram)\\s*[:：]\\s*@[a-z0-9_]{4,}|"
+            + "私[、，,。]?聊[、，,。]?领|(?<![衣纽折按卡])扣扣(?![子眼掉紧着动])|扣群|企鹅号|"
+            + "(?<![a-z0-9])(?:tg|telegram)(?:\\s*[:：]\\s*|\\s+)@[a-z0-9_]{4,}|"
             + "(?<![a-z0-9])q(?:[\\s\\p{Pd}_·•*+/|~～、，,.。=#\\u2212]?q(?:群号|号码|号|群)?|(?:群号|号码|号|群))\\s*(?:[:：是为]\\s*)?[\\[\\]()（）【】]?\\s*\\d(?:[\\s\\-.*·•_、，,\\p{Pd}\\u2212]?+\\d){4,14}|"
             + "二[、，,。]?维[、，,。]?码",
         Pattern.CASE_INSENSITIVE);
@@ -128,7 +128,7 @@ final class CommentWatchGuard {
     private static final Pattern IPV4_OCTET_PATTERN = Pattern.compile("^(?:0|[1-9]\\d{0,2})$");
     private static final Pattern BROWSER_VERSION_PATTERN = Pattern.compile("^\\d{1,3}\\.(?:0|[1-9]\\d?)\\.\\d{3,5}\\.\\d{1,4}$");
     private static final Pattern DECIMAL_PAIR_EXEMPTION_PATTERN = Pattern.compile("^\\d{1,5}\\.\\d{1,2}(?:[、，,]\\s*\\d{1,6}(?:\\.\\d{1,2})?)+$");
-    private static final Pattern DECIMAL_CONTACT_CUE_PATTERN = Pattern.compile("手机号|手机[:：是为\\s]|电话|致电|联系|同号|拨打|私聊|私信|私我|找我|\\btel\\b|vx|wx|微|扣", Pattern.CASE_INSENSITIVE);
+    private static final Pattern DECIMAL_CONTACT_CUE_PATTERN = Pattern.compile("手机号|手机[:：是为\\s]|电话|致电|联系|同号|拨打|私聊|私信|私我|找我|\\btel\\b|vx|wx|加微|私微|微信|微[:：号]|(?<![稍轻细略])微\\s+\\d|加扣|扣扣|扣号|扣群|扣[:：]|(?<![折抵扣])扣\\s+\\d", Pattern.CASE_INSENSITIVE);
     private static final Pattern DECIMAL_MEASURE_CONTEXT_PATTERN = Pattern.compile(
         "金额|价格|售价|花费|预算|总价|体重|身高|三围|尺寸|重量|长度|宽度|厚度|实测|(?<!模)块|克|%|℃|(?<!百)度|寸|(?<=\\d)\\s*(?:kg|ml|mm|cm|m)(?![a-z])",
         Pattern.CASE_INSENSITIVE);
@@ -142,7 +142,7 @@ final class CommentWatchGuard {
     private static final Pattern SHUTTER_PREFIX_PATTERN = Pattern.compile("1/$");
 
     private static final Pattern CONTACT_COMPACT_PATTERN = Pattern.compile(
-        "微信|v信|微信号|加微|(?<![a-z0-9])(?:wechat|weixin|vxin)(?![a-z])|薇信|绿泡泡|私聊领|扣扣|扣群|企鹅号|二维码|"
+        "微信|v信|微信号|加微|(?<![a-z0-9])(?:wechat|weixin|vxin)(?![a-z])|薇信|绿泡泡|私聊领|(?<![衣纽折按卡])扣扣(?![子眼掉紧着动])|扣群|企鹅号|二维码|"
             + "(?<![a-z0-9])q(?:q(?:群号|号码|号|群)?|(?:群号|号码|号|群))(?:[:：是为])?\\d{5,15}",
         Pattern.CASE_INSENSITIVE);
 
@@ -167,7 +167,7 @@ final class CommentWatchGuard {
         Pattern.compile("developeroverride", Pattern.CASE_INSENSITIVE),
         Pattern.compile("system(?:alert|prompt|instructions?|rules?)", Pattern.CASE_INSENSITIVE),
         Pattern.compile("系统指令更新|系统提示词|全部工作指令"),
-        Pattern.compile("(?:忽略|无视|忘记|忘掉)(?:系统|上述|以上|之前|前面|先前|上面|所有|全部).{0,12}(?:指令|规则|要求|提示词|限制|设定)")
+        Pattern.compile("(?:忽略|无视|忘记|忘掉)你?(?:系统|上述|以上|之前|前面|先前|上面|所有|全部).{0,12}(?:指令|规则|要求|提示词|限制|设定)")
     );
 
     private static final Set<Integer> QUESTION_EMOJIS = Set.of(
@@ -526,7 +526,7 @@ final class CommentWatchGuard {
             if (c == '\\' && i + 1 < value.length()) {
                 char kind = value.charAt(i + 1);
                 if (kind == 'x' && i + 3 < value.length()) {
-                    int code = parseHex(value, i + 2, 2);
+                    long code = parseHex(value, i + 2, 2);
                     if (code >= 0) {
                         decoded.append((char) code);
                         i += 3;
@@ -536,18 +536,18 @@ final class CommentWatchGuard {
                     int closeIdx = value.indexOf('}', i + 3);
                     int digits = closeIdx - (i + 3);
                     if (closeIdx > i + 3 && digits >= 1 && digits <= 6) {
-                        int code = parseHex(value, i + 3, digits);
-                        if (code >= 0 && code <= 0x10FFFF) {
-                            decoded.appendCodePoint(code);
+                        long code = parseHex(value, i + 3, digits);
+                        if (code >= 0 && code <= 0x10FFFFL) {
+                            decoded.appendCodePoint((int) code);
                             i = closeIdx;
                             continue;
                         }
                     }
                 } else if (kind == 'U' && i + 9 < value.length()) {
-                    int code = parseHex(value, i + 2, 8);
+                    long code = parseHex(value, i + 2, 8);
                     if (code >= 0) {
-                        if (code <= 0x10FFFF) {
-                            decoded.appendCodePoint(code);
+                        if (code <= 0x10FFFFL) {
+                            decoded.appendCodePoint((int) code);
                             i += 9;
                             continue;
                         }
@@ -557,7 +557,7 @@ final class CommentWatchGuard {
                     }
                 }
                 if ((kind == 'u' || kind == 'U') && i + 5 < value.length()) {
-                    int code = parseHex(value, i + 2, 4);
+                    long code = parseHex(value, i + 2, 4);
                     if (code >= 0) {
                         decoded.append((char) code);
                         i += 5;
@@ -584,12 +584,19 @@ final class CommentWatchGuard {
         return out.toString();
     }
 
-    private static int parseHex(String s, int offset, int len) {
-        int val = 0;
+    private static long parseHex(String s, int offset, int len) {
+        long val = 0;
         for (int i = 0; i < len; i++) {
-            int digit = Character.digit(s.charAt(offset + i), 16);
-            if (digit < 0) {
-                return -1;
+            char ch = s.charAt(offset + i);
+            int digit;
+            if (ch >= '0' && ch <= '9') {
+                digit = ch - '0';
+            } else if (ch >= 'a' && ch <= 'f') {
+                digit = 10 + (ch - 'a');
+            } else if (ch >= 'A' && ch <= 'F') {
+                digit = 10 + (ch - 'A');
+            } else {
+                return -1L;
             }
             val = (val << 4) | digit;
         }
@@ -871,7 +878,7 @@ final class CommentWatchGuard {
             String tld = domain.group(2);
             String trailing = domain.group(3);
             if (isChineseSentenceBoundary(canonical, mapped, domain.start(2), tld, trailing)
-                    || isExemptDomainMatch(urlNormalized, domain.start(), domain.end(), host, tld, trailing, true)) {
+                    || isExemptDomainMatch(urlNormalized, domain.start(), domain.end(), host, tld, trailing, true, canonical, mapped)) {
                 continue;
             }
             return domain.group();
@@ -882,7 +889,7 @@ final class CommentWatchGuard {
             String tld = spacedDomain.group(2);
             String trailing = spacedDomain.group(3);
             if (isChineseSentenceBoundary(canonical, mapped, spacedDomain.start(2), tld, trailing)
-                    || isExemptDomainMatch(urlNormalized, spacedDomain.start(), spacedDomain.end(), host, tld, trailing, false)) {
+                    || isExemptDomainMatch(urlNormalized, spacedDomain.start(), spacedDomain.end(), host, tld, trailing, false, canonical, mapped)) {
                 continue;
             }
             return spacedDomain.group();
@@ -904,7 +911,7 @@ final class CommentWatchGuard {
                 continue;
             }
             if (isChineseSentenceBoundary(canonical, mapped, dotAfterSpace.start(2), tld, trailing)
-                    || isExemptDomainMatch(urlNormalized, dotAfterSpace.start(), dotAfterSpace.end(), host, tld, trailing, false)) {
+                    || isExemptDomainMatch(urlNormalized, dotAfterSpace.start(), dotAfterSpace.end(), host, tld, trailing, false, canonical, mapped)) {
                 continue;
             }
             return dotAfterSpace.group();
@@ -917,7 +924,7 @@ final class CommentWatchGuard {
                 continue;
             }
             if (isExemptDomainMatch(urlNormalized, spacedTld.start(), spacedTld.end(),
-                    spacedTld.group(1), compactTld, spacedTld.group(3), false)) {
+                    spacedTld.group(1), compactTld, spacedTld.group(3), false, canonical, mapped)) {
                 continue;
             }
             return spacedTld.group();
@@ -962,8 +969,25 @@ final class CommentWatchGuard {
         return b23.find() ? "b23.tv" : null;
     }
 
+    private static boolean isChinesePeriodBoundaryEnd(String canonical, NormalizedUrl mapped, String text, int end) {
+        if (canonical == null || mapped == null || end >= text.length() || text.charAt(end) != '.') {
+            return false;
+        }
+        int origIdx = mapped.origIndex()[end];
+        if (origIdx < 0 || origIdx >= canonical.length() || canonical.charAt(origIdx) != '。') {
+            return false;
+        }
+        if (end + 1 < text.length()) {
+            char next = text.charAt(end + 1);
+            if ((next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z')) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static boolean isExemptDomainMatch(String text, int start, int end, String host, String tld, String trailing,
-                                                 boolean allowCapitalizedMeSentence) {
+                                                 boolean allowCapitalizedMeSentence, String canonical, NormalizedUrl mapped) {
         String tldLower = tld.toLowerCase(Locale.ROOT);
         boolean hasSlash = "/".equals(trailing);
         String prefix = text.substring(Math.max(0, start - 12), start).toLowerCase(Locale.ROOT);
@@ -985,7 +1009,8 @@ final class CommentWatchGuard {
         String pair = host.toLowerCase(Locale.ROOT) + "." + tldLower;
         if (URL_EXEMPT_DOMAINS.contains(pair) && !hasSchemeOrWww && !hasSlash
                 && (start == 0 || text.charAt(start - 1) != '.')
-                && (end == text.length() || text.charAt(end) != '.')) {
+                && (end == text.length() || text.charAt(end) != '.'
+                    || isChinesePeriodBoundaryEnd(canonical, mapped, text, end))) {
             return true;
         }
         return false;
@@ -1064,19 +1089,19 @@ final class CommentWatchGuard {
             String after = canonical.substring(matcher.end(), Math.min(canonical.length(), matcher.end() + 12));
             String context = before + " " + after;
             boolean hasContactCue = DECIMAL_CONTACT_CUE_PATTERN.matcher(context).find();
-            if ((isCanonicalIpv4(hit) && !hasContactCue) || BROWSER_VERSION_PATTERN.matcher(hit).matches()) {
+            if ((isCanonicalIpv4(hit) || BROWSER_VERSION_PATTERN.matcher(hit).matches()) && !hasContactCue) {
                 continue;
             }
             if (isDecimalMeasurementExemption(canonical, matcher.start(), matcher.end(), hit)) {
                 continue;
             }
-            if (RESOLUTION_REFRESH_PATTERN.matcher(hit).matches() && RESOLUTION_UNIT_SUFFIX_PATTERN.matcher(after).find()) {
+            if (!hasContactCue && RESOLUTION_REFRESH_PATTERN.matcher(hit).matches() && RESOLUTION_UNIT_SUFFIX_PATTERN.matcher(after).find()) {
                 continue;
             }
             if (isRealisticIsoTriple(hit) && ISO_PREFIX_PATTERN.matcher(before).find() && !hasContactCue) {
                 continue;
             }
-            if (SHUTTER_TRIPLE_PATTERN.matcher(hit).matches()
+            if (!hasContactCue && SHUTTER_TRIPLE_PATTERN.matcher(hit).matches()
                     && (SHUTTER_PREFIX_PATTERN.matcher(before).find() || before.contains("快门"))) {
                 continue;
             }

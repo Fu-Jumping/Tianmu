@@ -34,6 +34,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 @Service
@@ -320,11 +321,13 @@ public class CommentWatch {
         }
     }
 
+    private record RetryableFailureState(int count, LocalDateTime lastAt) {}
     private final JdbcTemplate db;
     private final CommentWatchInbox inbox;
     private final CommentService comments;
     private final CommentWatchModel model;
     private final ZoneId commentStorageZone;
+    private final ConcurrentHashMap<Long, RetryableFailureState> unsavedZeroTokenFailures = new ConcurrentHashMap<>();
 
     public CommentWatch(JdbcTemplate db, CommentWatchInbox inbox, CommentService comments) {
         this(db, inbox, comments, null, ZoneOffset.UTC);
@@ -1319,6 +1322,12 @@ public class CommentWatch {
         requireOwner(videoId, actor, true);
         Plan plan = plan(videoId);
         if (plan == null || plan.ownerId() != actor) throw missing();
+        Long ownerVideoId = db.queryForList(
+            "SELECT video_id FROM comment_watch_item WHERE comment_id=?",
+            Long.class, commentId).stream().findFirst().orElse(null);
+        if (ownerVideoId == null || ownerVideoId != videoId) {
+            throw missing();
+        }
         if (db.update("""
             UPDATE comment_watch_item SET state='DISMISSED'
             WHERE video_id=? AND comment_id=? AND state IN ('REVIEW','FAILED')
@@ -1860,8 +1869,22 @@ public class CommentWatch {
             }
             consecutiveZeroTokenFailures += groupFailures;
             if (consecutiveZeroTokenFailures >= 3) {
+                unsavedZeroTokenFailures.remove(videoId);
                 return false;
             }
+        }
+        RetryableFailureState unsaved = unsavedZeroTokenFailures.get(videoId);
+        int unsavedCount = 0;
+        if (unsaved != null) {
+            if (unsaved.lastAt().isBefore(recentCutoff)) {
+                unsavedZeroTokenFailures.remove(videoId, unsaved);
+            } else {
+                unsavedCount = unsaved.count();
+            }
+        }
+        if (consecutiveZeroTokenFailures + unsavedCount >= 3) {
+            unsavedZeroTokenFailures.remove(videoId);
+            return false;
         }
         return true;
     }
@@ -1871,8 +1894,20 @@ public class CommentWatch {
             return;
         }
         LocalDateTime createdAt = now();
+        LocalDateTime recentCutoff = createdAt.minusMinutes(30);
+        if (unsavedZeroTokenFailures.size() > 1024) {
+            unsavedZeroTokenFailures.entrySet().removeIf(e -> e.getValue().lastAt().isBefore(recentCutoff));
+        }
+        boolean sawZeroTokenFailure = false;
+        boolean sawNonZeroOrOkWrite = false;
         for (CommentWatchModel.UsageRecord usage : usageLogs) {
             if (usage == null) continue;
+            boolean zeroTokenFailure = usage.fallbackUsed()
+                && usage.promptTokens() == 0
+                && usage.completionTokens() == 0;
+            if (zeroTokenFailure) {
+                sawZeroTokenFailure = true;
+            }
             try {
                 db.update("""
                     INSERT INTO comment_watch_usage_log
@@ -1888,9 +1923,21 @@ public class CommentWatch {
                     usage.durationMs(),
                     usage.fallbackUsed() ? 1 : 0,
                     createdAt);
+                if (!zeroTokenFailure) {
+                    sawNonZeroOrOkWrite = true;
+                }
             } catch (RuntimeException e) {
+                if (zeroTokenFailure) {
+                    unsavedZeroTokenFailures.compute(videoId, (k, prev) -> {
+                        int base = (prev == null || prev.lastAt().isBefore(recentCutoff)) ? 0 : prev.count();
+                        return new RetryableFailureState(base + 1, createdAt);
+                    });
+                }
                 log.warn("comment_watch_usage_log_failed videoId={} ownerId={}", videoId, ownerId, e);
             }
+        }
+        if (!sawZeroTokenFailure && sawNonZeroOrOkWrite) {
+            unsavedZeroTokenFailures.remove(videoId);
         }
     }
 
@@ -1965,11 +2012,21 @@ public class CommentWatch {
 
     @Transactional
     public void process(long videoId) {
-        process(videoId, null, Map.of());
+        processInternal(videoId, null, Map.of(), false);
     }
 
     @Transactional
     public void process(long videoId, ReviewBatch reviewed, Map<Long, Suggestion> suggestions) {
+        processInternal(videoId, reviewed, suggestions, false);
+    }
+
+    @Transactional
+    public void processPartialAndBackoff(long videoId, ReviewBatch reviewed, Map<Long, Suggestion> suggestions) {
+        processInternal(videoId, reviewed, suggestions, true);
+    }
+
+    private void processInternal(long videoId, ReviewBatch reviewed, Map<Long, Suggestion> suggestions,
+                                 boolean skipMissingAndBackoff) {
         Video video = video(videoId, reviewed != null ? " FOR UPDATE" : " FOR UPDATE SKIP LOCKED");
         if (video == null) return;
         Plan plan = plan(videoId);
@@ -2000,6 +2057,10 @@ public class CommentWatch {
                 continue;
             }
             Suggestion suggestion = suggestions == null ? null : suggestions.get(item.commentId());
+            if (skipMissingAndBackoff && suggestion == null) {
+                remaining = true;
+                continue;
+            }
             String category;
             String draft;
             String primaryReason;
@@ -2137,6 +2198,11 @@ public class CommentWatch {
                 "UPDATE comment_watch_item SET state='REVIEW',category=?,draft=?,primary_reason=?,secondary_reason=? WHERE comment_id=? AND state='PENDING'",
                 updates);
         }
+        if (skipMissingAndBackoff) {
+            db.update("UPDATE comment_watch_plan SET next_run_at=? WHERE video_id=?", now.plusMinutes(1), videoId);
+            return;
+        }
+        unsavedZeroTokenFailures.remove(videoId);
         if (remaining) {
             // Leave this video due but let earlier videos make progress too.
             db.update("UPDATE comment_watch_plan SET next_run_at=? WHERE video_id=?", now, videoId);
