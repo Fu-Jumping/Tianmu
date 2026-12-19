@@ -96,11 +96,11 @@ public class RuntimeHarness implements AutoCloseable {
                 run.emit("TEXT_END",java.util.Map.of("step",step));
         }
     }
-    public <T> T toolCall(RunState run, Function<CallControl, T> operation) {
-        return loopControl.toolCall(run, false, policy(run).toolTimeout(), this::contextual, operation, timing());
+    public <T> T toolCall(RunState run, boolean isolated, Function<CallControl, T> operation) {
+        return loopControl.toolCall(run, false, isolated, policy(run).toolTimeout(), this::contextual, operation, timing());
     }
-    public <T> T videoToolCall(RunState run, Function<CallControl, T> operation) {
-        return loopControl.toolCall(run, true, run.executionPolicy()==null?java.time.Duration.ofSeconds(120):java.time.Duration.ofMillis(run.executionPolicy().timeouts().videoToolMillis()), this::contextual, operation, timing());
+    public <T> T videoToolCall(RunState run, boolean isolated, Function<CallControl, T> operation) {
+        return loopControl.toolCall(run, true, isolated, run.executionPolicy()==null?java.time.Duration.ofSeconds(120):java.time.Duration.ofMillis(run.executionPolicy().timeouts().videoToolMillis()), this::contextual, operation, timing());
     }
     private java.util.function.BiConsumer<String, Long> timing() {
         Span span = Span.current();

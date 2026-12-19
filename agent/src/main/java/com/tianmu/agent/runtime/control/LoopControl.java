@@ -66,16 +66,16 @@ public final class LoopControl implements AutoCloseable {
     }
     public <T> T call(RunState run, Duration timeout, String timeoutCode, String failureCode,
                        Function<Runnable, Runnable> contextual, Function<CallControl, T> operation, BiConsumer<String, Long> timing) {
-        return callOn(calls, run, timeout, timeoutCode, failureCode, contextual, operation, timing);
+        return callOn(calls, run, false, timeout, timeoutCode, failureCode, contextual, operation, timing);
     }
     public <T> T toolCall(RunState run, boolean media, Duration timeout, Function<Runnable, Runnable> contextual, Function<CallControl,T> operation) {
-        return toolCall(run, media, timeout, contextual, operation, (name, value) -> {});
+        return toolCall(run, media, false, timeout, contextual, operation, (name, value) -> {});
     }
-    public <T> T toolCall(RunState run, boolean media, Duration timeout, Function<Runnable, Runnable> contextual,
+    public <T> T toolCall(RunState run, boolean media, boolean isolated, Duration timeout, Function<Runnable, Runnable> contextual,
                          Function<CallControl,T> operation, BiConsumer<String, Long> timing) {
-        return callOn(media ? video : tools, run, timeout, "TOOL_CALL_TIMEOUT", "TOOL_ERROR", contextual, operation, timing);
+        return callOn(media ? video : tools, run, isolated, timeout, "TOOL_CALL_TIMEOUT", "TOOL_ERROR", contextual, operation, timing);
     }
-    private <T> T callOn(org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor executor, RunState run, Duration timeout, String timeoutCode, String failureCode,
+    private <T> T callOn(org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor executor, RunState run, boolean isolated, Duration timeout, String timeoutCode, String failureCode,
             Function<Runnable, Runnable> contextual, Function<CallControl,T> operation, BiConsumer<String, Long> timing) {
         arm(run);
         run.checkpoint();
@@ -119,7 +119,9 @@ public final class LoopControl implements AutoCloseable {
             } catch (InterruptedException e) {
                 task.cancel(true);
                 Thread.currentThread().interrupt();
-                run.cancel(StopReason.SHUTDOWN);
+                // Interrupting a sibling must not replace the batch's original failure with SHUTDOWN.
+                if (isolated) control.cancellation().cancel(StopReason.SUPERSEDED);
+                else run.cancel(StopReason.SHUTDOWN);
                 throw new AgentException("CANCELLED", "Execution interrupted");
             } catch (ExecutionException e) {
                 if (e.getCause() instanceof AgentException domain) throw domain;

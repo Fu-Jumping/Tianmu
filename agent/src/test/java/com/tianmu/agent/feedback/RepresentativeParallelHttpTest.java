@@ -152,6 +152,7 @@ class RepresentativeParallelHttpTest {
     @Test void failedExportNeverCountsAsAnEmptyWindow()throws Exception{
         scenario=Scenario.FAILED_EXPORT;
         var run=runs.create(PURE_REPORT,owner);awaitTerminal(run);
+        assertEquals("INVALID_EVIDENCE",run.snapshot().errorCode());
         assertEquals(Status.FAILED,run.snapshot().status());assertNull(run.snapshot().answer());
         assertTrue(run.execution().artifactEvidence().isEmpty());verifyNoInteractions(video);
     }
