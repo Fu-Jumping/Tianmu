@@ -431,7 +431,7 @@ async function loadData() {
       hasMore.value = Boolean(feedbackRes.value?.data?.hasMore);
       if (quickReplyId.value) {
         const openRow = comments.value.find((r) => String(r.itemId) === quickReplyId.value);
-        if (openRow && !isVideoPublished(openRow)) {
+        if (!openRow || !isVideoPublished(openRow)) {
           const hadFocusInside =
             typeof document !== "undefined" &&
             quickReplyInputRef.value &&
@@ -442,11 +442,7 @@ async function loadData() {
           quickReplyTriggerEl = null;
           if (hadFocusInside) {
             nextTick(() => {
-              if (tableScrollWrapRef.value && typeof tableScrollWrapRef.value.focus === "function") {
-                tableScrollWrapRef.value.focus();
-              } else if (typeof document !== "undefined") {
-                document.getElementById("portal-tab-all")?.focus?.();
-              }
+              focusIfUsable(defaultPortalFocusFallback());
             });
           }
         }
@@ -626,6 +622,25 @@ function toggleQuickReply(row, event) {
   }
 }
 
+function focusIfUsable(el, fallback) {
+  if (el && el.isConnected !== false && !el.disabled && typeof el.focus === "function") {
+    el.focus();
+    return true;
+  }
+  const fb = typeof fallback === "function" ? fallback() : fallback;
+  if (fb && fb.isConnected !== false && !fb.disabled && typeof fb.focus === "function") {
+    fb.focus();
+    return true;
+  }
+  return false;
+}
+
+function defaultPortalFocusFallback() {
+  return tableScrollWrapRef.value || (typeof document !== "undefined"
+    ? document.getElementById(activeTab.value === "watch" ? "portal-tab-watch" : "portal-tab-all")
+    : null);
+}
+
 function cancelQuickReply({ restoreFocus = false } = {}) {
   if (actionBusy.value) return;
   quickReplyId.value = "";
@@ -634,7 +649,7 @@ function cancelQuickReply({ restoreFocus = false } = {}) {
     const target = quickReplyTriggerEl;
     quickReplyTriggerEl = null;
     nextTick(() => {
-      target?.focus?.();
+      focusIfUsable(target, defaultPortalFocusFallback);
     });
   } else {
     quickReplyTriggerEl = null;
@@ -790,7 +805,7 @@ function closeDeleteConfirm() {
   const target = deleteTriggerEl;
   deleteTriggerEl = null;
   nextTick(() => {
-    target?.focus?.();
+    focusIfUsable(target, defaultPortalFocusFallback);
   });
 }
 

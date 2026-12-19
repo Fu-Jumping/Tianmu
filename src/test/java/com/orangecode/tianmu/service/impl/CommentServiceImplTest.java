@@ -207,6 +207,49 @@ class CommentServiceImplTest {
     }
 
     @Test
+    void createCommentVideoRollsBackUnderTransactionProxyWhenInboxUpdateHitsLockFailure() {
+        var ds = new org.springframework.jdbc.datasource.SingleConnectionDataSource(
+            "jdbc:h2:mem:cmt_tx_rb_" + System.nanoTime() + ";MODE=MySQL;DB_CLOSE_DELAY=-1", "sa", "", true);
+        var jdbc = new org.springframework.jdbc.core.JdbcTemplate(ds);
+        jdbc.execute("CREATE TABLE video_stats (video_id BIGINT PRIMARY KEY, comment_count INT NOT NULL)");
+        jdbc.update("INSERT INTO video_stats VALUES (99, 0)");
+        jdbc.execute("CREATE TABLE comment_watch_plan (video_id BIGINT PRIMARY KEY, owner_id BIGINT, state VARCHAR(16), ends_at TIMESTAMP, video_stance VARCHAR(24), video_ban_words VARCHAR(300))");
+        jdbc.update("INSERT INTO comment_watch_plan VALUES (99, 1, 'ACTIVE', ?, 'DEFAULT', NULL)",
+            java.sql.Timestamp.valueOf(java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).plusHours(1)));
+        jdbc.execute("CREATE TABLE comment_watch_creator_config (user_id BIGINT PRIMARY KEY, fast_praise_mode VARCHAR(24), fast_praise_whitelist_disabled VARCHAR(200), fast_praise_custom_words VARCHAR(200), fast_praise_reply_pool VARCHAR(400), auto_filter_at_chat INT, risk_pack_flags VARCHAR(100), custom_ban_words VARCHAR(300))");
+        var txManager = new org.springframework.jdbc.datasource.DataSourceTransactionManager(ds);
+        var txTemplate = new org.springframework.transaction.support.TransactionTemplate(txManager);
+
+        var service = spy(new CommentServiceImpl());
+        var currentUser = mock(com.orangecode.tianmu.application.CurrentUser.class);
+        var lookup = mock(com.orangecode.tianmu.application.VideoLookup.class);
+        var lockFailDb = spy(jdbc);
+        doThrow(new org.springframework.dao.CannotAcquireLockException("lock wait timeout"))
+            .when(lockFailDb).update(contains("INSERT INTO comment_watch_item"), any(Object[].class));
+        var inbox = new com.orangecode.tianmu.application.CommentWatchInbox(lockFailDb, true);
+        ReflectionTestUtils.setField(service, "currentUser", currentUser);
+        ReflectionTestUtils.setField(service, "videoLookup", lookup);
+        ReflectionTestUtils.setField(service, "commentWatchInbox", inbox);
+        when(currentUser.requireMatchingUser(2L)).thenReturn(2L);
+        doAnswer(call -> {
+            jdbc.update("UPDATE video_stats SET comment_count = comment_count + 1 WHERE video_id = 99");
+            var resp = new com.orangecode.tianmu.model.vo.video.CommentResponse();
+            resp.setCommentId(12345L);
+            resp.setContent("应回滚");
+            return resp;
+        }).when(service).createAuthorComment(any(), anyLong());
+
+        var req = new com.orangecode.tianmu.model.dto.video.CreateCommentRequest();
+        req.setVideoId(99L);
+        req.setUserId(2L);
+        req.setContent("应回滚");
+        assertThrows(org.springframework.dao.CannotAcquireLockException.class,
+            () -> txTemplate.execute(status -> service.createCommentVideo(req)));
+        assertEquals(0, jdbc.queryForObject("SELECT comment_count FROM video_stats WHERE video_id=99", Integer.class));
+        ds.destroy();
+    }
+
+    @Test
     void createAuthorCommentReplaysSameStableIdWithoutDoubleIncrementingCount() {
         var service = spy(new CommentServiceImpl());
         var lookup = mock(com.orangecode.tianmu.application.VideoLookup.class);

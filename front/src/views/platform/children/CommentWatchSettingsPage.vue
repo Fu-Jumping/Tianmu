@@ -315,20 +315,23 @@ function pushToast(text, kind = "receipt") {
     }
   }
   const timer = setTimeout(() => {
-    closeToast(id);
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    const card = typeof document !== "undefined" ? document.querySelector(`[data-ws-toast-id="${id}"]`) : null;
+    const hadFocus = Boolean(card && active && (active === card || card.contains?.(active)));
+    closeToast(id, undefined, hadFocus);
   }, 4000);
   toastTimers.set(id, timer);
 }
 
-function closeToast(id, event) {
+function closeToast(id, event, forceRestore = false) {
   const triggerEl = event?.currentTarget || null;
   clearTimeout(toastTimers.get(id));
   toastTimers.delete(id);
   toasts.value = toasts.value.filter((t) => t.id !== id);
-  if (event) {
+  if (event || forceRestore) {
     nextTick(() => {
       const active = typeof document !== "undefined" ? document.activeElement : null;
-      if (!active || active === document.body || active === triggerEl) {
+      if (forceRestore || !active || active === document.body || active === triggerEl) {
         restoreAfterActionError();
       }
     });
@@ -2361,6 +2364,7 @@ onBeforeUnmount(() => {
       <div
         v-for="t in toasts"
         :key="t.id"
+        :data-ws-toast-id="t.id"
         class="toast-card"
         :class="t.kind === 'danger' ? 'toast-danger' : 'toast-receipt'"
       >
@@ -3595,6 +3599,12 @@ onBeforeUnmount(() => {
   width: 420px;
   max-width: calc(100vw - 32px);
   pointer-events: none;
+}
+
+@media (min-width: 1241px) {
+  .ws-toast-stack {
+    right: 408px;
+  }
 }
 
 .toast-card {

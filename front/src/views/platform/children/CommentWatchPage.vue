@@ -156,6 +156,7 @@ let drawerSeq = 0;
 let drawerPreviewSeq = 0;
 let drawerEditSeq = 0;
 let pendingDrawerSyncTopic = "";
+let inFlightDrawerSyncConfig = false;
 let bodyScrollLocked = false;
 
 function syncBodyScrollLock(shouldLock) {
@@ -631,6 +632,27 @@ function clearReceiptToasts() {
   receiptToasts.value = [];
 }
 
+function focusIfUsable(el, fallback) {
+  if (el && el.isConnected !== false && !el.disabled && typeof el.focus === "function") {
+    el.focus();
+    return true;
+  }
+  const fb = typeof fallback === "function" ? fallback() : fallback;
+  if (fb && fb.isConnected !== false && !fb.disabled && typeof fb.focus === "function") {
+    fb.focus();
+    return true;
+  }
+  return false;
+}
+
+function activeQueueTabFallback() {
+  const idx = QUEUE_TABS.findIndex((q) => q.id === activeQueue.value);
+  const tabEl = idx >= 0 ? queueBtnRefs.value[idx] : queueBtnRefs.value[0];
+  if (tabEl && tabEl.isConnected !== false && !tabEl.disabled) return tabEl;
+  const topBtn = topActionsRef.value?.querySelector?.("button:not([disabled])");
+  return topBtn || null;
+}
+
 function pushReceiptToast(text, kind = "receipt") {
   const id = `rcpt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   receiptToasts.value.unshift({ id, text, kind });
@@ -643,35 +665,39 @@ function pushReceiptToast(text, kind = "receipt") {
     }
   }
   const timer = setTimeout(() => {
-    closeReceiptToast(id);
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    const card = typeof document !== "undefined" ? document.querySelector(`[data-wb-receipt-id="${id}"]`) : null;
+    const hadFocus = Boolean(card && active && (active === card || card.contains?.(active)));
+    closeReceiptToast(id, undefined, hadFocus);
   }, 4500);
   receiptToastTimers.set(id, timer);
 }
 
-function restoreFocusAfterToastClose(event) {
+function restoreFocusAfterToastClose(event, forceRestore = false) {
   const triggerEl = event?.currentTarget || null;
   nextTick(() => {
     const active = typeof document !== "undefined" ? document.activeElement : null;
-    if (active && active !== document.body && active !== triggerEl) {
+    if (!forceRestore && active && active !== document.body && active !== triggerEl) {
       return;
     }
     if (drawerOpen.value && drawerPanelRef.value) {
       const target = drawerPanelRef.value.querySelector?.("button:not([disabled]), input:not([disabled]), textarea:not([disabled])");
       if (target?.focus) {
         target.focus();
-        return;
+      } else {
+        drawerPanelRef.value.focus?.();
       }
+      return;
     }
-    const idx = QUEUE_TABS.findIndex((q) => q.id === activeQueue.value);
-    (idx >= 0 ? queueBtnRefs.value[idx] : queueBtnRefs.value[0])?.focus?.();
+    focusIfUsable(activeQueueTabFallback());
   });
 }
 
-function closeReceiptToast(id, event) {
+function closeReceiptToast(id, event, forceRestore = false) {
   clearTimeout(receiptToastTimers.get(id));
   receiptToastTimers.delete(id);
   receiptToasts.value = receiptToasts.value.filter((t) => t.id !== id);
-  if (event) restoreFocusAfterToastClose(event);
+  if (event || forceRestore) restoreFocusAfterToastClose(event, forceRestore);
 }
 
 function clearErrorToasts() {
@@ -694,7 +720,7 @@ function dismissActionErrorBanner() {
     errorToasts.value = errorToasts.value.filter((t) => t.text !== text);
   }
   nextTick(() => {
-    queueBtnRefs.value[0]?.focus?.();
+    focusIfUsable(activeQueueTabFallback());
   });
 }
 
@@ -806,13 +832,23 @@ async function load(targetSession = session, quiet = false, notifyOnPollChange =
       }
       hadActiveServerBatches = liveBatches.value.length > 0;
       if (selectedDraftCount.value === 0 || hasInvalidSelectedDraft.value || !canSendReply.value) {
+        const hadFocusInsideBatch =
+          batchConfirmOpen.value &&
+          typeof document !== "undefined" &&
+          batchConfirmWrapRef.value &&
+          batchConfirmWrapRef.value.contains?.(document.activeElement);
         batchConfirmOpen.value = false;
+        if (hadFocusInsideBatch) {
+          nextTick(() => {
+            focusIfUsable(activeQueueTabFallback());
+          });
+        }
       }
       if (notifyOnPollChange && prevTotal !== null && totalPendingCount.value !== prevTotal) {
         emitWatchUpdate();
       }
     }
-    if (!effectiveQuiet) loadError.value = "";
+    loadError.value = "";
   } catch (failure) {
     if (isAbortError(failure) || session !== targetSession || seq !== loadSeq) return;
     if (!effectiveQuiet) {
@@ -1012,6 +1048,7 @@ function resetDrawerState() {
   drawerBanInput.value = "";
   drawerBanError.value = "";
   pendingDrawerSyncTopic = "";
+  inFlightDrawerSyncConfig = false;
 }
 
 function applyVideoConfigData(d) {
@@ -1054,6 +1091,7 @@ async function openFineTuneDrawer(event) {
   if (!session) return;
   drawerMetaSyncController?.abort();
   drawerMetaSyncController = null;
+  inFlightDrawerSyncConfig = false;
   drawerTriggerEl =
     event?.currentTarget || (typeof document !== "undefined" ? document.activeElement : null);
   drawerOpen.value = true;
@@ -1088,11 +1126,12 @@ function closeFineTuneDrawer() {
   drawerBanInput.value = "";
   drawerBanError.value = "";
   pendingDrawerSyncTopic = "";
+  inFlightDrawerSyncConfig = false;
   drawerBackdropPointerInside = false;
   const target = drawerTriggerEl;
   drawerTriggerEl = null;
   nextTick(() => {
-    target?.focus?.();
+    focusIfUsable(target, activeQueueTabFallback);
   });
 }
 
@@ -1307,6 +1346,10 @@ function syncDrawerMetaSilently(current, topic = "") {
     return;
   }
   drawerMetaSyncController?.abort();
+  const hasConfig = topic === "config" || inFlightDrawerSyncConfig;
+  if (hasConfig) {
+    inFlightDrawerSyncConfig = true;
+  }
   const syncCtrl = new AbortController();
   drawerMetaSyncController = syncCtrl;
   const openEditSeq = drawerEditSeq;
@@ -1337,7 +1380,7 @@ function syncDrawerMetaSilently(current, topic = "") {
           drawerForm.videoStance !== prevStance ||
           drawerForm.videoContextNote !== prevNote ||
           JSON.stringify(drawerForm.videoBanWords) !== prevBans ||
-          topic === "config" ||
+          hasConfig ||
           drawerAccountPromptChars.value !== prevAccountChars ||
           drawerAccountHasBizPromo.value !== prevAccountHasBiz;
         if (formChanged && drawerPreviewVisible.value) {
@@ -1362,7 +1405,7 @@ function syncDrawerMetaSilently(current, topic = "") {
       }
       if (
         drawerPreviewVisible.value &&
-        (topic === "config" ||
+        (hasConfig ||
           drawerAccountPromptChars.value !== prevAccountChars ||
           drawerAccountHasBizPromo.value !== prevAccountHasBiz)
       ) {
@@ -1381,6 +1424,7 @@ function syncDrawerMetaSilently(current, topic = "") {
     .finally(() => {
       if (drawerMetaSyncController === syncCtrl) {
         drawerMetaSyncController = null;
+        inFlightDrawerSyncConfig = false;
       }
     });
 }
@@ -1491,10 +1535,11 @@ async function saveFineTuneDrawer() {
     drawerBanInput.value = "";
     drawerBanError.value = "";
     pendingDrawerSyncTopic = "";
+    inFlightDrawerSyncConfig = false;
     const target = drawerTriggerEl;
     drawerTriggerEl = null;
     nextTick(() => {
-      target?.focus?.();
+      focusIfUsable(target, activeQueueTabFallback);
     });
     pushReceiptToast("单视频微调已保存，仅对保存后新巡检评论生效");
     emitWatchUpdate();
@@ -1533,6 +1578,7 @@ async function enableOrResumeWatch() {
     });
     if (session !== current) return;
     pushReceiptToast("已开启 72 小时评论值守");
+    clearErrorToasts();
     emitWatchUpdate();
     await load(current);
   } catch (failure) {
@@ -1575,7 +1621,7 @@ function closeClearChatModal() {
   const target = clearChatTriggerEl;
   clearChatTriggerEl = null;
   nextTick(() => {
-    target?.focus?.();
+    focusIfUsable(target, activeQueueTabFallback);
   });
 }
 
@@ -1598,6 +1644,7 @@ async function confirmClearChat() {
   clearChatError.value = "";
   actionError.value = "";
   let clearFailed = false;
+  let clearSucceeded = false;
   try {
     const res = await batchDismissCommentWatch(
       current.videoId,
@@ -1615,14 +1662,13 @@ async function confirmClearChat() {
     selectedManualIds.clear();
     clearChatModalOpen.value = false;
     clearChatTriggerEl = null;
+    clearErrorToasts();
+    clearSucceeded = true;
     if (dismissedIds.length > 0) {
       pushDismissUndoToast(dismissedIds, count);
     }
     emitWatchUpdate();
     await load(current);
-    nextTick(() => {
-      queueBtnRefs.value[1]?.focus?.();
-    });
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
       clearFailed = true;
@@ -1634,7 +1680,11 @@ async function confirmClearChat() {
   } finally {
     if (session === current) {
       saving.value = false;
-      if (
+      if (clearSucceeded) {
+        nextTick(() => {
+          focusIfUsable(queueBtnRefs.value[1], activeQueueTabFallback);
+        });
+      } else if (
         clearFailed &&
         clearChatModalOpen.value &&
         typeof document !== "undefined" &&
@@ -1667,7 +1717,7 @@ function closeStopWatchModal() {
   const target = stopModalTriggerEl;
   stopModalTriggerEl = null;
   nextTick(() => {
-    target?.focus?.();
+    focusIfUsable(target, activeQueueTabFallback);
   });
 }
 
@@ -1690,6 +1740,7 @@ async function confirmStopWatch() {
   stopWatchError.value = "";
   actionError.value = "";
   let stopFailed = false;
+  let stopSucceeded = false;
   try {
     const res = await stopVideoCommentWatch(current.videoId, {
       signal: current.controller.signal,
@@ -1704,15 +1755,11 @@ async function confirmStopWatch() {
         state: res?.data?.state || "PAUSED",
       };
     }
+    clearErrorToasts();
+    stopSucceeded = true;
     pushReceiptToast("已停止后续新评论巡检，当前已抓取待办仍可继续处理");
     emitWatchUpdate();
     await load(current);
-    nextTick(() => {
-      const topBtns = topActionsRef.value?.querySelectorAll?.("button:not([disabled])");
-      const fallbackBtn =
-        topBtns && topBtns.length > 0 ? topBtns[topBtns.length - 1] : queueBtnRefs.value[0];
-      fallbackBtn?.focus?.();
-    });
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
       stopFailed = true;
@@ -1724,7 +1771,14 @@ async function confirmStopWatch() {
   } finally {
     if (session === current) {
       saving.value = false;
-      if (
+      if (stopSucceeded) {
+        nextTick(() => {
+          const topBtns = topActionsRef.value?.querySelectorAll?.("button:not([disabled])");
+          const fallbackBtn =
+            topBtns && topBtns.length > 0 ? topBtns[topBtns.length - 1] : activeQueueTabFallback();
+          fallbackBtn?.focus?.();
+        });
+      } else if (
         stopFailed &&
         stopModalOpen.value &&
         typeof document !== "undefined" &&
@@ -1746,6 +1800,7 @@ async function sendSingleItem(item) {
   const cid = String(item.commentId);
   saving.value = true;
   actionError.value = "";
+  let shouldRestoreFocus = false;
   try {
     await approveCommentWatchItem(current.videoId, cid, text, {
       signal: current.controller.signal,
@@ -1761,11 +1816,7 @@ async function sendSingleItem(item) {
     emitWatchUpdate();
     await load(current);
     clearErrorToasts();
-    nextTick(() => {
-      if (typeof document !== "undefined" && document.activeElement === document.body) {
-        queueBtnRefs.value[QUEUE_TABS.findIndex((q) => q.id === activeQueue.value)]?.focus?.();
-      }
-    });
+    shouldRestoreFocus = true;
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
       reportActionError(extractRequestError(failure, "发送失败，请重试"));
@@ -1773,7 +1824,16 @@ async function sendSingleItem(item) {
       await load(current, true);
     }
   } finally {
-    if (session === current) saving.value = false;
+    if (session === current) {
+      saving.value = false;
+      if (shouldRestoreFocus) {
+        nextTick(() => {
+          if (typeof document !== "undefined" && document.activeElement === document.body) {
+            focusIfUsable(activeQueueTabFallback());
+          }
+        });
+      }
+    }
   }
 }
 
@@ -1785,6 +1845,7 @@ async function retryFailedItem(item) {
   const cid = String(item.commentId);
   saving.value = true;
   actionError.value = "";
+  let shouldRestoreFocus = false;
   try {
     await retryCommentWatchItem(current.videoId, cid, text, {
       signal: current.controller.signal,
@@ -1797,11 +1858,7 @@ async function retryFailedItem(item) {
     emitWatchUpdate();
     await load(current);
     clearErrorToasts();
-    nextTick(() => {
-      if (typeof document !== "undefined" && document.activeElement === document.body) {
-        queueBtnRefs.value[QUEUE_TABS.findIndex((q) => q.id === activeQueue.value)]?.focus?.();
-      }
-    });
+    shouldRestoreFocus = true;
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
       reportActionError(extractRequestError(failure, "重新发送失败，请重试"));
@@ -1809,7 +1866,16 @@ async function retryFailedItem(item) {
       await load(current, true);
     }
   } finally {
-    if (session === current) saving.value = false;
+    if (session === current) {
+      saving.value = false;
+      if (shouldRestoreFocus) {
+        nextTick(() => {
+          if (typeof document !== "undefined" && document.activeElement === document.body) {
+            focusIfUsable(activeQueueTabFallback());
+          }
+        });
+      }
+    }
   }
 }
 
@@ -1819,6 +1885,7 @@ async function dismissSingleItem(item) {
   const cid = String(item.commentId);
   saving.value = true;
   actionError.value = "";
+  let shouldRestoreFocus = false;
   try {
     await dismissCommentWatchItem(current.videoId, cid, {
       signal: current.controller.signal,
@@ -1831,11 +1898,7 @@ async function dismissSingleItem(item) {
     emitWatchUpdate();
     await load(current);
     clearErrorToasts();
-    nextTick(() => {
-      if (typeof document !== "undefined" && document.activeElement === document.body) {
-        queueBtnRefs.value[QUEUE_TABS.findIndex((q) => q.id === activeQueue.value)]?.focus?.();
-      }
-    });
+    shouldRestoreFocus = true;
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
       reportActionError(extractRequestError(failure, "忽略失败，请重试"));
@@ -1843,7 +1906,16 @@ async function dismissSingleItem(item) {
       await load(current, true);
     }
   } finally {
-    if (session === current) saving.value = false;
+    if (session === current) {
+      saving.value = false;
+      if (shouldRestoreFocus) {
+        nextTick(() => {
+          if (typeof document !== "undefined" && document.activeElement === document.body) {
+            focusIfUsable(activeQueueTabFallback());
+          }
+        });
+      }
+    }
   }
 }
 
@@ -1853,6 +1925,7 @@ async function archivePlayerRepliedItem(item) {
   const cid = String(item.commentId);
   saving.value = true;
   actionError.value = "";
+  let shouldRestoreFocus = false;
   try {
     await archiveWatchItem(current.videoId, cid, {
       signal: current.controller.signal,
@@ -1867,11 +1940,7 @@ async function archivePlayerRepliedItem(item) {
     emitWatchUpdate();
     await load(current);
     clearErrorToasts();
-    nextTick(() => {
-      if (typeof document !== "undefined" && document.activeElement === document.body) {
-        queueBtnRefs.value[QUEUE_TABS.findIndex((q) => q.id === activeQueue.value)]?.focus?.();
-      }
-    });
+    shouldRestoreFocus = true;
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
       reportActionError(extractRequestError(failure, "归档失败，请重试"));
@@ -1879,7 +1948,16 @@ async function archivePlayerRepliedItem(item) {
       await load(current, true);
     }
   } finally {
-    if (session === current) saving.value = false;
+    if (session === current) {
+      saving.value = false;
+      if (shouldRestoreFocus) {
+        nextTick(() => {
+          if (typeof document !== "undefined" && document.activeElement === document.body) {
+            focusIfUsable(activeQueueTabFallback());
+          }
+        });
+      }
+    }
   }
 }
 
@@ -1897,6 +1975,7 @@ async function batchDismissSelected(mode) {
   saving.value = true;
   actionError.value = "";
   batchConfirmOpen.value = false;
+  let shouldRestoreFocus = false;
   try {
     const res = await batchDismissCommentWatch(current.videoId, ids, {
       signal: current.controller.signal,
@@ -1912,18 +1991,13 @@ async function batchDismissSelected(mode) {
       selectedDraftIds.clear();
       uncheckOverrideIds.clear();
     }
+    clearErrorToasts();
     if (dismissedIds.length > 0) {
       pushDismissUndoToast(dismissedIds, count);
     }
     emitWatchUpdate();
     await load(current);
-    nextTick(() => {
-      const idx = QUEUE_TABS.findIndex((q) => q.id === activeQueue.value);
-      const target = idx >= 0 ? queueBtnRefs.value[idx] : null;
-      if (typeof document !== "undefined" && (!document.activeElement || document.activeElement === document.body)) {
-        target?.focus?.();
-      }
-    });
+    shouldRestoreFocus = true;
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
       reportActionError(extractRequestError(failure, "批量忽略失败，请重试"));
@@ -1931,7 +2005,16 @@ async function batchDismissSelected(mode) {
       await load(current, true);
     }
   } finally {
-    if (session === current) saving.value = false;
+    if (session === current) {
+      saving.value = false;
+      if (shouldRestoreFocus) {
+        nextTick(() => {
+          if (typeof document !== "undefined" && (!document.activeElement || document.activeElement === document.body)) {
+            focusIfUsable(activeQueueTabFallback());
+          }
+        });
+      }
+    }
   }
 }
 
@@ -1975,12 +2058,14 @@ async function confirmBatchApprove() {
   batchConfirmOpen.value = false;
   saving.value = true;
   actionError.value = "";
+  let shouldRestoreFocus = false;
   try {
     const res = await batchApproveCommentWatch(current.videoId, payloadItems, {
       signal: current.controller.signal,
       authUserId: current.actor,
     });
     if (session !== current) return;
+    clearErrorToasts();
     const result = res?.data || {};
     for (const p of payloadItems) {
       delete edits[p.commentId];
@@ -2038,28 +2123,25 @@ async function confirmBatchApprove() {
     }
     emitWatchUpdate();
     await load(current);
-    nextTick(() => {
-      const idx = QUEUE_TABS.findIndex((q) => q.id === activeQueue.value);
-      const target = idx >= 0 ? queueBtnRefs.value[idx] : null;
-      if (typeof document !== "undefined" && (!document.activeElement || document.activeElement === document.body)) {
-        target?.focus?.();
-      }
-    });
+    shouldRestoreFocus = true;
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
       reportActionError(extractRequestError(failure, "批量发送失败，请重试"));
       emitWatchUpdate();
       await load(current, true);
-      nextTick(() => {
-        const idx = QUEUE_TABS.findIndex((q) => q.id === activeQueue.value);
-        const target = idx >= 0 ? queueBtnRefs.value[idx] : queueBtnRefs.value[0];
-        if (typeof document !== "undefined" && (!document.activeElement || document.activeElement === document.body)) {
-          target?.focus?.();
-        }
-      });
+      shouldRestoreFocus = true;
     }
   } finally {
-    if (session === current) saving.value = false;
+    if (session === current) {
+      saving.value = false;
+      if (shouldRestoreFocus) {
+        nextTick(() => {
+          if (typeof document !== "undefined" && (!document.activeElement || document.activeElement === document.body)) {
+            focusIfUsable(activeQueueTabFallback());
+          }
+        });
+      }
+    }
   }
 }
 
@@ -2068,6 +2150,7 @@ async function undoApproveBatch(batch) {
   const current = session;
   undoingKeys.add(batch.batchKey);
   actionError.value = "";
+  let shouldRestoreFocus = false;
   try {
     const res = await batchUndoCommentWatch(
       current.videoId,
@@ -2081,6 +2164,7 @@ async function undoApproveBatch(batch) {
       }
     );
     if (session !== current) return;
+    clearErrorToasts();
     closedBatchKeys.delete(batch.batchKey);
     const reverted = Number(res?.data?.revertedCount) || 0;
     const alreadySent = Number(res?.data?.alreadySentCount) || 0;
@@ -2097,13 +2181,7 @@ async function undoApproveBatch(batch) {
     }
     emitWatchUpdate();
     await load(current);
-    nextTick(() => {
-      const idx = QUEUE_TABS.findIndex((q) => q.id === activeQueue.value);
-      const target = idx >= 0 ? queueBtnRefs.value[idx] : null;
-      if (typeof document !== "undefined" && (!document.activeElement || document.activeElement === document.body)) {
-        target?.focus?.();
-      }
-    });
+    shouldRestoreFocus = true;
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
       reportActionError(extractRequestError(failure, "撤回批次失败，请重试"));
@@ -2111,7 +2189,16 @@ async function undoApproveBatch(batch) {
       await load(current, true);
     }
   } finally {
-    if (session === current) undoingKeys.delete(batch.batchKey);
+    if (session === current) {
+      undoingKeys.delete(batch.batchKey);
+      if (shouldRestoreFocus) {
+        nextTick(() => {
+          if (typeof document !== "undefined" && (!document.activeElement || document.activeElement === document.body)) {
+            focusIfUsable(activeQueueTabFallback());
+          }
+        });
+      }
+    }
   }
 }
 
@@ -2120,6 +2207,7 @@ async function undoDismissToast(toast) {
   const current = session;
   undoingKeys.add(toast.id);
   actionError.value = "";
+  let shouldRestoreFocus = false;
   try {
     const res = await batchUndoCommentWatch(
       current.videoId,
@@ -2133,6 +2221,7 @@ async function undoDismissToast(toast) {
       }
     );
     if (session !== current) return;
+    clearErrorToasts();
     closeDismissUndoToast(toast.id);
     const reverted = Number(res?.data?.revertedCount) || 0;
     const skipped = Number(res?.data?.skippedCount) || 0;
@@ -2149,13 +2238,7 @@ async function undoDismissToast(toast) {
     }
     emitWatchUpdate();
     await load(current);
-    nextTick(() => {
-      const idx = QUEUE_TABS.findIndex((q) => q.id === activeQueue.value);
-      const target = idx >= 0 ? queueBtnRefs.value[idx] : null;
-      if (typeof document !== "undefined" && (!document.activeElement || document.activeElement === document.body)) {
-        target?.focus?.();
-      }
-    });
+    shouldRestoreFocus = true;
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
       reportActionError(extractRequestError(failure, "撤销忽略失败，请重试"));
@@ -2163,7 +2246,16 @@ async function undoDismissToast(toast) {
       await load(current, true);
     }
   } finally {
-    if (session === current) undoingKeys.delete(toast.id);
+    if (session === current) {
+      undoingKeys.delete(toast.id);
+      if (shouldRestoreFocus) {
+        nextTick(() => {
+          if (typeof document !== "undefined" && (!document.activeElement || document.activeElement === document.body)) {
+            focusIfUsable(activeQueueTabFallback());
+          }
+        });
+      }
+    }
   }
 }
 
@@ -2405,8 +2497,20 @@ onMounted(() => {
       nowMs.value = now;
       lastHourMinuteTick = now;
     }
-    if (dismissUndoToasts.value.some((t) => t.expiresAt <= now)) {
+    const expiredDismiss = dismissUndoToasts.value.filter((t) => t.expiresAt <= now);
+    if (expiredDismiss.length > 0) {
+      const active = typeof document !== "undefined" ? document.activeElement : null;
+      const hadFocusInExpired = Boolean(
+        active &&
+        expiredDismiss.some((t) => {
+          const card = document.querySelector(`[data-wb-dismiss-id="${t.id}"]`);
+          return card && (active === card || card.contains?.(active));
+        })
+      );
       dismissUndoToasts.value = dismissUndoToasts.value.filter((t) => t.expiresAt > now);
+      if (hadFocusInExpired) {
+        restoreFocusAfterToastClose(undefined, true);
+      }
     }
     if (
       hadActiveServerBatches &&
@@ -2416,7 +2520,16 @@ onMounted(() => {
       !loading.value &&
       undoingKeys.size === 0
     ) {
+      const active = typeof document !== "undefined" ? document.activeElement : null;
+      const hadFocusInBatch = Boolean(
+        active &&
+        toastStackRef.value?.contains?.(active) &&
+        active.closest?.("[data-wb-batch-id]")
+      );
       hadActiveServerBatches = false;
+      if (hadFocusInBatch) {
+        restoreFocusAfterToastClose(undefined, true);
+      }
       emitWatchUpdate();
       load(session, true, true);
     }
@@ -2446,6 +2559,7 @@ onBeforeUnmount(() => {
   drawerPreviewController?.abort();
   drawerMetaSyncController?.abort();
   drawerMetaSyncController = null;
+  inFlightDrawerSyncConfig = false;
   session?.controller.abort();
   session?.loadController?.abort();
   session = null;
@@ -3450,7 +3564,22 @@ onBeforeUnmount(() => {
       @pointerdown="onDrawerOverlayPointerDown"
       @click="onDrawerOverlayClick"
     >
-      <div id="fine-tune-drawer-panel" ref="drawerPanelRef" class="drawer-panel" tabindex="-1">
+      <div
+        id="fine-tune-drawer-panel"
+        ref="drawerPanelRef"
+        class="drawer-panel"
+        :class="{
+          'has-drawer-toasts':
+            drawerOpen &&
+            !clearChatModalOpen &&
+            !stopModalOpen &&
+            (visibleBatchToasts.length ||
+              liveDismissUndoToasts.length ||
+              errorToasts.length ||
+              receiptToasts.length),
+        }"
+        tabindex="-1"
+      >
         <div class="drawer-head">
           <div class="drawer-head-main">
             <h2 id="fine-tune-drawer-title" class="drawer-title">单视频微调</h2>
@@ -3811,6 +3940,7 @@ onBeforeUnmount(() => {
       <div
         v-for="batch in visibleBatchToasts"
         :key="batch.batchKey"
+        :data-wb-batch-id="batch.batchKey"
         class="toast-card toast-undo"
       >
         <div class="toast-row-inner">
@@ -3843,6 +3973,7 @@ onBeforeUnmount(() => {
       <div
         v-for="dToast in liveDismissUndoToasts"
         :key="dToast.id"
+        :data-wb-dismiss-id="dToast.id"
         class="toast-card toast-undo"
       >
         <div class="toast-row-inner">
@@ -3874,6 +4005,7 @@ onBeforeUnmount(() => {
       <div
         v-for="rToast in receiptToasts"
         :key="rToast.id"
+        :data-wb-receipt-id="rToast.id"
         class="toast-card toast-receipt"
       >
         <div class="toast-row-inner">
@@ -5402,9 +5534,16 @@ onBeforeUnmount(() => {
 @media (max-width: 1080px) {
   .wb-toast-stack.drawer-shifted {
     transform: none;
-    top: 76px;
-    bottom: auto;
+    top: auto;
+    bottom: 16px;
+    left: 16px;
+    right: 16px;
+    width: auto;
+    max-width: none;
     z-index: 1210;
+  }
+  .drawer-panel.has-drawer-toasts {
+    padding-bottom: 160px;
   }
 }
 

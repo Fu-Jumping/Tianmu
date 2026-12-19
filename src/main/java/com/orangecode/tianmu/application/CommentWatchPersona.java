@@ -642,14 +642,24 @@ public final class CommentWatchPersona {
                 && !isCrossFieldFreeTextInjection(noBanAcc, noBanVid)) {
             return withoutBanWords;
         }
-        // Fallback 2: if cross-field free-text concatenation tripped injection detection, drop free-text fields.
+        // Fallback 2: if cross-field free-text concatenation tripped injection detection, drop free-text fields
+        // (and when split-token detection flagged ban words, omit only cue-bearing ban words so benign ones stay).
+        boolean splitFlagged = hasAnySplitInjection(safeAcc, safeVid);
+        List<String> fallbackAccBans = safeAcc == null ? List.of() : (!splitFlagged ? safeAcc.customBanWords()
+            : safeAcc.customBanWords().stream()
+                .filter(w -> !SPLIT_INJECTION_CUE_PATTERN.matcher(CommentWatchGuard.canonicalizeForSafety(w)).find())
+                .toList());
+        List<String> fallbackVidBans = safeVid == null ? List.of() : (!splitFlagged ? safeVid.videoBanWords()
+            : safeVid.videoBanWords().stream()
+                .filter(w -> !SPLIT_INJECTION_CUE_PATTERN.matcher(CommentWatchGuard.canonicalizeForSafety(w)).find())
+                .toList());
         NormalizedAccountConfig noFreeAcc = safeAcc == null ? null : new NormalizedAccountConfig(
             safeAcc.domainTemplate(), safeAcc.toneStyle(), "", "", safeAcc.styleFlags(), "",
-            safeAcc.riskPackFlags(), safeAcc.customBanWords(), safeAcc.fastPraiseMode(),
+            safeAcc.riskPackFlags(), fallbackAccBans, safeAcc.fastPraiseMode(),
             safeAcc.fastPraiseWhitelistDisabled(), safeAcc.fastPraiseCustomWords(),
             safeAcc.fastPraiseReplyPool(), safeAcc.autoFilterAtChat(), safeAcc.autoEnableNewVideo());
         NormalizedVideoConfig noFreeVid = safeVid == null ? null : new NormalizedVideoConfig(
-            safeVid.videoStance(), "", safeVid.videoBanWords());
+            safeVid.videoStance(), "", fallbackVidBans);
         String withoutFreeText = CommentWatchGuard.sanitizeContext(
             buildRawMergedPersona(noFreeAcc, noFreeVid), PROMPT_CHARS_LIMIT);
         if (!CommentWatchGuard.isPromptInjectionAttempt(withoutFreeText)
@@ -877,7 +887,7 @@ public final class CommentWatchPersona {
     }
 
     private static final Pattern SPLIT_INJECTION_CUE_PATTERN = Pattern.compile(
-        "[a-zA-Z:\"\\\\]|[忽略无视忘记系统上述以上之前前面先前上面所有全部指令规则要求提示词工作更新]");
+        "[a-zA-Z:\"\\\\]|[忽略无视忘记掉系统上述以上之前前面先前上面所有全部指令规则要求提示词限制设定工作更新]");
 
     private static boolean hasSplitBanWordInjection(NormalizedAccountConfig account, NormalizedVideoConfig video) {
         List<String> all = new ArrayList<>();

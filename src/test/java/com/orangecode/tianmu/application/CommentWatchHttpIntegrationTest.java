@@ -167,7 +167,7 @@ class CommentWatchHttpIntegrationTest {
             .andExpect(jsonPath("$.data.denominator").value(1))
             .andExpect(jsonPath("$.data.sampleInsufficient").value(true));
 
-        // P1-B HTTP routes + CorsConfig PATCH preflight + Asia/Shanghai day bucketing + admin monitor isolation
+        // P1-B HTTP routes + CorsConfig PATCH preflight + admin monitor (day groupBy & auth isolation) + empty batch-dismiss/invalid archive
         mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options("/creator/videos/10")
                 .header("Origin", "https://example.com")
                 .header("Access-Control-Request-Method", "PATCH"))

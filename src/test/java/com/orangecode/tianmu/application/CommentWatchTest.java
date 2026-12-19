@@ -3720,6 +3720,8 @@ class CommentWatchTest {
         db.update("INSERT INTO video_stats VALUES (95,0)");
         var exec = java.util.concurrent.Executors.newFixedThreadPool(2);
         var unexpected = new AtomicReference<Throwable>();
+        var creatorOk = new java.util.concurrent.atomic.AtomicInteger();
+        var videoOk = new java.util.concurrent.atomic.AtomicInteger();
         try {
             for (int round = 0; round < 10; round++) {
                 final int r = round;
@@ -3733,8 +3735,12 @@ class CommentWatchTest {
                             "DIGITAL", r % 2 == 0 ? "HUMOROUS" : "WARM", "老张", "大家", List.of(),
                             "习惯" + r, List.of(), List.of(),
                             "PHRASE_POOL", List.of(), List.of(), CommentWatchFastPath.DEFAULT_REPLY_POOL, false, false));
+                        creatorOk.incrementAndGet();
                     } catch (BusinessException expected) {
-                        // acceptable cap/validation exception under concurrency
+                        String msg = String.valueOf(expected.getMessage());
+                        if (!msg.contains("200") && !msg.contains("上限") && !msg.contains("超过") && !msg.contains("值守")) {
+                            unexpected.compareAndSet(null, expected);
+                        }
                     } catch (Throwable t) {
                         unexpected.compareAndSet(null, t);
                     }
@@ -3748,8 +3754,12 @@ class CommentWatchTest {
                         } else {
                             watch.saveVideoConfig(1L, 95L, new CommentWatch.VideoConfigInput("TUTORIAL", "补充说明" + r, List.of()));
                         }
+                        videoOk.incrementAndGet();
                     } catch (BusinessException expected) {
-                        // acceptable cap/plan exception under concurrency
+                        String msg = String.valueOf(expected.getMessage());
+                        if (!msg.contains("200") && !msg.contains("上限") && !msg.contains("超过") && !msg.contains("值守")) {
+                            unexpected.compareAndSet(null, expected);
+                        }
                     } catch (Throwable t) {
                         unexpected.compareAndSet(null, t);
                     }
@@ -3762,7 +3772,8 @@ class CommentWatchTest {
         } finally {
             exec.shutdownNow();
         }
-        assertNull(unexpected.get(), "Concurrent creator/video/enable operations must never deadlock or fail unexpectedly");
+        assertNull(unexpected.get(), "Concurrent creator/video/enable operations must never deadlock or fail unexpectedly: " + unexpected.get());
+        assertTrue(creatorOk.get() > 0 && videoOk.get() > 0, "Concurrency test must make real progress (creatorOk=" + creatorOk.get() + ", videoOk=" + videoOk.get() + ")");
     }
 
     @Test
@@ -3810,6 +3821,8 @@ class CommentWatchTest {
             exec.shutdownNow();
         }
         assertNull(unexpected.get(), "Two-creator concurrent setEnabled(true) must never deadlock: " + unexpected.get());
+        assertEquals("ACTIVE", db.queryForObject("SELECT state FROM comment_watch_plan WHERE video_id=96", String.class));
+        assertEquals("ACTIVE", db.queryForObject("SELECT state FROM comment_watch_plan WHERE video_id=97", String.class));
 
         // 2. Live process() forces QUESTION when comment contains ? / ？ / 🤔 even if model replies REPLY
         watch.setEnabled(1L, 10L, true);
@@ -3867,6 +3880,53 @@ class CommentWatchTest {
         assertEquals("BAN_WORD:收藏三连", liveRes.samples().get(0).blockedBy());
         assertEquals("SAFETY", liveRes.samples().get(2).reasonCode());
         assertEquals("BAN_WORD:设备型号", liveRes.samples().get(2).blockedBy());
+
+        // 4b. Sample 3 clean question comment + REPLY draft containing ban word must still report SAFETY > QUESTION
+        var draftBanReq = new CommentWatch.PreviewRequest(
+            "", "NEUTRAL", "", "大家", List.of(), "",
+            List.of(), List.of("不可提及词"),
+            "PHRASE_POOL", List.of(), List.of(), CommentWatchFastPath.DEFAULT_REPLY_POOL, false, false,
+            null, null, null, null);
+        when(mockModel.suggestWithUsage(any(), any())).thenReturn(new CommentWatchModel.SuggestResult(
+            Map.of(
+                1L, new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, "UNDECIDED", null),
+                2L, new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, "SAFETY", null),
+                3L, new CommentWatch.Suggestion(CommentWatch.SuggestionType.REPLY, "回复里包含不可提及词", null, null)),
+            List.of()));
+        db.update("UPDATE comment_watch_creator_config SET last_preview_at=? WHERE user_id=1",
+            LocalDateTime.now(ZoneOffset.UTC).minusSeconds(15));
+        var draftBanRes = liveWatch.previewConfig(1L, draftBanReq);
+        assertEquals("SAFETY", draftBanRes.samples().get(2).reasonCode());
+        assertEquals("BAN_WORD:不可提及词", draftBanRes.samples().get(2).blockedBy());
+    }
+
+    @Test
+    void round6ManualBranchPromotesHostileAndQuestionFromChatAndPrechecksCrossVideoOwnership() {
+        watch.setEnabled(1L, 10L, true);
+        post(9601L, 2L, "太水了\uD83D\uDC4E");
+        post(9602L, 2L, "请问怎么买");
+        post(9603L, 2L, "太强了\uD83E\uDD14");
+        db.update("UPDATE comment_watch_plan SET next_run_at=? WHERE video_id=10", past());
+        var batch = watch.claimReviewBatch(10L);
+        assertNotNull(batch);
+        watch.process(10L, batch, Map.of(
+            9601L, new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, "CHAT", null),
+            9602L, new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, "CHAT", null),
+            9603L, new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, "UNDECIDED", null)));
+        assertEquals("NEGATIVE", db.queryForObject("SELECT primary_reason FROM comment_watch_item WHERE comment_id=9601", String.class));
+        assertEquals("QUESTION", db.queryForObject("SELECT primary_reason FROM comment_watch_item WHERE comment_id=9602", String.class));
+        assertEquals("QUESTION", db.queryForObject("SELECT primary_reason FROM comment_watch_item WHERE comment_id=9603", String.class));
+        assertEquals(0, watch.batchDismiss(1L, 10L, List.of(), true).dismissedCount());
+
+        // Cross-video ownership pre-check: video 11 must NOT dismiss/approve video 10's comment
+        db.update("INSERT INTO video(video_id,user_id,title,description,cover_url,duration,status,is_delete) VALUES (11,1,'OtherVid','Brief','/cover/11.jpg',60,2,0)");
+        db.update("INSERT INTO video_stats VALUES (11,0)");
+        watch.setEnabled(1L, 11L, true);
+        assertEquals(0, watch.batchDismiss(1L, 11L, List.of("9601"), false).dismissedCount());
+        assertEquals("REVIEW", db.queryForObject("SELECT state FROM comment_watch_item WHERE comment_id=9601", String.class));
+        assertThrows(BusinessException.class,
+            () -> watch.batchApprove(1L, 11L, List.of(new CommentWatch.BatchApproveInput("9601", "越界回复"))));
+        assertEquals("REVIEW", db.queryForObject("SELECT state FROM comment_watch_item WHERE comment_id=9601", String.class));
     }
 
     private CommentWatch createService() {

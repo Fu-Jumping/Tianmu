@@ -78,7 +78,7 @@
                     aria-haspopup="menu"
                     :aria-expanded="openMenuCommentId === String(item.commentId)"
                     @click.stop="toggleOperationMenu(item.commentId)"
-                    @keydown.escape.stop="closeOperationMenu({ restoreFocus: true })"
+                    @keydown.escape="onOperationMenuEscape($event)"
                   >
                     <i
                       class="svg-icon operation-icon"
@@ -106,7 +106,7 @@
                     class="operation-list"
                     role="menu"
                     :class="{ 'is-open': openMenuCommentId === String(item.commentId) }"
-                    @keydown.escape.stop="closeOperationMenu({ restoreFocus: true })"
+                    @keydown.escape="onOperationMenuEscape($event)"
                   >
                     <li
                       class="operation-option-item"
@@ -117,7 +117,7 @@
                         type="button"
                         role="menuitem"
                         class="operation-option"
-                        @click="closeOperationMenu(); deleteComment(item.commentId)"
+                        @click="handleDeleteMenuClick(item.commentId)"
                       >
                         <span class="option-title">删除</span>
                       </button>
@@ -221,6 +221,7 @@ export default {
       page: 1,
       loading: false, // 是否正在加载评论
       openMenuCommentId: "",
+      deleteConfirmOpen: false,
     };
   },
   props: {
@@ -279,6 +280,25 @@ export default {
     toggleOperationMenu(commentId) {
       const id = String(commentId);
       this.openMenuCommentId = this.openMenuCommentId === id ? "" : id;
+    },
+    onOperationMenuEscape(event) {
+      if (!this.openMenuCommentId || isImeComposing(event)) return;
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      this.closeOperationMenu({ restoreFocus: true });
+    },
+    handleDeleteMenuClick(commentId) {
+      const id = String(commentId);
+      let triggerEl = null;
+      const btns = this.$el?.querySelectorAll?.(".operation-trigger") || [];
+      for (const btn of btns) {
+        if (btn?.getAttribute?.("data-comment-op-id") === id) {
+          triggerEl = btn;
+          break;
+        }
+      }
+      this.closeOperationMenu();
+      this.deleteComment(commentId, triggerEl);
     },
     closeOperationMenu({ restoreFocus = false } = {}) {
       const prevId = this.openMenuCommentId;
@@ -357,7 +377,10 @@ export default {
     },
 
     // 删除根评论
-    async deleteComment(id) {
+    async deleteComment(id, triggerEl = null) {
+      const targetVideoId = this.$route?.params?.videoId;
+      const seq = this.loadSeq;
+      this.deleteConfirmOpen = true;
       ElMessageBox.confirm(
         "删除评论后，评论下所有回复都会被删除,是否继续?",
         "提示",
@@ -368,11 +391,15 @@ export default {
         }
       )
         .then(async () => {
+          this.deleteConfirmOpen = false;
+          if (seq !== this.loadSeq || String(this.$route?.params?.videoId) !== String(targetVideoId)) {
+            return;
+          }
           try {
-            const res = await fetchDeleteComment(
-              id,
-              this.$route.params.videoId
-            );
+            const res = await fetchDeleteComment(id, targetVideoId);
+            if (seq !== this.loadSeq || String(this.$route?.params?.videoId) !== String(targetVideoId)) {
+              return;
+            }
             if (res.code === 200) {
               ElMessage.success("删除评论成功");
               let delCount = 0;
@@ -387,10 +414,20 @@ export default {
               this.delOneComment(delCount);
             }
           } catch (error) {
+            if (seq !== this.loadSeq || String(this.$route?.params?.videoId) !== String(targetVideoId)) {
+              return;
+            }
             ElMessage.error(error);
           }
         })
-        .catch(() => {});
+        .catch(() => {
+          this.deleteConfirmOpen = false;
+          if (seq === this.loadSeq && triggerEl && triggerEl.isConnected && !triggerEl.disabled) {
+            this.$nextTick(() => {
+              triggerEl.focus?.();
+            });
+          }
+        });
     },
 
     // 删除子评论
@@ -534,6 +571,10 @@ export default {
   },
   beforeUnmount() {
     this.loadSeq = (this.loadSeq || 0) + 1;
+    if (this.deleteConfirmOpen) {
+      this.deleteConfirmOpen = false;
+      ElMessageBox.close?.();
+    }
     window.removeEventListener("scroll", this.handleScroll);
     document.removeEventListener("pointerdown", this.handleDocumentClick);
     document.removeEventListener("click", this.handleDocumentClick);
@@ -543,6 +584,10 @@ export default {
   watch: {
     "$route.params.videoId"(nextId, prevId) {
       if (String(nextId ?? "") === String(prevId ?? "")) return;
+      if (this.deleteConfirmOpen) {
+        this.deleteConfirmOpen = false;
+        ElMessageBox.close?.();
+      }
       this.openMenuCommentId = "";
       this.commentList = [];
       this.page = 1;

@@ -524,6 +524,10 @@ watch(
   () => [props.kind, users.user?.userId, users.isLogin],
   () => {
     scopeGeneration++;
+    if (confirming.value) {
+      confirming.value = false;
+      ElMessageBox.close?.();
+    }
     page.value = 1;
     statusFilter.value = "all";
     impactWarning.value = null;
@@ -568,6 +572,10 @@ onMounted(() => {
 onBeforeUnmount(() => {
   scopeGeneration++;
   generation++;
+  if (confirming.value) {
+    confirming.value = false;
+    ElMessageBox.close?.();
+  }
   controller?.abort();
   unsubscribeWatch?.();
   unsubscribeWatch = null;

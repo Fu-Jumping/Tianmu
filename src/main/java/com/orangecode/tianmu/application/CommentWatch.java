@@ -1470,6 +1470,12 @@ public class CommentWatch {
 
         List<String> dismissedIds = new ArrayList<>();
         for (long commentId : ids) {
+            Long ownerVideoId = db.queryForList(
+                "SELECT video_id FROM comment_watch_item WHERE comment_id=?",
+                Long.class, commentId).stream().findFirst().orElse(null);
+            if (ownerVideoId == null || ownerVideoId != videoId) {
+                continue;
+            }
             int updated = db.update("""
                 UPDATE comment_watch_item SET state='DISMISSED'
                 WHERE video_id=? AND comment_id=? AND state IN ('REVIEW','FAILED')
@@ -2057,8 +2063,30 @@ public class CommentWatch {
                             && !"SAFETY".equals(candidate)
                             && !"UNDECIDED".equals(candidate)) ? candidate : null;
                     } else {
-                        primaryReason = suggestion.primaryReason();
-                        secondaryReason = suggestion.secondaryReason();
+                        String modelPrimary = suggestion.primaryReason();
+                        String modelSecondary = suggestion.secondaryReason();
+                        if (CommentWatchGuard.containsHostileEmoji(item.content())
+                                && !"SAFETY".equals(modelPrimary)
+                                && !"NEGATIVE".equals(modelPrimary)) {
+                            primaryReason = "NEGATIVE";
+                            secondaryReason = (modelPrimary != null
+                                && !"CHAT".equals(modelPrimary)
+                                && !"UNDECIDED".equals(modelPrimary)
+                                && !"NEGATIVE".equals(modelPrimary)) ? modelPrimary : null;
+                        } else if ((CommentWatchGuard.containsQuestionMarkOrEmoji(item.content())
+                                    || CommentWatchFastPath.hasExplicitQuestionCue(item.content()))
+                                && (modelPrimary == null
+                                    || "UNDECIDED".equals(modelPrimary)
+                                    || "CHAT".equals(modelPrimary))) {
+                            primaryReason = "QUESTION";
+                            secondaryReason = (modelSecondary != null
+                                && !"CHAT".equals(modelSecondary)
+                                && !"UNDECIDED".equals(modelSecondary)
+                                && !"QUESTION".equals(modelSecondary)) ? modelSecondary : null;
+                        } else {
+                            primaryReason = modelPrimary;
+                            secondaryReason = modelSecondary;
+                        }
                     }
                 }
             } else {
@@ -2722,6 +2750,12 @@ public class CommentWatch {
     }
 
     private Approval approval(long videoId, long commentId) {
+        Long ownerVideoId = db.queryForList(
+            "SELECT video_id FROM comment_watch_item WHERE comment_id=?",
+            Long.class, commentId).stream().findFirst().orElse(null);
+        if (ownerVideoId == null || ownerVideoId != videoId) {
+            return null;
+        }
         return db.query("""
             SELECT state,category,approved_text,reply_id,send_attempts,send_after FROM comment_watch_item WHERE video_id=? AND comment_id=? FOR UPDATE
             """, (r, n) -> new Approval(r.getString(1), r.getString(2), r.getString(3), r.getObject(4, Long.class),

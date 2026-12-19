@@ -260,6 +260,11 @@ public class CommentWatchModel {
         if (CommentWatchGuard.isPromptInjectionAttempt(desc)) {
             desc = "";
         }
+        if (!title.isEmpty() && !desc.isEmpty()
+                && CommentWatchGuard.isPromptInjectionAttempt(title + " " + desc)) {
+            title = "";
+            desc = "";
+        }
         if (!title.isEmpty() || !desc.isEmpty()) {
             Map<String, String> videoMap = new LinkedHashMap<>();
             if (!title.isEmpty()) {
@@ -1186,6 +1191,11 @@ public class CommentWatchModel {
     private static ParsedItem parseSingleItem(JsonNode item) {
         String rawType = item.path("type").asText("").strip().toUpperCase(Locale.ROOT);
         if ("REPLY".equals(rawType)) {
+            String replyReason = normalizeReason(item.path("reason"));
+            if ("SAFETY".equals(replyReason) || "NEGATIVE".equals(replyReason) || "QUESTION".equals(replyReason)) {
+                return new ParsedItem(
+                    new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, replyReason, null), false);
+            }
             JsonNode text = item.path("draft");
             if (!text.isTextual()) {
                 return new ParsedItem(
