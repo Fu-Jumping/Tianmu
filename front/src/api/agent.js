@@ -121,7 +121,17 @@ export async function getTraceRecords(traceId, signal) {
 export async function getTracePayload(runId, reference, signal) {
   if (!/^[a-f0-9]{16}\/(input|output|error|provider_output|reasoning|prompt|code|execution)\/[1-9]\d{0,6}\/[a-f0-9]{64}$/.test(reference))
     throw new Error('节点正文引用无效')
-  return (await request(`${runPath(runId)}/trace-payloads/${reference}`, { signal })).json()
+  const path = `${runPath(runId)}/trace-payloads/${reference}`
+  const session = agentUser().token
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await (await request(path, { signal })).json()
+    } catch (error) {
+      if (error.status !== 503 || attempt >= 2 || signal?.aborted) throw error
+      await new Promise(resolve => setTimeout(resolve, 400 * (attempt + 1)))
+      if (signal?.aborted || agentUser().token !== session) throw new DOMException('Aborted', 'AbortError')
+    }
+  }
 }
 
 export async function checkCreatorAccess(videoId, signal) {
@@ -161,7 +171,7 @@ export async function cancelAgentRun(id, signal) {
   )
 }
 
-export async function readAgentEvents(id, after, signal, consume) {
+export async function readAgentEvents(id, after, signal, consume, onOpen) {
   const response = await request(`${runPath(id)}/events`, {
     signal,
     headers: { Accept: 'text/event-stream', 'Last-Event-ID': String(after) },
@@ -171,6 +181,7 @@ export async function readAgentEvents(id, after, signal, consume) {
     !response.body
   )
     throw new Error('进度连接不可用，正在同步任务状态')
+  onOpen?.()
   const reader = response.body.getReader(),
     decoder = new TextDecoder()
   const parser = sseDecoder(consume)

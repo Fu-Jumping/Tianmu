@@ -4,7 +4,7 @@ import { terminal, progressLabel, reportPath } from './protocol.mjs';
 import { notifyMemoryChanged } from '../lib/memory-events.mjs';
 
 /** Owns subscription/polling lifecycle; UI state is supplied by the conversation view. */
-export function createRunMonitor({ getAgentRun, readAgentEvents, applySnapshot, notice }) {
+export function createRunMonitor({ getAgentRun, readAgentEvents, applySnapshot, notice, afterPaint }) {
 let monitor, pollTimer;
 function stop() { monitor?.abort(); clearTimeout(pollTimer); }
 function start(turn) {
@@ -14,11 +14,41 @@ function start(turn) {
   const signal = controller.signal;
   let sequence = turn.eventSequence || 0;
   let handled = sequence;
+  // Per-turn relative timings only. Replayed events and provisional segments are not final-answer latency.
+  const timing = turn.streamTiming;
+  const elapsed = () => Math.round(performance.now() - timing.submitted);
+  let connects = 0;
+  let segment = 0;
+  const open = () => {
+    if (!timing || signal.aborted) return;
+    timing.openMs ??= elapsed();
+  };
+  const observe = (type, data) => {
+    if (!timing) return;
+    timing.firstEventMs ??= elapsed();
+    if (type === 'TEXT_START' || type === 'TEXT_END') {
+      segment++;
+      timing.candidate = null;
+    }
+    if (type === 'TEXT_DELTA' && !timing.candidate && typeof data.text === 'string' && /[\p{L}\p{N}]/u.test(data.text)) {
+      const current = segment;
+      timing.candidate = { step: data.step, readableMs: elapsed(), replay: timing.reconnected };
+      timing.firstReadableMs ??= timing.candidate.readableMs;
+      afterPaint?.(turn, () => {
+        if (signal.aborted || current !== segment || !timing.candidate) return;
+        timing.candidate.visibleMs ??= elapsed();
+      });
+    }
+  };
   const refresh = async () => {
     const snapshot = await getAgentRun(turn.runId, signal);
     if (!signal.aborted) {
       notice.value = '';
       applySnapshot(turn, snapshot);
+      if (timing && terminal(snapshot.status) && snapshot.status === 'SUCCEEDED' && snapshot.answer?.text
+          && timing.candidate && !timing.candidate.replay && turn.streamingText?.trim() === snapshot.answer.text.trim()) {
+        timing.finalReadableMs = timing.candidate.readableMs;
+      }
     }
   };
   const fatal = (error) => error.status === 401 || error.status === 403 || error.status === 404;
@@ -44,6 +74,7 @@ function start(turn) {
   const stream = async () => {
     while (!signal.aborted) {
       try {
+        if (timing && (connects++ > 0 || sequence > 0)) timing.reconnected = true;
         await readAgentEvents(turn.runId, sequence, signal, (event) => {
           if (signal.aborted) return;
           const payload = event.payload,
@@ -60,6 +91,7 @@ function start(turn) {
             turn.streamingText = '';
           }
           if (event.type === 'TEXT_DELTA' && typeof data.text === 'string') turn.streamingText = (turn.streamingText || '') + data.text;
+          observe(event.type, data);
           if (event.type === 'MODEL_SELECTED') turn.modelLabel = data.label || data.model;
           if (event.type === 'PROGRESS') {
             if (data.stage === 'tool_completed' && ['remember_memory','forget_memory'].includes(data.tool)) notifyMemoryChanged('agent');
@@ -79,7 +111,7 @@ function start(turn) {
           }
           if (event.type === 'ARTIFACT_READY')
             turn.reportPath = reportPath(turn.runId, data.url) || turn.reportPath;
-        });
+        }, open);
         if (signal.aborted) return;
         await refresh();
         if (signal.aborted) return;

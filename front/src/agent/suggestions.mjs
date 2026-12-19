@@ -1,8 +1,8 @@
 const general = [
   { icon: 'question', title: '你能帮我做什么', description: '先了解助手的能力', text: '你能做什么？' },
-  { icon: 'list', title: '整理思路', description: '把想法变成清晰的步骤', text: '我想学习一项新技能，你可以怎么帮助我制定计划？' },
-  { icon: 'info', title: '解释概念', description: '用容易理解的例子说明', text: '用日常生活的例子解释什么是机器学习。' },
-  { icon: 'route', title: '制定计划', description: '按时间和目标安排步骤', text: '帮我制定每天二十分钟的摄影入门学习计划。' },
+  { icon: 'list', title: '整理观影笔记', description: '梳理电影笔记', text: '帮我把下面的观影笔记整理成主题、镜头和我的感受：' },
+  { icon: 'info', title: '聊聊长镜头', description: '结合例子理解电影语言', text: '看电影时，怎么判断一个长镜头用得好不好？' },
+  { icon: 'route', title: '制定摄影计划', description: '按时间和目标安排步骤', text: '帮我制定每天二十分钟的摄影入门学习计划。' },
 ]
 const publicVideo = [
   { icon: 'clock', title: '讲懂这里', description: '解释当前内容，帮你理清楚', text: '讲讲这个视频当前播放位置的内容，帮我理解。' },
