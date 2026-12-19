@@ -10,6 +10,15 @@ import java.util.regex.Pattern;
 @Component
 @org.springframework.core.annotation.Order(0)
 public class MetricQueryReadiness implements QueryReadinessPolicy {
+    @Override public Readiness assess(Input input) {
+        var question=validate(input);
+        String text=input.targetedQuery();
+        if(!text.contains("弹幕") || AudienceReportTask.requested(text) || DanmakuReportTask.requested(text)
+                || com.tianmu.agent.core.ConversationTopics.general(text))
+            return new Readiness(State.NOT_APPLICABLE,"NOT_METRIC",question);
+        if(question.isPresent())return new Readiness(State.BLOCKED,"INVALID_METRIC_BOUNDS",question);
+        return new Readiness(State.APPLIES_READY,"METRIC_CHECKED",question);
+    }
     public Optional<Clarification> validate(Input input) {
         String query = input.targetedQuery();
         if (VideoContentTask.videoDespiteAbsentFeedback(query) || AudienceReportTask.requested(query)

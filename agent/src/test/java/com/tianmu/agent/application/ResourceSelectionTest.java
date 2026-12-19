@@ -40,13 +40,23 @@ class ResourceSelectionTest {
     @Test void reportDiscoveryProgressesFromActivationToReferenceToReadWithoutHistorySearchLoops(){
         var general=List.of("read_skill","ask_clarification");
         var active=List.of("read_skill","read_history","ask_clarification","read_report");
-        assertEquals("read_skill",ResourceSelection.requiredTool(context(general,List.of())));
-        assertEquals("read_skill",ResourceSelection.requiredTool(context(List.of("read_skill","ask_clarification","read_report"),List.of())));
-        assertEquals("read_history",ResourceSelection.requiredTool(context(active,List.of())));
+        var policy = new BusinessTaskExecutionPolicy();
+        var activate = policy.modelInstructions(context(general,List.of()));
+        assertEquals(ModelInstructions.ToolChoice.REQUIRE_NAMED, activate.toolChoice());
+        assertEquals("read_skill", activate.toolName());
+        assertTrue(activate.requiredAction().contains("resource-discovery"));
+        assertEquals(activate,policy.modelInstructions(context(List.of("read_skill","ask_clarification","read_report"),List.of())));
+        assertEquals("read_history",policy.modelInstructions(context(active,List.of())).toolName());
         var found=new ToolResult("read_history",Map.of("more_available",false,"messages",List.of(Map.of("text","/api/agent/runs/11111111-1111-1111-1111-111111111111/reports/rp_22222222-2222-2222-2222-222222222222"))),null);
-        assertEquals("read_report",ResourceSelection.requiredTool(context(active,List.of(found))));
-        assertNull(ResourceSelection.requiredTool(context(active,List.of(found,new ToolResult("read_report",Map.of(),"ev_report")))));
-        assertEquals("ask_clarification",ResourceSelection.requiredTool(context(active,List.of(new ToolResult("read_history",Map.of("more_available",false,"messages",List.of()),null)))));
+        var read = policy.modelInstructions(context(active,List.of(found)));
+        assertEquals("read_report",read.toolName());
+        assertTrue(read.requiredAction().contains("artifact_id"));
+        assertEquals(ModelInstructions.automatic(),policy.modelInstructions(context(active,List.of(found,new ToolResult("read_report",Map.of(),"ev_report")))));
+        var missing = new ToolResult("read_history",Map.of("more_available",false,"messages",List.of()),null);
+        var clarify = policy.modelInstructions(context(active,List.of(missing)));
+        assertEquals("ask_clarification", clarify.toolName());
+        assertTrue(clarify.requiredAction().contains("请用户提供报告链接"));
+        assertEquals(ModelInstructions.automatic(), policy.modelInstructions(context(List.of(),List.of())));
     }
     @Test void semanticSuggestionsUseOnlyVerifiedOwnedMetadataAndStillAskTheUser(){
         var task=new TaskTypes.Specification("resource.lookup",

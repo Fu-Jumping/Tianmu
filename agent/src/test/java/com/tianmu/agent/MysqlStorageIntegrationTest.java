@@ -74,8 +74,8 @@ class MysqlStorageIntegrationTest {
         assertEquals(1,reportJson.playback().plotted());assertEquals(five?4:3,reportJson.daily().values().stream().mapToLong(Long::longValue).sum());
         var asset=third.analysis().asset(job.id(),owner,request);var evidence=com.tianmu.agent.application.FeedbackEvidenceBinding.bind(finalRun,asset);var receipt=new com.tianmu.agent.application.ReportArtifacts(repository).save(finalRun,evidence.id(),reportJson.html());
         assertEquals(receipt,repository.reuseOrSaveReport(finalRun.id,owner,evidence.id(),reportJson.html()));
-        assertTrue(finalRun.completeOperation(reportOp,new ToolResult("generate_feedback_report",Map.of("status","READY","url",receipt.url()),evidence.id())));
-        assertInstanceOf(com.tianmu.agent.runtime.spi.CompletionEvaluator.Deliver.class,new com.tianmu.agent.application.BusinessCompletionEvaluator().evaluate(com.tianmu.agent.runtime.AgentRuntime.completionInput(finalRun)));
+        assertTrue(finalRun.completeOperation(reportOp,new ToolResult("generate_feedback_report",Map.of("status","READY","url",receipt.url(),"artifact_id",receipt.artifactId()),evidence.id())));
+        assertInstanceOf(com.tianmu.agent.runtime.spi.CompletionEvaluator.Deliver.class,new com.tianmu.agent.application.BusinessCompletionEvaluator().evaluate(com.tianmu.agent.runtime.AgentRuntime.completionInput(finalRun,new com.tianmu.agent.application.FeedbackReportAuthority(repository))));
         assertEquals(2,embeddings.get());assertEquals(1,modelCalls.get());assertEquals(1,db.queryForObject("SELECT model_calls FROM agent_feedback_job WHERE job_id=?",Integer.class,job.id().toString()));assertEquals(2,db.queryForObject("SELECT embedding_calls FROM agent_feedback_preparation WHERE job_id=? AND step='SNAPSHOT'",Integer.class,job.id().toString()));
         assertEquals(reportJson,third.preparation().storedReportJson(job.id(),owner));assertTrue(repository.report(run.id,owner,receipt.artifactId()).length>0);finalRun.cancel();
     }

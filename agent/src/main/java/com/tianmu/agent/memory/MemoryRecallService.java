@@ -44,7 +44,8 @@ public final class MemoryRecallService implements com.tianmu.agent.runtime.spi.C
         List<Entry> entries=harness.stage(run,"agent.memory.recall",null,null,Map.of(),()->{
             var boundary=ledger.boundary(run.owner,run.id);
             if(boundary==null)throw MemoryLedger.invalidated();
-            if(boundary.mode()==Mode.OFF)return ledger.commitRecall(run,List.of());
+            if(boundary.mode()==Mode.OFF || run.preparedRequest()!=null && run.preparedRequest().light())
+                return ledger.commitRecall(run,List.of());
             var selected=new LinkedHashMap<UUID,Entry>();
             String query=run.message;
             // Previous USER text only supplements a short referential request.

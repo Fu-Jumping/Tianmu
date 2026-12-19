@@ -53,8 +53,15 @@ def main():
     preparation_modes.add_argument("--model-first", action="store_true", help="Validate the original parallel preparation path")
     parser.add_argument("--policy-snapshot", action="store_true", help="Validate the v1 writer, effective task policy and exported policy identity")
     parser.add_argument("--artifacts", type=Path, help="Save trace snapshots and report for the standalone trace viewer")
+    preparation_modes.add_argument("--adaptive", action="store_true", help="Exercise v2 adaptive routing with the local demo model")
     args = parser.parse_args()
     mode = "rule-only" if args.rule_only else "legacy-rules" if args.model_first else "ai-first"
+    extra = []
+    if args.adaptive:
+        mode = "legacy-rules"
+        args.policy_snapshot = True
+        extra = ["--agent.preparation.routing-mode=ADAPTIVE", "--agent.preparation.adaptive-percent=100",
+                 "--agent.context.scope-mode=ENFORCE", "--agent.context.projection-mode=SCOPED"]
     jar = args.jar.resolve(strict=True)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -64,6 +71,7 @@ def main():
     environment = {key: value for key, value in os.environ.items()
                    if not key.upper().startswith(("AGENT_", "HARNESS_", "DEEPSEEK_", "SPRING_", "BUSINESS_"))}
     checks = []
+    samples = {}
     report_run_id = None
     trace_summary = None
     runtime = Path(__file__).resolve().parents[1] / "var"
@@ -75,9 +83,9 @@ def main():
                                         f"--server.port={port}", "--server.address=127.0.0.1", "--harness.trace.sink=file",
                                         "--harness.trace.directory=" + str(Path(directory) / "trace"),
                                         "--agent.preparation.mode=" + mode,
-                                        "--agent.preparation.report-rule-routing=" + str(not args.model_first).lower(),
-                                        "--agent.preparation.emotion-enabled=" + str(args.model_first).lower(),
-                                        "--agent.policy-snapshot.enabled=" + str(args.policy_snapshot).lower()],
+                                        "--agent.preparation.report-rule-routing=" + str(not args.model_first and not args.adaptive).lower(),
+                                        "--agent.preparation.emotion-enabled=" + str(args.model_first or args.adaptive).lower(),
+                                        "--agent.policy-snapshot.enabled=" + str(args.policy_snapshot).lower(), *extra],
                                        cwd=directory, env=environment, stdout=log, stderr=subprocess.STDOUT, **flags)
             try:
                 deadline = time.monotonic() + 60
@@ -111,8 +119,14 @@ def main():
                         assert time.monotonic() < deadline, "Demo run timed out"
                         time.sleep(0.1)
                     assert run["status"] == "SUCCEEDED" and run["route"] == expected, "Unexpected demo route/result"
+                    task = run.get("task") or {}
+                    key = task.get("specification", {}).get("type", expected)
+                    samples[key] = {
+                        "preparation": run["preparationCalls"], "main": run["modelCalls"],
+                        "total": run["totalModelCalls"], "status": run["status"],
+                    }
                     if args.policy_snapshot:
-                        assert run["executionPolicy"]["schemaVersion"] == "1"
+                        assert run["executionPolicy"]["schemaVersion"] == ("2" if args.adaptive else "1")
                         if run.get("task"):
                             assert run["task"]["policyHash"] == run["executionPolicy"]["contentHash"]
                     else:
@@ -123,11 +137,16 @@ def main():
                             assert value in run["answer"]["text"]
                         intent = "DANMAKU_REPORT" if "报告" in message else "VIDEO_METRIC"
                         assert run["preparation"]["intent"] == intent, "Intent was not merged into the task"
-                        if args.rule_only:
-                            assert run["preparationCalls"] == 0, "Rule-routed reports must skip recognition calls"
+                        if args.adaptive and intent == "VIDEO_METRIC":
+                            assert run["preparationCalls"] == 0
+                            assert run["preparation"]["decision"]["strategy"] == "BOUND_TASK"
+                            assert run["answer"]["evidenceIds"]
+                            checks.append("adaptive-metric-with-evidence")
+                        elif args.rule_only:
+                            assert run["preparationCalls"] == 0, "Rule-only tasks must skip recognition calls"
                             assert {"understanding", "emotion", "rewrite"}.issubset(run["preparation"]["skippedStages"])
                             assert "intent" not in run["preparation"]["skippedStages"], "Rule-based intent must be recorded as executed"
-                        elif args.model_first:
+                        elif args.model_first or args.adaptive:
                             assert run["preparationCalls"] == 3, "Model-first preparation must execute all three recognition branches"
                             assert {"intent", "understanding", "emotion"}.isdisjoint(run["preparation"]["skippedStages"])
                         else:
@@ -201,9 +220,13 @@ def main():
                     # inspect the run's actual parent-child trace independently.
                     run_trace = [event for event in run_spans if event.get("traceId") == trace_id]
                     attrs = [event.get("attributes", {}) for event in run_trace]
-                    assert roots[-1]["attributes"].get("policy.source") == ("SNAPSHOT_V1" if args.policy_snapshot else "LEGACY_CURRENT_POLICY")
+                    assert roots[-1]["attributes"].get("policy.source") == ("SNAPSHOT_V2" if args.adaptive else "SNAPSHOT_V1" if args.policy_snapshot else "LEGACY_CURRENT_POLICY")
                     if args.policy_snapshot:
                         assert roots[-1]["attributes"].get("policy.hash") == run["executionPolicy"]["contentHash"]
+                    if args.adaptive:
+                        assert any(item.get("routing.strategy") == "RECOGNIZE" for item in attrs)
+                        assert any(item.get("routing.assembled_task") == "danmaku.report" for item in attrs)
+                        checks.append("adaptive-report-with-recognition")
                     span_types = {item.get("span.type") for item in attrs if item.get("span.type")}
                     required = {"receive_query", "pre_route", "faq_lookup", "context_build", "agent_start", "llm_inference", "read_skill",
                                 "tool_call", "agent_end", "finish"}
@@ -215,7 +238,7 @@ def main():
                         assert rule_intents and all(item.get("preparation.method") == "RULE" and item.get("node.type") != "MODEL" for item in rule_intents), "Explicit intent must use a rule span, not model inference"
                         assert roots[0]["attributes"].get("run.preparation_calls") == 0, "Trace must count actual preparation calls"
                         assert roots[0]["attributes"].get("preparation.skipped_count", 0) >= 3, "Trace must disclose skipped preparation"
-                    elif args.model_first:
+                    elif args.model_first or args.adaptive:
                         recognition = [event.get("attributes", {}) for event in run_trace
                                        if event.get("name") in {"agent.prepare.intent", "agent.prepare.emotion", "agent.prepare.clarification"}]
                         assert len(recognition) == 3, "Model-first preparation must expose its three real stages"
@@ -242,8 +265,8 @@ def main():
                         (args.artifacts / "spans.jsonl").write_bytes(trace_file.read_bytes())
                         shutil.copytree(Path(directory) / "trace" / "details", args.artifacts / "details", dirs_exist_ok=True)
                         (args.artifacts / "run.json").write_text(json.dumps({"runId": report_run_id, "traceId": trace_id}), encoding="utf-8")
-    print(json.dumps({"status": "PASS", "preparationMode": mode, "checks": checks, "reportTrace": trace_summary,
-                      "paidModelCalls": 0, "middlewareRequired": False}))
+    print(json.dumps({"status": "PASS", "preparationMode": "adaptive" if args.adaptive else mode, "checks": checks, "reportTrace": trace_summary,
+                      "paidModelCalls": 0, "middlewareRequired": False, "samples": samples}))
 
 
 if __name__ == "__main__":

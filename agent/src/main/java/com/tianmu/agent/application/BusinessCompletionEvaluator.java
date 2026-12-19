@@ -53,10 +53,12 @@ public final class BusinessCompletionEvaluator implements CompletionEvaluator {
             if (!ids.contains(material.id())) ids.add(material.id());
             return verify(input,new Deliver(new Answer(FeedbackMaterialEvidence.message(material)+"\n\n"+proposed.text(),ids),StopReason.TOOL_DELIVERY));
         }
+        var exhausted=ResourceSelection.exhausted(input.task(),input.exchanges());
+        if(exhausted.isPresent())return new Clarify(exhausted.get());
         var selection=ResourceSelection.question(input.task()==null?null:input.task().specification(),input.exchanges().stream().map(ToolExchange::result).toList());
         if(selection.isPresent() && input.answerProposal()!=null)return new Clarify(selection.get());
         String type=input.task()==null?"*":input.task().specification().type();
-        return verify(input, owners.getOrDefault(type,owners.get("*")).evaluate(input));
+        return verify(input, MetricFollowUp.completion(input).orElseGet(()->owners.getOrDefault(type,owners.get("*")).evaluate(input)));
     }
 
     private Decision verify(Input input, Decision decision) {
@@ -84,8 +86,6 @@ public final class BusinessCompletionEvaluator implements CompletionEvaluator {
         public Decision evaluate(Input input){
             boolean report=input.task()==null || input.task().specification().reading()!=null && input.task().specification().reading().reportRequired();
             if(report){
-                var receipts=input.exchanges().stream().map(ToolExchange::result).filter(last->Set.of("create_feedback_report","generate_feedback_report").contains(last.tool())
-                        && "READY".equals(last.data().get("status")) && last.evidenceId()!=null && input.registeredArtifacts().contains(last.evidenceId()) && last.data().containsKey("url")).toList();
                 var empty=input.exchanges().stream().map(ToolExchange::result)
                         .filter(FeedbackChatSummary::isEmptyReceipt)
                         .filter(last->!input.registeredArtifacts().contains(last.evidenceId()))
@@ -95,12 +95,15 @@ public final class BusinessCompletionEvaluator implements CompletionEvaluator {
                     var last=empty.get();
                     return new Deliver(FeedbackChatSummary.answer(last.tool(),last.data(),last.evidenceId()),StopReason.TOOL_DELIVERY);
                 }
-                if(!receipts.isEmpty()){
-                    var last=receipts.get(receipts.size()-1);
-                    var answer=FeedbackChatSummary.answer(last.tool(),last.data(),last.evidenceId());
+                var claimed = FeedbackReportAuthority.latestClaim(input.exchanges());
+                if (claimed.isPresent()) {
+                    var latest = claimed.get();
+                    var receipt = FeedbackReportAuthority.claimedReceipt(latest);
+                    if (receipt == null || !input.verifiedArtifacts().contains(receipt)) return new Reject("REPORT_REQUIRED");
+                    var answer=FeedbackChatSummary.answer(latest.tool(),latest.data(),receipt.evidenceId());
                     return new Deliver(answer,StopReason.TOOL_DELIVERY);
                 }
-                if(input.answerProposal()!=null && input.proposalReason()!=StopReason.TOOL_DELIVERY)return new Reject("REPORT_REQUIRED");
+                if(input.answerProposal()!=null)return new Reject("REPORT_REQUIRED");
             }
             return new GeneralOwner().evaluate(input);
         }

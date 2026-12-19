@@ -220,7 +220,7 @@ public final class MysqlRunRepository implements RunRepository, ReportStore, Con
                     if (!terminal(previous)) finishLocked(meta(previous), previous, cancelled(snapshot(previous), StopReason.SUPERSEDED), "ABORT", Map.of("reason", "superseded"));
                 }
                 long turn = number(sess, "next_turn_seq"), generation = number(sess, "generation") + 1, version = number(sess, "history_version");
-                var captured=policyFactory==null?null:policyFactory.capture(now,model);
+                var captured=policyFactory==null?null:policyFactory.capture(now,model,sid);
                 Instant deadline = captured==null?now.plus(timeout):captured.initialDeadline();
                 Meta m = new Meta(id, sid, turn, generation, version, owner, message, query, now, deadline);
                 RunState initial = new RunState(id, sid, turn, owner, message, query, now, deadline, RunBackend.MEMORY,

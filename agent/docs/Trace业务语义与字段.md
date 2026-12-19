@@ -113,3 +113,37 @@ python scripts/render_trace.py --trace var/trace-demo/spans.jsonl --details var/
 现有同步刷盘、容量上限、失败重试、eventId 去重契约保持不变。Kafka Consumer、在线 Trace 列表查询、跨服务 HTTP 注入、动态采样仍待建设；本地修改需部署后才能用于服务器流量。
 
 模型情况中的 Tool 调用按实际工具执行去重统计，Skill 调用是其中的 Skill 访问（也兼容独立的 `agent.skill` 记录），同一次 `read_skill` 与内部 Skill Span 只计一次 Skill 访问；仅选择、未执行的工具不计数。上下文压缩区分本次压缩事件、工具结果精简、沿用历史摘要和明确未触发，缺失证据不补成未触发。
+
+## 路由与上下文观测字段（执行策略 v2）
+
+- policy.source 支持 SNAPSHOT_V2，旧值 SNAPSHOT_V1 与 LEGACY_CURRENT_POLICY 保留。
+- agent.preparation 通过 routing.mode、routing.version、routing.strategy、routing.shadow_strategy、routing.reason 记录采用或建议的路径。影子分支没有额外模型请求，建议不同不能当成新策略正确。routing.effect 记录已采用的合并结果或 NOT_RUN。agent.assemble 用 routing.assembled_task 区别于规则候选和合并规格。
+- scope.topic_mode、scope.resource_mode、scope.history_floor 描述话题、资源与历史可见边界。agent.context 的 context.profile、context.history_removed_turns、context.compaction_saved_bytes 和已有 context.slot_bytes 描述本次模型视图。多轮重复投影的压缩数不能直接相加计算唯一证据条数。
+- model.request 记录 context.estimate_version、context.estimated_tokens、context.window_tokens 和 context.reserved_output。只有 OBSERVE 或 ENFORCE 才有估算值，不能替代真实 usage。联合分支 agent.prepare.joint 标记为模型理解节点。跳过节点不计模型调用。
+
+### 联合识别与投影成本（2026-12-19）
+
+- agent.preparation 记录 preparation.mode 和 preparation.candidate_count。SPLIT、JOINT_V1、JOINT_V2 是派发方式，routing.strategy 仍用于业务决策。确定性路由可能没有派发方式。
+- agent.prepare.joint 记录 preparation.candidate_bytes、history_mode、history_bytes、output_state 和 emotion_degraded。历史模式 FULL 或 FOCUS 描述进入预算规划前的视图。格式补发时检查 repair_count 和子级 model.request。按响应实报用量求和，不能按准备节点数量估算费用。
+- 动态计划在准备或主模型上游节点记录 context.dynamic_mode、selected_profile、initial_request_bytes、planned_request_bytes、pressure_percent、planned_pressure_percent、plan_steps。前后两个字节数是完整供应商请求体。OBSERVE 中计划值只用于比较。ENFORCE 用同一父子链检查 model.request 的 context.request_bytes。压力超过硬限额且必需内容无法容纳时可以没有模型请求子节点。
+- policy.source 为 SNAPSHOT_V3 的请求保留入场决策，不能从当前配置反推。不要用压缩步骤数估算费用。各次请求按 usage 结算，回读和额外摘要另计，缓存未命中与输出分别统计。
+
+### 回答、选择与前缀（执行策略 v4）
+
+- 准备阶段的 answer.mode、source、requested_chars、requested_sentences、requested_items 和 context.reference_need 描述计划。交付时的 answer.raw_chars、visible_chars、sentences、constraint_result 只观测最终答案。可见字数按 Unicode 码点近似，去除空白与常见 Markdown 标记。MATCH 仅表示可计算的长度满足，REVIEW 要核对条数或原文，UNSPECIFIED 没有量化要求。疑问句、引用和表格须人工核对。
+- context.selection_mode、selection_reason、selected_messages、protected_history、selection_delta_bytes 分别记录策略、原因、候选消息数、保护和投影差额。差额为正代表候选更小。OBSERVE 不应用候选。KEEP_SOURCE 表示保留引用，KEEP_SMALLER 表示恢复更小的原投影。
+- model.first_reasoning_ms 和 model.first_content_ms 分别是流式模型首个非空推理与正文耗时。缺失表示未观察到对应片段。用户首字从本地发起请求计到首个含可读文字的 TEXT_DELTA，包含准备、工具和网络等待。直接交付、澄清与拒绝单列。
+- prefix.cohort 分组静态模板、工具与模型设置。first_changed_segment、change_reason、common_message_count、common_content_bytes、tool_schema_changed 只与运行内上次同通道请求比较。FIRST_REQUEST 不能推断冷缓存。逐请求使用 model.cache_hit_tokens 与 model.cache_miss_tokens，区分准备、主循环以及缺失 usage。诊断不记录消息摘要值、正文和凭据。
+
+### v5 观测字段
+
+- context.coverage、coverage_reason、coverage_action、older_available、sufficiency_mode、tools_restricted 分开记录材料、判断、是否还有较早页及实际限制。answer.directive_bytes 表示投影短答指令的 UTF-8 字节，不是供应商 Token。
+- model.headers_ms、first_frame_ms、first_reasoning_ms、first_content_ms、first_readable_ms、first_tool_ms、first_flush_ms 以单次流式请求的单调时钟起算，首个事件可为推理或工具，first_readable_ms 为展示候选中首个含字母或数字的帧。first_flush_ms 包含回调。model.requested_reasoning 与 effective_reasoning 反映本地请求和编码选择，不保证上游实际推理量。没有对应事件时不填零。
+- delivery.segment、segment_state、segment_readable_ms 记录模型步、候选/过程/无正文和该步首次发送可读内容的相对时长。TEXT_START、TEXT_DELTA、TEXT_END 附加 step。最终答案以成功快照为准。前端 streamTiming 自提交计时，记录连接、首事件、分段、可见帧近似值，排除重连的最终归因，不上报正文。屏幕显示与本地 SSE 时间不可混用。
+- prefix.phase、request_number、changed_fields、comparable 表示本次运行内同阶段比较，字段包含模板、工具、模型、思考、工具选择及输出上限等。comparable 只说明配置相同，仍需核对消息变化与实际 cache_hit_tokens、cache_miss_tokens。无跨运行内容哈希。
+
+### v6 主模型与尾部等待
+
+plan.intent、plan.proposed_reasoning 表示业务资格和建议档，实际编码看 model.effective_reasoning。plan.candidate_cap、plan.selected_cap、plan.cap_reason 为候选、最终输出上限和约束原因。plan.skill_candidate、plan.skill_action 在首个循环记录。time.extension_ms 在调用阶段，time.remaining_at_dispatch_ms、time.first_semantic_ms、time.max_idle_ms 在流请求，单位均为毫秒。后者包含最后一段到流结束的等待。time.deadline_phase 为流停止时所处阶段，time.stop_source 的 RECEIVED 只说明流已接收，仍需检查 finish_reason、交付和最终状态。
+
+time.slow_queue（250 毫秒）、slow_headers（3 秒）、slow_semantic（头后 2 秒）、slow_reasoning（短 1.5 和长 6 秒）、slow_idle（5 秒）及 near_deadline（剩余不足 2 秒）用于观察。空白、角色与注释不算语义进展。流缺失时不补零，撤回候选、重连回放不计为最终可见首字。

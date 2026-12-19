@@ -42,16 +42,31 @@ public class TaskAssembler {
         Map<String, String> loaded = new TreeMap<>();
         skills.names().forEach(name -> loaded.put("skill:" + name, skills.read(name).version()));
         skills.names().forEach(name -> loaded.put("skill-content:" + name, skills.fingerprint(name)));
-        // The opening planner is pinned by the preparation model revision before task assembly.
-        var taskPrompts = prompts.ids().stream().filter(id -> !"preparation.planner".equals(id)).toList();
-        taskPrompts.forEach(id -> loaded.put("prompt:" + id, prompts.get(id).version()));
+        // Optional preparation contracts are pinned by preparationRevision, not the shared v1/v2 manifest.
+        var sharedPrompts=prompts.ids().stream().filter(id->!id.equals("preparation.joint") && !id.equals("preparation.planner")).toList();
+        sharedPrompts.forEach(id -> loaded.put("prompt:" + id, prompts.get(id).version()));
         tools.all().forEach((name, definition) -> loaded.put("tool:" + name, fingerprint(definition)));
         legacyVersions=Map.copyOf(loaded);
         skills.names().forEach(name->loaded.put("skill-content:"+name,skills.canonicalFingerprint(name)));
         canonicalLegacyVersions=Map.copyOf(loaded);
         loaded.put("manifest:format","2");
-        taskPrompts.forEach(id -> loaded.put("prompt-content:" + id, contentFingerprint(prompts.text(id))));
+        sharedPrompts.forEach(id -> loaded.put("prompt-content:" + id, contentFingerprint(prompts.text(id))));
         versions = Map.copyOf(loaded); registrySnapshot = Set.copyOf(tools.all().keySet());
+    }
+    public void verifyDecision(RunState run,Specification specification) {
+        var request=run.preparedRequest();
+        var policy=com.tianmu.agent.core.AdaptivePolicy.of(run.executionPolicy());
+        if(request.decision()!=null) {
+            var decision=request.decision();
+            decision.verify(specification,run.executionPolicy());
+            if(decision.scope().historyFloor()>com.tianmu.agent.core.TurnScope.sequence(run.turnSeq)
+                    || request.light() && request.intent()!=com.tianmu.agent.core.PreparationTypes.Intent.KNOWLEDGE)
+                throw new com.tianmu.agent.core.AgentException("POLICY_SNAPSHOT_INVALID","Invalid routing boundary");
+        }
+        else if(policy!=null && policy.enforced())
+            throw new com.tianmu.agent.core.AgentException("POLICY_SNAPSHOT_INVALID","Missing preparation decision");
+        if(policy!=null && policy.enforced() && run.task()!=null && !Objects.equals(run.task().preparation(),request))
+            throw new com.tianmu.agent.core.AgentException("POLICY_SNAPSHOT_INVALID","Task and request disagree");
     }
     public PreparedTask assemble(RunState run) {
         run.checkpoint();
@@ -68,6 +83,9 @@ public class TaskAssembler {
                 specification=transcriptChat.bind(run,specification);
             }
         }
+        verifyDecision(run,specification);
+        com.tianmu.agent.harness.trace.TraceAttributes.apply(io.opentelemetry.api.trace.Span.current(),
+                Map.of("routing.assembled_task",specification.type()));
         // Field provenance survives accepted rewrites: page values and Skill defaults remain distinct.
         boolean feedback=false;
         try{FeedbackTaskPolicy.request(specification);feedback=true;}

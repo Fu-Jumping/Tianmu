@@ -36,6 +36,7 @@ class CreatorInteractionTest {
         when(video.analyze(anyLong(),any(),any(),anyString(),any(),any())).thenReturn(new VideoContent.Facts("video-content-v1",1001,"fixture",0,10000,"鸭子在水边",List.of(),"","SAMPLED_FRAMES",List.of(1000L),"fixture",Instant.now()));
         when(model.decide(any(),any())).thenAnswer(invocation -> {
             ModelContext context = invocation.getArgument(0);
+            assertEquals(ModelInstructions.requireAny(), context.instructions());
             String kind = (String)context.task().specification().conditions().get("kind");
             String skill = kind.equals("COMMENT") ? "smart-comment" : "smart-danmaku";
             if (!context.activeSkills().contains(skill)) return Decision.tool("read_skill",Map.of("name",skill));

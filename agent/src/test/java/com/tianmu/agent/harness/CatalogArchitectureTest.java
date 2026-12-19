@@ -87,6 +87,20 @@ class CatalogArchitectureTest {
         assertFalse(registry.definitions(Set.of("video-content"),olderSnapshot).stream().anyMatch(t->t.name().equals("analyze_video_content")));
         assertEquals("TOOL_NOT_AVAILABLE",assertThrows(AgentException.class,()->registry.admit("analyze_video_content",Set.of("video-content"),olderSnapshot)).code());
     }
+    @Test void onlyVisibleBatchCapabilitiesEnableModelBatchProposals() {
+        var registry = new ToolRegistry(builtins(), new ToolCatalog(), new SkillCatalog());
+        var comments = registry.definition("analyze_comments");
+        var danmaku = registry.definition("analyze_danmaku");
+        var visual = registry.definition("analyze_video_content");
+        var materials = registry.definition("prepare_feedback_materials");
+        assertFalse(registry.supportsBatchProposals(List.of()));
+        assertFalse(registry.supportsBatchProposals(List.of(comments, comments)));
+        assertFalse(registry.supportsBatchProposals(List.of(comments, materials)));
+        assertTrue(registry.supportsBatchProposals(List.of(comments, danmaku)));
+        assertTrue(registry.supportsBatchProposals(List.of(visual)));
+        assertTrue(registry.supportsBatchProposals(List.of(visual, materials)));
+    }
+
     @Test void newSkillAndToolCanRegisterWithoutChangingDispatcher() {
         SkillCatalog skills = new SkillCatalog(append(ResourceFiles.discover("classpath*:skills/*/skill.json"), skill("echo-analysis", "echo")));
         ToolCatalog catalog = new ToolCatalog(append(ResourceFiles.discover("classpath*:tools/*/tool.json"), text("""
@@ -168,8 +182,9 @@ class CatalogArchitectureTest {
     }
     @Test void promptRegistryIsImmutableAndAllRuntimePromptsArePackaged() {
         PromptCatalog catalog = new PromptCatalog();
-        assertEquals(Set.of("feedback.analysis", "feedback.regroup", "feedback.pipeline", "feedback.confirm-reranked", "feedback.write-report", "common.json-output", "preparation.emotion", "preparation.intent", "preparation.intent-legacy", "preparation.understanding", "preparation.video-match", "preparation.planner", "harness.system", "harness.finalize", "video-notes.draft", "video-notes.check"), catalog.ids());
+        assertEquals(Set.of("feedback.analysis", "feedback.regroup", "feedback.pipeline", "feedback.confirm-reranked", "feedback.write-report", "common.json-output", "preparation.emotion", "preparation.intent", "preparation.intent-legacy", "preparation.understanding", "preparation.video-match", "preparation.planner", "preparation.joint", "harness.system", "harness.finalize", "video-notes.draft", "video-notes.check"), catalog.ids());
         assertTrue(catalog.text("feedback.regroup").contains("members"));
+        assertTrue(catalog.text("preparation.joint").contains("missingFields"));
         assertTrue(catalog.text("harness.finalize").contains("Do not call tools"));
         assertThrows(UnsupportedOperationException.class, () -> catalog.ids().clear());
         assertThrows(IllegalStateException.class, () -> catalog.text("not-registered"));

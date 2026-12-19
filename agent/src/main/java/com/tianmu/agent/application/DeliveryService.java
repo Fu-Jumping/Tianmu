@@ -15,10 +15,16 @@ import java.util.*;
 @Component
 public class DeliveryService implements com.tianmu.agent.runtime.spi.ResponseDelivery {
     private final RuntimeHarness harness;
+    private final com.tianmu.agent.runtime.spi.ArtifactAuthority artifacts;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private TranscriptChatService transcriptChat;
     @org.springframework.beans.factory.annotation.Autowired(required=false) private com.tianmu.agent.feedback.FeedbackPreparationService feedbackPreparation;
     @org.springframework.beans.factory.annotation.Autowired private com.tianmu.agent.runtime.spi.CompletionEvaluator completion=new BusinessCompletionEvaluator();
-    public DeliveryService(RuntimeHarness harness) { this.harness = harness; }
+    public DeliveryService(RuntimeHarness harness) { this(harness, com.tianmu.agent.runtime.spi.ArtifactAuthority.NONE); }
+    @org.springframework.beans.factory.annotation.Autowired
+    public DeliveryService(RuntimeHarness harness, com.tianmu.agent.runtime.spi.ArtifactAuthority artifacts) {
+        this.harness = harness;
+        this.artifacts = artifacts;
+    }
     /** Host-created acknowledgement after a durable application receipt; no model claim. */
     public void acknowledgement(RunState run,Answer answer){
         var reservation=reserve(run);
@@ -97,7 +103,8 @@ public class DeliveryService implements com.tianmu.agent.runtime.spi.ResponseDel
             if (!userOnly && answer != null && answer.text() != null)
                 answer = new Answer(MemoryReceiptRequirement.withoutUnconfirmedClaims(answer.text()), answer.evidenceIds());
             if (run.task()!=null && run.task().specification().analysis()!=null && run.task().specification().analysis().reportRequired()
-                    && !emptyFeedback && (answer==null || answer.evidenceIds().stream().noneMatch(run.execution()::hasReport)))
+                    && !emptyFeedback && !FeedbackReportAuthority.applies(run.task())
+                    && (answer==null || answer.evidenceIds().stream().noneMatch(run.execution()::hasReport)))
                 throw new AgentException("REPORT_REQUIRED", "No persisted report artifact exists for the delivered evidence");
             if (reason == StopReason.FINALIZED_ANSWER) answer = new Answer("【轮次已达上限，仅基于已获取证据收尾】\n" + answer.text(), answer.evidenceIds());
             String nudge = quickChatReportNudge(run, answer, emptyFeedback, !emptyMaterials.isEmpty(), userOnly, reason);
@@ -132,6 +139,15 @@ public class DeliveryService implements com.tianmu.agent.runtime.spi.ResponseDel
                 if (!verified.snapshotHash().equals(facts.get("snapshot_hash")) || !facts.entrySet().containsAll(counts.entrySet()))
                     throw new AgentException("INVALID_EVIDENCE","Empty feedback counts differ from the verified export");
             }
+            if (!emptyFeedback && FeedbackReportAuthority.applies(run.task())) {
+                var delivered = answer;
+                boolean verified = artifacts.verify(run.task(), run.execution().exchanges()).stream().anyMatch(receipt ->
+                        delivered.evidenceIds().contains(receipt.evidenceId()) && delivered.text().contains("](" + receipt.url() + ")"));
+                if (!verified) throw new AgentException("REPORT_REQUIRED", "No stored report matches the delivered evidence and link");
+            }
+            var plan=com.tianmu.agent.core.ResponsePlan.of(run.preparedRequest());
+            if(plan!=null)com.tianmu.agent.harness.trace.TraceAttributes.apply(
+                    io.opentelemetry.api.trace.Span.current(),plan.outcome(answer.text()));
             run.succeed(reservation, answer, reason);
             return answer;
         });

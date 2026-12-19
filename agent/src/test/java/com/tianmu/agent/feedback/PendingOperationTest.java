@@ -27,11 +27,17 @@ class PendingOperationTest {
         restored.restore(r.snapshot());restored.restoreContinuation(frame);
         var comments=new ToolResult("analyze_comments",Map.of("status","READY"),"ev_comments");
         var danmaku=new ToolResult("analyze_danmaku",Map.of("status","READY"),"ev_danmaku");
+        var originalCalls=restored.execution().exchanges().stream().map(ToolExchange::call).toList();
+        var pendingResults=restored.execution().observations();
         assertThrows(IllegalArgumentException.class,()->restored.completeOperations(op,List.of(comments)));
+        var other=new ToolResult("other",Map.of("status","READY"),"ev_other");
+        assertThrows(IllegalArgumentException.class,()->restored.completeOperations(op,List.of(comments,other)));
         assertEquals(Status.WAITING_OPERATION,restored.snapshot().status());
+        assertEquals(frame.exchanges(),restored.execution().exchanges());
         assertTrue(restored.completeOperations(op,List.of(danmaku,comments)));
-        assertEquals("provider-analyze_comments",restored.execution().exchanges().get(0).call().providerCallId());
-        assertEquals(comments,restored.execution().exchanges().get(0).result());assertEquals(danmaku,restored.execution().exchanges().get(1).result());
+        assertEquals(originalCalls,restored.execution().exchanges().stream().map(ToolExchange::call).toList());
+        assertEquals(List.of(comments,danmaku),restored.execution().observations());
+        assertEquals(List.of(op,op),pendingResults.stream().map(ToolResult::pending).toList());
         r.cancel();restored.cancel();
     }
     @Test void restoredToolOrderKeepsExistingPositionsAndDropsUnavailableTools() throws Exception {
@@ -69,10 +75,40 @@ class PendingOperationTest {
         var fail=new java.util.concurrent.atomic.AtomicBoolean();
         var r=new RunState(UUID.randomUUID(),UUID.randomUUID(),1,new AccessScope("t","u",Set.of(1001L)),"x","x",Instant.now(),Instant.now().plusSeconds(30),new RunBackend(){
             public void save(RunState run){if(fail.get() && run.snapshot().status()==Status.RUNNING)throw new AgentException("STORAGE_UNAVAILABLE","Injected completion failure");}
-        },new InMemoryRunEventStore(),new InMemoryEvidenceStore(),false);r.start();var pending=waitOn(r);fail.set(true);
-        var result=new ToolResult("analyze_feedback",Map.of("status","READY"),"ev_test");assertThrows(AgentException.class,()->r.completeOperation(pending,result));
-        assertEquals(Status.WAITING_OPERATION,r.snapshot().status());assertEquals(pending,r.execution().observations().get(0).pending());
-        fail.set(false);assertTrue(r.completeOperation(pending,result));r.cancel();
+        },new InMemoryRunEventStore(),new InMemoryEvidenceStore(),false);
+        r.start();
+        var pending=new PendingOperation(UUID.randomUUID(),"representative-report",r.deadline());
+        var call=new ToolCall("generate_feedback_report",Map.of(),"provider-report");
+        r.execution().observe(call,new ToolResult(call.name(),Map.of("status","PENDING"),null,null,pending));
+        r.waitFor(pending);
+        var frame=r.continuation();
+        r.execution().reportReady("ev_saved");
+        fail.set(true);
+        var result=new ToolResult(call.name(),Map.of("status","READY","artifact_id","rp_fixture"),"ev_test");
+        assertThrows(AgentException.class,()->r.completeOperation(pending,result));
+        assertEquals(Status.WAITING_OPERATION,r.snapshot().status());
+        assertEquals(frame,r.continuation());
+        assertEquals(frame.exchanges(),r.execution().exchanges());
+        assertEquals(pending,r.execution().observations().get(0).pending());
+        assertEquals(Set.of("ev_saved"),r.execution().artifactEvidence());
+        fail.set(false);
+        assertTrue(r.completeOperation(pending,result));
+        assertEquals(frame.exchanges().get(0).call(),r.execution().exchanges().get(0).call());
+        assertEquals(List.of(result),r.execution().observations());
+        assertEquals(Set.of("ev_saved"),r.execution().artifactEvidence(), "A tool result cannot register a report");
+        r.cancel();
+    }
+    @Test void waitingRequiresARecordedMatchingToolCall(){
+        var run=run();
+        var pending=new PendingOperation(UUID.randomUUID(),"feedback-analysis",run.deadline());
+        var result=new ToolResult("analyze_feedback",Map.of("status","PENDING"),null,null,pending);
+        assertEquals("INVALID_TOOL_RESULT",assertThrows(AgentException.class,
+                ()->run.execution().observe(new ToolCall("other",Map.of()),result)).code());
+        assertThrows(IllegalStateException.class,()->run.waitFor(pending));
+        assertEquals(Status.RUNNING,run.snapshot().status());
+        assertNull(run.continuation());
+        assertTrue(run.execution().observations().isEmpty());
+        run.cancel();
     }
     RunState run(){var r=new RunState(new AccessScope("t","u",Set.of(1001L)),"反馈分析");r.start();return r;}
     PendingOperation waitOn(RunState run){

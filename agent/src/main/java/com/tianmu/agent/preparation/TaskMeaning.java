@@ -14,6 +14,8 @@ public class TaskMeaning {
         return resolve(text, date, date.atStartOfDay(java.time.ZoneId.of("Asia/Shanghai")).toInstant());
     }
     public Specification resolve(String text, LocalDate date, java.time.Instant requestedAt) {
+        String goal=PreparationPlanner.metricGoal(text);
+        if(!goal.equals(text))return resolve(goal,date,requestedAt);
         List<Specification> matches = resolvers.stream().map(r -> r.resolve(text, date, requestedAt)).flatMap(Optional::stream).toList();
         if (matches.size() > 1) throw new IllegalStateException("Ambiguous task specification resolvers");
         if (matches.isEmpty()) {

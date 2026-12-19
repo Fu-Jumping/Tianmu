@@ -10,6 +10,10 @@ import java.util.function.*;
 
 /** Independent watchdog and bounded blocking-call workers; neither depends on another model turn. */
 public final class LoopControl implements AutoCloseable {
+    public boolean hasSpareWorker() {
+        var pool = calls.getThreadPoolExecutor();
+        return pool.getQueue().isEmpty() && pool.getActiveCount()+1 < pool.getCorePoolSize();
+    }
     private final LoopPolicy policy;
     private final org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler timer;
     private final org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor calls, tools, video, termination;
@@ -81,7 +85,11 @@ public final class LoopControl implements AutoCloseable {
         CallControl control = run.callControl(localDeadline.isBefore(run.deadline()) ? localDeadline : run.deadline(), new CancellationToken());
         FutureTask<T> task = new FutureTask<>(() -> {
             long activeAt = System.nanoTime();
-            observe(timing, "execution.queue_ms", Math.max(0, (activeAt - submittedAt) / 1_000_000));
+            long queue = Math.max(0, (activeAt - submittedAt) / 1_000_000);
+            observe(timing, "execution.queue_ms", queue);
+            var options = com.tianmu.agent.core.CallPolicy.of(control.frozenContext());
+            if (options!=null && options.timing()!=com.tianmu.agent.core.AdaptivePolicy.Dynamic.OFF)
+                observe(timing,"time.slow_queue",queue >= 250 ? 1L : 0L);
             try { return operation.apply(control); }
             finally { observe(timing, "execution.active_ms", Math.max(0, (System.nanoTime() - activeAt) / 1_000_000)); }
         });
@@ -94,7 +102,10 @@ public final class LoopControl implements AutoCloseable {
             long remaining = Duration.between(Instant.now(), run.deadline()).toNanos();
             if (remaining <= 0) { run.timeout(); run.checkpoint(); }
             try {
-                T value = task.get(Math.max(1, Math.min(remaining, timeout.toNanos())), TimeUnit.NANOSECONDS);
+                long left = Math.min(remaining, Math.min(Duration.between(Instant.now(),control.deadline()).toNanos(),
+                        timeout.toNanos() - (System.nanoTime()-submittedAt)));
+                if (left <= 0) throw new TimeoutException();
+                T value = task.get(left, TimeUnit.NANOSECONDS);
                 run.checkpoint();
                 return value;
             } catch (TimeoutException e) {

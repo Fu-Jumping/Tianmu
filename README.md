@@ -87,8 +87,8 @@ npm run preview:pages
 | 模块 | 解决的问题 | 实现入口 |
 | --- | --- | --- |
 | 实时弹幕 | Netty 校验连接和消息。RocketMQ 接收事件后，房间广播和幂等入库分别推进，数据库提交后由 Canal 更新缓存。 | [弹幕链路](docs/ARCHITECTURE.md#弹幕从发送到回看) |
-| Agent 执行 | 在直接回答、澄清、复用和调用工具之间选择。每轮检查权限、剩余预算和终止条件。 | [指标追问](#追问与追踪) · [执行循环](agent/src/main/java/com/tianmu/agent/runtime/AgentRuntime.java) |
-| 上下文工程 | 根据话题、视频范围和证据充分性选择历史，优先精简可回查的内容。稳定前缀与当前请求分开组织，按段诊断缓存命中。 | [上下文投影](agent/src/main/java/com/tianmu/agent/model/NativeContextProjector.java) · [回放数据](front/src/pages/spans.json) |
+| Agent 执行 | 在直接回答、澄清、复用和调用工具之间选择。每轮检查权限、剩余预算和终止条件。 | [指标追问](agent/src/main/java/com/tianmu/agent/application/MetricFollowUp.java) · [执行循环](agent/src/main/java/com/tianmu/agent/runtime/AgentRuntime.java) |
+| 上下文工程 | 根据话题、视频范围和证据充分性选择历史，优先精简可回查的内容。稳定前缀与当前请求分开组织，按段诊断缓存命中。 | [上下文选择](agent/src/main/java/com/tianmu/agent/model/ContextSelector.java) · [前缀追踪](agent/src/main/java/com/tianmu/agent/harness/trace/PrefixTracker.java) |
 | 观众反馈 | 短材料直接阅读，大批量评论与弹幕先聚类选材，再关联回复、核对引用和计数。报告注明采样范围，保留代表性原话。 | [报告流程](docs/ARCHITECTURE.md#观众反馈如何变成报告) |
 | 个人记忆 | 用户可查看、修改、忘记或暂停记忆。服务端召回时重新检查来源、版本和授权。 | [写入与召回](docs/ARCHITECTURE.md#记忆如何写入与召回) |
 | Trace Studio | 联动执行图、时间线和节点详情。按 Trace ID 查询有权查看的运行，或在浏览器里直接解析 JSON / JSONL。 | [追踪工作台](front/src/views/trace/TraceWorkspace.vue) · [日志解析](front/src/trace/trace-data.mjs) |
@@ -138,7 +138,7 @@ flowchart TD
     Ask --> Deliver
 ```
 
-图中展示 v6 RC1 验收配置下的主要路径。明确的请求可以跳过部分识别步骤。需要模型判断时，可合并识别任务，随后由服务端校验条件。本次发布只包含候选版本的[评测记录](docs/AGENT_EVALUATION.md)与脱敏回放。服务端使用的策略以[仓库配置](agent/src/main/resources/application.yml)为准。
+图中展示 v6 RC1 验收配置下的主要路径。明确的请求可以跳过部分识别步骤。需要模型判断时，可合并识别任务，随后由服务端校验条件。[在线体验](https://hanaroku152.github.io/EchoFrame/#/agent)回放的是该次验收记录。服务端默认沿用 AI_FIRST，新策略按会话显式启用。参见[自适应决策验收](agent/docs/运维与验收手册.md#自适应决策和上下文的本地验收)和[配置目录](agent/docs/配置目录.md)。
 
 ## 评测结果
 

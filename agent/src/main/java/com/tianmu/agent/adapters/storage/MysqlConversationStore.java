@@ -71,6 +71,8 @@ final class MysqlConversationStore implements ConversationStore {
                 cache.put(key,new RedisMemoryCache.Window(version,before,cacheExpiry(run.sessionId,run.owner,before),messages,focus));
             } else { messages = cached.messages(); focus = cached.focus(); }
             messages=messages.stream().map(m->"assistant".equalsIgnoreCase(m.role()) && !access.memoryAllowed(m.runId(),run.owner)?new MemoryTypes.Message(m.id(),m.runId(),m.sequence(),m.role(),"[先前回答依赖的记忆已失效，请重新提问]",m.at()):m).toList();
+            var policy=com.tianmu.agent.core.AdaptivePolicy.of(run.executionPolicy());
+            if(policy!=null && policy.enforced())return memoryBuilder.scoped(version,messages,focus,run.pageContext());
             return memoryBuilder.build(version, messages).withContext(run.pageContext(),focus);
 
         });
