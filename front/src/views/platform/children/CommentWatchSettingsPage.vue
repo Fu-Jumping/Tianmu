@@ -188,6 +188,32 @@ const remoteConfigUpdated = ref(false);
 const serverConflicts = ref([]);
 
 const previewBtnRef = ref(null);
+const saveBtnRef = ref(null);
+const poolInputRefs = ref([]);
+
+function setPoolInputRef(idx, el) {
+  if (el) {
+    poolInputRefs.value[idx] = el;
+  } else {
+    poolInputRefs.value[idx] = null;
+  }
+}
+
+function restoreAfterActionError() {
+  nextTick(() => {
+    if (previewBtnRef.value && !previewBtnRef.value.disabled) {
+      previewBtnRef.value.focus?.();
+      return;
+    }
+    if (saveBtnRef.value && !saveBtnRef.value.disabled) {
+      saveBtnRef.value.focus?.();
+      return;
+    }
+    if (typeof document !== "undefined") {
+      document.querySelector(".ws-back-btn")?.focus?.();
+    }
+  });
+}
 const previewRemainingToday = ref(10);
 const previewCooldownSeconds = ref(0);
 let previewCooldownUntil = 0;
@@ -288,10 +314,18 @@ function pushToast(text, kind = "receipt") {
   toastTimers.set(id, timer);
 }
 
-function closeToast(id) {
+function closeToast(id, event) {
   clearTimeout(toastTimers.get(id));
   toastTimers.delete(id);
   toasts.value = toasts.value.filter((t) => t.id !== id);
+  if (event) {
+    nextTick(() => {
+      const active = typeof document !== "undefined" ? document.activeElement : null;
+      if (!active || active === document.body || active === event.currentTarget) {
+        restoreAfterActionError();
+      }
+    });
+  }
 }
 
 function clearAllToasts() {
@@ -822,7 +856,10 @@ function cancelAddBanWord({ restoreFocus = false } = {}) {
 }
 
 function onBanWordKeydown(event) {
-  if (isImeComposing(event)) return;
+  if (isImeComposing(event)) {
+    if (event.key === "Enter") event.preventDefault();
+    return;
+  }
   if (event.key === "Enter") {
     event.preventDefault();
     confirmAddBanWord();
@@ -834,7 +871,6 @@ function onBanWordKeydown(event) {
 }
 
 function onSingleLineInputEnter(event) {
-  if (isImeComposing(event)) return;
   event.preventDefault();
 }
 
@@ -1085,6 +1121,12 @@ function addPoolPhrase() {
     defaultReplyPool.value.find((p) => !existing.has(collapseSpaces(p))) ?? "";
   poolDraft.value.push({ id: ++poolRowSeq, text: candidate });
   poolModalError.value = "";
+  const addedIndex = poolDraft.value.length - 1;
+  if (poolDraft.value.length >= 8) {
+    nextTick(() => {
+      poolInputRefs.value[addedIndex]?.focus?.();
+    });
+  }
 }
 
 function removePoolPhrase(index) {
@@ -1997,7 +2039,7 @@ onBeforeUnmount(() => {
             type="button"
             class="btn btn-sm"
             aria-label="关闭错误提示"
-            @click="actionError = ''; nextTick(() => previewBtnRef?.focus?.())"
+            @click="actionError = ''; restoreAfterActionError()"
           >
             关闭
           </button>
@@ -2035,6 +2077,7 @@ onBeforeUnmount(() => {
               }}</span>
             </button>
             <button
+              ref="saveBtnRef"
               type="submit"
               form="watch-settings-form"
               class="btn btn-primary"
@@ -2230,6 +2273,7 @@ onBeforeUnmount(() => {
                   :class="{ 'has-conflict': Boolean(detectPhraseConflict(row.text)) }"
                 >
                   <input
+                    :ref="(el) => setPoolInputRef(idx, el)"
                     v-model="row.text"
                     class="well-text-input"
                     maxlength="50"
@@ -2312,7 +2356,7 @@ onBeforeUnmount(() => {
             class="btn btn-icon-xs"
             aria-label="关闭通知"
             title="关闭"
-            @click="closeToast(t.id)"
+            @click="closeToast(t.id, $event)"
           >
             ×
           </button>
@@ -3032,6 +3076,12 @@ onBeforeUnmount(() => {
 .conflict-box strong {
   white-space: nowrap;
   flex-shrink: 0;
+}
+
+.conflict-box > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  flex: 1;
 }
 
 .conflict-box.hard-red {

@@ -227,7 +227,7 @@ public class CommentWatchModel {
         }
     }
 
-    private static boolean isRetryableTransportException(Exception e) {
+    static boolean isRetryableTransportException(Exception e) {
         if (e instanceof com.fasterxml.jackson.core.JsonProcessingException) {
             return false;
         }
@@ -527,10 +527,21 @@ public class CommentWatchModel {
             noMoreItems = true;
         }
         int[] braceStepBudget = { Math.max(8192, len * 4) };
+        int nextLt = text.indexOf('<', 0);
+        int nextFence = text.indexOf("```", 0);
+        int nextBrace = text.indexOf('{', 0);
         while (i < len) {
-            int nextLt = text.indexOf('<', i);
-            int nextFence = noMoreFence ? -1 : text.indexOf("```", i);
-            int nextBrace = text.indexOf('{', i);
+            if (nextLt >= 0 && nextLt < i) {
+                nextLt = text.indexOf('<', i);
+            }
+            if (noMoreFence) {
+                nextFence = -1;
+            } else if (nextFence >= 0 && nextFence < i) {
+                nextFence = text.indexOf("```", i);
+            }
+            if (nextBrace >= 0 && nextBrace < i) {
+                nextBrace = text.indexOf('{', i);
+            }
             int nextSpecial = minPositive(nextLt, nextFence, nextBrace);
             if (nextSpecial < 0) {
                 out.append(text, i, len);
@@ -728,16 +739,6 @@ public class CommentWatchModel {
             return text.length();
         }
         return (nl > pos && text.charAt(nl - 1) == '\r') ? nl - 1 : nl;
-    }
-
-    private static boolean isOnlyHorizontalWs(String text, int from, int to) {
-        for (int i = from; i < to; i++) {
-            char c = text.charAt(i);
-            if (c != ' ' && c != '\t') {
-                return false;
-            }
-        }
-        return true;
     }
 
     private static int[] findClosingFenceSpan(String text, int openingContentEnd) {

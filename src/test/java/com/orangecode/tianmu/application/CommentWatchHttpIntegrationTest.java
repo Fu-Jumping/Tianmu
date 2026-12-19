@@ -87,15 +87,17 @@ class CommentWatchHttpIntegrationTest {
             new org.springframework.core.io.FileSystemResource("deploy/site/business-schema.sql"),
             new org.springframework.core.io.FileSystemResource("deploy/site/migrations/20261108_feedback_reactions.sql"))
             .execute(java.util.Objects.requireNonNull(db.getDataSource()));
-        db.update("INSERT INTO user(user_id,nickname,role) VALUES(1,'creator','user'),(2,'viewer','user'),(99,'admin','admin')");
-        LocalDateTime cstNow = LocalDateTime.now(java.time.ZoneId.of("Asia/Shanghai")).truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
-        db.update("INSERT INTO video(video_id,user_id,title,status,create_time,update_time) VALUES(10,1,'test',2,?,?)", cstNow, cstNow);
-        db.update("INSERT INTO video_stats(video_id,comment_count) VALUES(10,0)");
-        System.setProperty("tianmu.jwt.secret-base64", Base64.getEncoder().encodeToString(new byte[32]));
-        String author = JwtUtil.generate("1"), viewer = JwtUtil.generate("2"), admin = JwtUtil.generate("99");
-        redis.opsForValue().set("1", author);
-        redis.opsForValue().set("2", viewer);
-        redis.opsForValue().set("99", admin);
+        String prevJwtSecret = System.getProperty("tianmu.jwt.secret-base64");
+        try {
+            db.update("INSERT INTO user(user_id,nickname,role) VALUES(1,'creator','user'),(2,'viewer','user'),(99,'admin','admin')");
+            LocalDateTime cstNow = LocalDateTime.now(java.time.ZoneId.of("Asia/Shanghai")).truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+            db.update("INSERT INTO video(video_id,user_id,title,status,create_time,update_time) VALUES(10,1,'test',2,?,?)", cstNow, cstNow);
+            db.update("INSERT INTO video_stats(video_id,comment_count) VALUES(10,0)");
+            System.setProperty("tianmu.jwt.secret-base64", Base64.getEncoder().encodeToString(new byte[32]));
+            String author = JwtUtil.generate("1"), viewer = JwtUtil.generate("2"), admin = JwtUtil.generate("99");
+            redis.opsForValue().set("1", author);
+            redis.opsForValue().set("2", viewer);
+            redis.opsForValue().set("99", admin);
         mvc.perform(put("/creator/videos/10/comment-watch").header("Authorization", author)
                 .contentType("application/json").content("{\"enabled\":true}"))
             .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(200));
@@ -203,9 +205,31 @@ class CommentWatchHttpIntegrationTest {
             .andExpect(jsonPath("$.data.dismissedCount").value(0));
         mvc.perform(post("/creator/videos/10/comment-watch/items/" + comment + "/archive").header("Authorization", author))
             .andExpect(jsonPath("$.code").value(50001));
-        mvc.perform(post("/creator/videos/10/comment-watch/batch-undo").header("Authorization", author)
-                .contentType("application/json").content("{\"commentIds\":[\"" + comment + "\"],\"opType\":\"approve\"}"))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.alreadySentCount").value(1));
+            mvc.perform(post("/creator/videos/10/comment-watch/batch-undo").header("Authorization", author)
+                    .contentType("application/json").content("{\"commentIds\":[\"" + comment + "\"],\"opType\":\"approve\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.alreadySentCount").value(1));
+        } finally {
+            if (prevJwtSecret == null) {
+                System.clearProperty("tianmu.jwt.secret-base64");
+            } else {
+                System.setProperty("tianmu.jwt.secret-base64", prevJwtSecret);
+            }
+            try {
+                redis.delete(java.util.List.of("1", "2", "99"));
+            } catch (Exception ignored) {
+                // ignore Redis cleanup errors during teardown
+            }
+            for (String table : java.util.List.of(
+                "comment_watch_usage_log", "comment_watch_item", "comment_watch_plan",
+                "comment_watch_creator_config", "feedback_reaction", "comment",
+                "video_stats", "video", "user")) {
+                try {
+                    db.update("DELETE FROM " + table);
+                } catch (Exception ignored) {
+                    // ignore missing optional table during teardown
+                }
+            }
+        }
     }
 }

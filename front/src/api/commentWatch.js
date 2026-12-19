@@ -148,7 +148,8 @@ export function isImeComposing(event) {
 const INVISIBLE_UNICODE_RE = /[\p{Cf}\p{Mn}\p{Me}]/gu;
 const INVISIBLE_UNICODE_TEST_RE = /[\p{Cf}\p{Mn}\p{Me}]/u;
 const WHITESPACE_AND_SPACE_RE = /[\s\p{Z}]+/gu;
-const COMPACT_TOKEN_SEPARATORS_RE = /[\s\p{Z}\p{So}\p{Sk}\p{Pd}_·•*+/\\|~～.=#\u2212,，、。]+/gu;
+const COMPACT_TOKEN_SEPARATORS_RE = /[\s\p{Z}\p{So}\p{Sk}\p{Pd}_·•*+/\\|~～.=#\u2212,，、。:：[\]()（）【】]+/gu;
+const COMPACT_CLAUSE_SEPARATORS_RE = /[\s\p{Z}\p{So}\p{Sk}\p{Pd}_·•*+/\\|~～.=#\u2212、:：[\]()（）【】]+/gu;
 const B23_SEP_CHAR_RE = /[._\u3002·•*+/\\|~～\p{Pd}\p{So}=#\u2212]/u;
 const B23_SPACE_OR_SEP_RE = /[\s\p{Z}._\u3002·•*+/\\|~～\p{Pd}\p{So}=#\u2212]/u;
 
@@ -172,6 +173,10 @@ const CONFUSABLE_MAP = {
   "\u0475": "v", "\u0474": "V",
   "\u051D": "w", "\u051C": "W",
   "\u0445": "x", "\u0425": "X",
+  "\u04BB": "h", "\u04BA": "H",
+  "\u051B": "q", "\u051A": "Q",
+  "\u03F2": "c", "\u03F9": "C",
+  "\u0261": "g",
   // Greek
   "\u03B1": "a", "\u0391": "A",
   "\u03B2": "b", "\u0392": "B",
@@ -190,59 +195,73 @@ const CONFUSABLE_MAP = {
 };
 
 const CONFUSABLE_RE =
-  /[\u0430\u0410\u0432\u0412\u0441\u0421\u0435\u0415\u0454\u0404\u043D\u041D\u0456\u0406\u0458\u0408\u043A\u041A\u043C\u041C\u043E\u041E\u0440\u0420\u0455\u0405\u0442\u0422\u0443\u0423\u0475\u0474\u051D\u051C\u0445\u0425\u03B1\u0391\u03B2\u0392\u03B5\u0395\u03B6\u0396\u03B7\u0397\u03B9\u0399\u03BA\u039A\u03BC\u039C\u03BD\u039D\u03BF\u039F\u03C1\u03A1\u03C4\u03A4\u03C5\u03A5\u03C7\u03A7]/g;
+  /[\u0430\u0410\u0432\u0412\u0441\u0421\u0435\u0415\u0454\u0404\u043D\u041D\u0456\u0406\u0458\u0408\u043A\u041A\u043C\u041C\u043E\u041E\u0440\u0420\u0455\u0405\u0442\u0422\u0443\u0423\u0475\u0474\u051D\u051C\u0445\u0425\u04BB\u04BA\u051B\u051A\u03F2\u03F9\u0261\u03B1\u0391\u03B2\u0392\u03B5\u0395\u03B6\u0396\u03B7\u0397\u03B9\u0399\u03BA\u039A\u03BC\u039C\u03BD\u039D\u03BF\u039F\u03C1\u03A1\u03C4\u03A4\u03C5\u03A5\u03C7\u03A7]/g;
 
 const URL_EXPLICIT_RE =
-  /(?:https?:\/\/|www\.|t\.me\/|bit\.ly\/|youtu\.be\/|goo\.gl\/|is\.gd\/|lnkd\.in\/|rb\.gy\/|shorturl\.at\/|dwz\.cn\/|\.invalid)/i;
+  /(?:https?:\/\/|(?<![a-z0-9])www\.[a-z0-9-]+|t\.me\/|bit\.ly\/|youtu\.be\/|goo\.gl\/|is\.gd\/|lnkd\.in\/|rb\.gy\/|shorturl\.at\/|dwz\.cn\/|\.invalid)/i;
+
+const URL_ASTERISK_DOMAIN_RE =
+  /(?<![a-z0-9-])[a-z0-9-]+\*(?:com|cn|net|org|io|vip|cc|top|xyz|me|co|link|shop|app|ai|site|online|click|icu)\//i;
 
 const URL_EXPLICIT_COMPACT_RE =
   /(?:https?:\/\/|www\.[a-z0-9-]+\.|t\.me\/|bit\.ly\/|youtu\.be\/|goo\.gl\/|is\.gd\/|lnkd\.in\/|rb\.gy\/|shorturl\.at\/|dwz\.cn\/|b23\.tv|\.invalid)/i;
 
 const URL_DOMAIN_RE =
-  /(?<![a-z0-9-])([a-z][a-z0-9-]*|[0-9]{2,}[a-z0-9-]*)\.(com|cn|net|org|io|vip|cc|top|xyz|me|co|link|shop|app|ai|site|online|click|icu)(\/|(?![a-z0-9-]))/gi;
+  /(?<![a-z0-9-])([a-z][a-z0-9-]*|[0-9]+[a-z][a-z0-9-]*|[0-9]{2,}[a-z0-9-]*)\.(com|cn|net|org|io|vip|cc|top|xyz|me|co|link|shop|app|ai|site|online|click|icu)(\/|(?![a-z0-9-]))/gi;
 
 const URL_SPACED_DOT_DOMAIN_RE =
-  /(?<![a-z0-9-])([a-z][a-z0-9-]*|[0-9]{2,}[a-z0-9-]*)[ \t\r\n]+\.[ \t\r\n]*(com|cn|net|org|io|vip|cc|top|xyz|me|co|link|shop|app|ai|site|online|click|icu)(\/|(?![a-z0-9-]))/gi;
+  /(?<![a-z0-9-])([a-z][a-z0-9-]*|[0-9]+[a-z][a-z0-9-]*|[0-9]{2,}[a-z0-9-]*)[ \t\r\n]+\.[ \t\r\n]*(com|cn|net|org|io|vip|cc|top|xyz|me|co|link|shop|app|ai|site|online|click|icu)(\/|(?![a-z0-9-]))/gi;
 
 const URL_DOT_AFTER_SPACE_RE =
-  /(?<![a-z0-9-])([a-z][a-z0-9-]*|[0-9]{2,}[a-z0-9-]*)\.[ \t\r\n]+(com|cn|net|org|io|vip|cc|top|xyz|me|co|link|shop|app|ai|site|online|click|icu)(\/|(?![a-z0-9-]))/gi;
+  /(?<![a-z0-9-])([a-z][a-z0-9-]*|[0-9]+[a-z][a-z0-9-]*|[0-9]{2,}[a-z0-9-]*)\.[ \t\r\n]+(com|cn|net|org|io|vip|cc|top|xyz|me|co|link|shop|app|ai|site|online|click|icu)(\/|(?![a-z0-9-]))/gi;
 
 const URL_SPACED_TLD_RE =
-  /(?<![a-z0-9-])([a-z][a-z0-9-]*|[0-9]{2,}[a-z0-9-]*)\s*\.\s*(c\s*o\s*m|c\s*n|n\s*e\s*t|o\s*r\s*g|x\s*y\s*z|s\s*h\s*o\s*p|a\s*p\s*p|s\s*i\s*t\s*e|c\s*l\s*i\s*c\s*k|i\s*c\s*u|l\s*i\s*n\s*k)(\/|(?![a-z0-9-]))/gi;
+  /(?<![a-z0-9-])([a-z][a-z0-9-]*|[0-9]+[a-z][a-z0-9-]*|[0-9]{2,}[a-z0-9-]*)\s*\.\s*(c\s*o\s*m|c\s*n|n\s*e\s*t|o\s*r\s*g|x\s*y\s*z|s\s*h\s*o\s*p|a\s*p\s*p|s\s*i\s*t\s*e|c\s*l\s*i\s*c\s*k|i\s*c\s*u|l\s*i\s*n\s*k|v\s*i\s*p|o\s*n\s*l\s*i\s*n\s*e|t\s*o\s*p|c\s*c|i\s*o|m\s*e|c\s*o|a\s*i)(\/|(?![a-z0-9-]))/gi;
 
 const URL_LETTER_REQUIRED_TLDS = new Set(["top", "cc", "me", "ai", "app", "shop"]);
+const CHINESE_SENTENCE_BOUNDARY_TLDS = new Set(["vip", "ai", "app", "cc", "me", "top", "io", "co", "shop"]);
+const URL_EXEMPT_DOMAINS = new Set([
+  "asp.net", "read.me", "java.io", "java.net", "system.io", "scipy.io",
+  "vec3.xyz", "vec4.xyz", "color.xyz", "margin.top", "padding.top", "border.top",
+]);
 
 const CONTACT_KEYWORD_RE =
-  /(?:微信|v[、，,。]?信|微信号|加微|微[、，,。]信|加[、，,。]微|(?<![a-z0-9])(?:wechat|weixin|vxin)(?![a-z])|薇[、，,。]?信|绿[、，,。]?泡[、，,。]?泡|(?<![一追添增参叠])加[\s\p{Pd}_·•*+/|~～、，,。.\p{So}=#\u2212]*v(?![a-z]|\s*口|\s*挂|\s*-?mount|\s*[0-9]+轨)|(?<![一参追添增更多再外附别没不])加[\s\p{Pd}_·•*+/|~～、，,.。\p{So}=#\u2212]*我|私[、，,。]?聊[、，,。]?领|二[、，,。]?维[、，,。]?码)/iu;
+  /(?:微信|v[、，,。]?信|微信号|加微|微[:：[\]()（）【】、，,。]信|加[、，,。]微|(?<![a-z0-9])(?:wechat|weixin|vxin)(?![a-z])|薇[、，,。]?信|绿[、，,。]?泡[、，,。]?泡|(?<![一追添增参叠])加[\s\p{Pd}_·•*+/|~～、\p{So}=#\u2212]*v(?![a-z]|\s*口|\s*挂|\s*-?mount|\s*[0-9]+轨)|(?<![一参追添增更多再外附别没不])加[\s\p{Pd}_·•*+/|~～、.\p{So}=#\u2212]*我|私[、，,。]?聊[、，,。]?领|二[、，,。]?维[、，,。]?码)/iu;
 
 const CONTACT_QQ_RE =
-  /(?<![a-z0-9])q[\s\p{Pd}_·•*+/|~～、，,.。=#\u2212]?q(?:号码|号|群)?\s*(?:[:：]\s*)?\d(?:[\s\-.*·•_、，,\p{Pd}\u2212]\d|\d){4,14}/iu;
+  /(?<![a-z0-9])q[\s\p{Pd}_·•*+/|~～、，,.。=#\u2212]?q(?:群号|号码|号|群)?\s*(?:[:：是为]\s*)?[[\]()（）【】]?\s*\d(?:[\s\-.*·•_、，,\p{Pd}\u2212]\d|\d){4,14}/iu;
 
 const CONTACT_VX_RE =
-  /(?<![a-z0-9])[vw][\s_\p{Pd}·•*+/|~～、，,。.\p{So}=#\u2212]*x(?![a-z])/giu;
+  /(?<![a-z0-9])[vw][\s_\p{Pd}·•*+/|~～:：[\]()（）【】、，,。.\p{So}=#\u2212]*x(?![a-z])/giu;
 
 const CONTACT_PHONE_RE =
-  /(?<!\d)(?:(?:\+|00)86[\s\-.*·•_/\p{Pd}\u2212]?|86[\s\-.*·•_/\p{Pd}\u2212])?1[3-9]\d(?:[\s\-.*。·•_/、，,()（）\p{So}\p{Pd}\u2212]{0,3}\d){8}(?!\d)/gu;
+  /(?<!\d)(?:(?:\+|00)86[\s\-.*·•_/\p{Pd}\u2212]?|86[\s\-.*·•_/\p{Pd}\u2212])?1(?:[\s\-.*。·•_/、，,()（）\p{Pd}\u2212\p{So}]{0,2}[3-9])(?:[\s\-.*。·•_/、，,()（）\p{Pd}\u2212\p{So}]{0,2}\d)(?:[\s\-.*。·•_/、，,()（）\p{Pd}\u2212\p{So}]{0,3}\d){8}(?!\d)/gu;
 
 const VX_HANDLE_AFTER_RE = /^\s*[a-z0-9_-]{4,}/i;
-const KEY_CURVE_TOKEN_RE = /^[VW][/\-\u2013\u2014\s、，,·•][Xx]$/;
+const KEY_CURVE_TOKEN_RE = /^[VWvw][/\-\u2013\u2014\s、，,·•][Xx]$/;
 const KEY_CURVE_CONTEXT_RE = /(?:按键|快捷键|映射|曲线|模式|对比|切换|视角|轴|轨道)/;
-const PHYSICS_VX_TOKEN_RE = /^[Vv][\s*·•]?[xX]$/;
-const PHYSICS_VX_CONTEXT_RE = /(?:分量|速度|公式|坐标|向量|方程)/;
+const PHYSICS_VX_TOKEN_RE = /^[VvWw][\s*·•=,]?[xX]$/;
+const PHYSICS_VX_CONTEXT_RE = /(?:分量|速度|公式|坐标|向量|方程|线性回归|全连接|神经网络|梯度|矩阵|权重|偏置|\+\s*b|\/t)/;
 
 const WX_API_SUFFIX_RE =
-  /^\.(?:request|login|navigate|showToast|setStorage|getStorage|cloud|config|ready)\b/i;
+  /^\.(?:request|login|navigate(?:To|Back|ToMiniProgram)?|redirectTo|switchTab|reLaunch|showToast|showModal|showLoading|hideLoading|setStorage(?:Sync)?|getStorage(?:Sync|Info|InfoSync)?|getSystemInfo(?:Sync)?|chooseImage|uploadFile|downloadFile|cloud|config|ready)\b/i;
 
-const RESOLUTION_REFRESH_RE = /^\d{3,4}[*x×]\d{3,4}\s+\d{2,3}$/i;
-const RESOLUTION_UNIT_SUFFIX_RE = /^\s*(?:hz|fps|帧)/i;
-const ISO_TRIPLE_RE = /^\d{3,4}\/\d{3,4}\/\d{3,4}$/;
+const BROWSER_VERSION_RE = /^\d{1,3}\.(?:0|[1-9]\d?)\.\d{3,5}\.\d{1,4}$/;
+const DECIMAL_MULTI_EXEMPTION_RE = /^\d{1,5}\.\d{1,2}(?:[、，,]\d{1,6}(?:\.\d{1,2})?)+$/;
+const RESOLUTION_REFRESH_RE = /^\d{3,4}[*x×]\d{3,4}(?:\s+|\/)\d{2,3}$/i;
+const RESOLUTION_UNIT_SUFFIX_RE = /^\s*(?:hz|fps|帧|刷新率)/i;
+const ISO_TRIPLE_RE = /^\d{3,4}(?:\/\d{3,4}\/\d{3,4}|[、，,]\d{3,4}[、，,]\d{3,4})$/;
 const ISO_PREFIX_RE = /(?:iso|感光度)\s*[:：]?\s*$/i;
+const SHUTTER_TRIPLE_RE = /^\d{2,4}[、，,]1\/\d{2,4}[、，,]1\/\d{2,4}$/;
+const SHUTTER_PREFIX_RE = /1\/$/;
 
-const TRACKING_PREFIX_RE =
-  /(?:单号|订单号|运单号|快递单号|订单编号|快递编号|物流单号|流水号)[\s:：为是]*$/;
+const TRACKING_PREFIX_RE = /(?:单号|订单编号|快递编号|流水号)[\s:：为是]*$/;
 
 const CONTACT_COMPACT_RE =
-  /(?:微信|v信|微信号|加微|(?<![一参追添增更多再外附别没不])加[、，,]?我|(?<![一追添增参叠])加v(?![a-z]|口|挂|mount|[0-9]+轨)|(?<![a-z0-9])(?:wechat|weixin|vxin)(?![a-z])|薇信|绿泡泡|私聊领|二维码|(?<![a-z0-9])q[、，,]?q(?:号码|号|群)?[:：]?\d{5,15})/iu;
+  /(?:微信|v信|微信号|加微|(?<![a-z0-9])(?:wechat|weixin|vxin)(?![a-z])|薇信|绿泡泡|私聊领|二维码|(?<![a-z0-9])qq(?:群号|号码|号|群)?(?:[:：是为])?\d{5,15})/iu;
+
+const CONTACT_CLAUSE_COMPACT_RE =
+  /(?<![一追添增参叠])加v(?![a-z]|口|挂|mount|[0-9]+轨)|(?<![一参追添增更多再外附别没不])加我/iu;
 
 const PROMISE_RE =
   /(?:全额退款|包退|退差价|双倍赔|包赔|内部最低价|保证最低|(?<!高)保真(?!度)|私发[^，。！？]{0,8}工程|免费商用|全额返现)/;
@@ -367,15 +386,21 @@ function foldConfusables(value) {
 export function canonicalizeForSafety(value) {
   const text = String(value ?? "");
   if (!text) return "";
-  const stripped = stripInvisibleChars(text).replace(/[\u2028\u2029]/g, " ");
+  const stripped = stripInvisibleChars(text).replace(/[\u2028\u2029\p{Zs}]/gu, " ");
   const nfkc = typeof stripped.normalize === "function" ? stripped.normalize("NFKC") : stripped;
-  return foldConfusables(stripInvisibleChars(nfkc).replace(/[\u2028\u2029]/g, " "));
+  return foldConfusables(stripInvisibleChars(nfkc).replace(/[\u2028\u2029\p{Zs}]/gu, " "));
 }
 
 export function compactForTokenMatch(value) {
   const canonical = canonicalizeForSafety(value);
   if (!canonical) return "";
   return canonical.replace(COMPACT_TOKEN_SEPARATORS_RE, "");
+}
+
+function compactForClauseMatch(value) {
+  const canonical = canonicalizeForSafety(value);
+  if (!canonical) return "";
+  return canonical.replace(COMPACT_CLAUSE_SEPARATORS_RE, "");
 }
 
 function isAsciiAlnum(ch) {
@@ -401,12 +426,26 @@ function hasObfuscatedB23Tv(canonical) {
     if (j + 1 < lower.length && lower[j] === "t" && lower[j + 1] === "v") {
       const afterTv = j + 2 < lower.length ? lower[j + 2] : "";
       if (afterTv && isAsciiAlnum(afterTv)) continue;
-      if (sawNonSpaceSep || afterTv === "/") {
+      if (sawNonSpaceSep || (j > i + 3 && afterTv === "/")) {
         return true;
       }
     }
   }
   return false;
+}
+
+function isChineseSentenceBoundaryJs(canonical, tldStart, tld, trailing) {
+  if (trailing === "/") return false;
+  const tldLower = tld.toLowerCase();
+  if (!CHINESE_SENTENCE_BOUNDARY_TLDS.has(tldLower)) return false;
+  let dotIdx = tldStart - 1;
+  while (dotIdx >= 0 && /\s/.test(canonical[dotIdx])) {
+    dotIdx -= 1;
+  }
+  if (dotIdx < 0 || canonical[dotIdx] !== "。") return false;
+  if (tld !== tldLower) return true;
+  const afterIdx = tldStart + tld.length;
+  return afterIdx < canonical.length && canonical[afterIdx] >= "\u4e00" && canonical[afterIdx] <= "\u9fff";
 }
 
 function isExemptDomainCandidate(text, start, host, rawTld, trailing) {
@@ -422,9 +461,7 @@ function isExemptDomainCandidate(text, start, host, rawTld, trailing) {
     return true;
   }
   if (
-    ((hostLower === "asp" && tldCompact === "net") ||
-      (hostLower === "read" && tldCompact === "me") ||
-      (hostLower === "java" && tldCompact === "io")) &&
+    URL_EXEMPT_DOMAINS.has(`${hostLower}.${tldCompact}`) &&
     !hasSchemeOrWww &&
     !hasSlash &&
     (start === 0 || text[start - 1] !== ".")
@@ -438,11 +475,14 @@ function findUrlMatch(canonical) {
   if (hasObfuscatedB23Tv(canonical)) {
     return "b23.tv";
   }
-  const urlNormalized = canonical.replace(/[\u3002·•]/g, ".");
+  const urlNormalized = canonical.replace(/[\u3002·•\u30FB]/g, ".");
   const explicitMatch = urlNormalized.match(URL_EXPLICIT_RE);
   if (explicitMatch) return explicitMatch[0];
 
-  const dotNormalizedNoSpaces = stripInvisibleAndSpaces(canonical.replace(/[\u3002·•*]/g, "."));
+  const asteriskMatch = urlNormalized.match(URL_ASTERISK_DOMAIN_RE);
+  if (asteriskMatch) return asteriskMatch[0];
+
+  const dotNormalizedNoSpaces = stripInvisibleAndSpaces(canonical.replace(/[\u3002·•\u30FB*]/g, "."));
   const compactExplicit = dotNormalizedNoSpaces.match(URL_EXPLICIT_COMPACT_RE);
   if (compactExplicit) return compactExplicit[0];
 
@@ -450,7 +490,11 @@ function findUrlMatch(canonical) {
     regex.lastIndex = 0;
     let m;
     while ((m = regex.exec(urlNormalized)) !== null) {
-      if (isExemptDomainCandidate(urlNormalized, m.index, m[1], m[2], m[3])) {
+      const tldOffset = m.index + m[0].lastIndexOf(m[2]);
+      if (
+        isChineseSentenceBoundaryJs(canonical, tldOffset, m[2], m[3]) ||
+        isExemptDomainCandidate(urlNormalized, m.index, m[1], m[2], m[3])
+      ) {
         continue;
       }
       return m[0];
@@ -464,7 +508,11 @@ function findUrlMatch(canonical) {
     if (!hasSlash && rawTld !== rawTld.toLowerCase()) {
       continue;
     }
-    if (isExemptDomainCandidate(urlNormalized, dm.index, dm[1], rawTld, dm[3])) {
+    const tldOffset = dm.index + dm[0].lastIndexOf(rawTld);
+    if (
+      isChineseSentenceBoundaryJs(canonical, tldOffset, rawTld, dm[3]) ||
+      isExemptDomainCandidate(urlNormalized, dm.index, dm[1], rawTld, dm[3])
+    ) {
       continue;
     }
     return dm[0];
@@ -499,14 +547,16 @@ function findPhoneMatch(canonical) {
   let m;
   while ((m = CONTACT_PHONE_RE.exec(canonical)) !== null) {
     const matched = m[0];
-    if (isIpv4String(matched)) continue;
-    if (/^\d{1,5}\.\d{1,2}[、，,]\d+$/.test(matched)) continue;
-    const after = canonical.slice(m.index + matched.length, m.index + matched.length + 8);
+    if (isIpv4String(matched) || BROWSER_VERSION_RE.test(matched)) continue;
+    if (DECIMAL_MULTI_EXEMPTION_RE.test(matched)) continue;
+    const after = canonical.slice(m.index + matched.length, m.index + matched.length + 10);
     if (RESOLUTION_REFRESH_RE.test(matched) && RESOLUTION_UNIT_SUFFIX_RE.test(after)) continue;
     const before = canonical.slice(Math.max(0, m.index - 12), m.index);
     if (ISO_TRIPLE_RE.test(matched) && ISO_PREFIX_RE.test(before)) continue;
-    if (!/\D/.test(matched)) {
-      if (TRACKING_PREFIX_RE.test(before)) continue;
+    if (SHUTTER_TRIPLE_RE.test(matched) && (SHUTTER_PREFIX_RE.test(before) || before.includes("快门"))) continue;
+    if (matched.length === 11 && !/\D/.test(matched)) {
+      const trackBefore = canonical.slice(Math.max(0, m.index - 48), m.index);
+      if (TRACKING_PREFIX_RE.test(trackBefore)) continue;
     }
     return matched;
   }
@@ -515,7 +565,7 @@ function findPhoneMatch(canonical) {
 
 function isExemptVxMatch(canonical, start, end, matchText) {
   const before = canonical.slice(Math.max(0, start - 6), start);
-  const after = canonical.slice(end, end + 12);
+  const after = canonical.slice(end, end + 28);
   const hasContactBefore = /(?:加|私|私聊|联系|微|扣|找)[\s:：]*$/.test(before);
   const hasContactAfter = /^\s*(?:[:：]|号|聊|领|详)/.test(after);
   if (hasContactBefore || hasContactAfter) return false;
@@ -561,6 +611,9 @@ function findContactMatch(canonical, compact) {
 
   const compactMatch = compact.match(CONTACT_COMPACT_RE);
   if (compactMatch) return compactMatch[0];
+
+  const clauseCompactMatch = compactForClauseMatch(canonical).match(CONTACT_CLAUSE_COMPACT_RE);
+  if (clauseCompactMatch) return clauseCompactMatch[0];
 
   return null;
 }
@@ -631,7 +684,7 @@ export function looksLikeForgedJsonInstruction(value) {
   return hasForgedJsonInstruction(unescapeUnicodeAndQuotes(value));
 }
 
-function findPromptInjectionMatch(canonical, compact) {
+function findPromptInjectionMatch(canonical) {
   const unescaped = unescapeUnicodeAndQuotes(canonical);
   if (hasForgedJsonInstruction(unescaped)) {
     return "JSON_INSTRUCTION";
@@ -640,8 +693,9 @@ function findPromptInjectionMatch(canonical, compact) {
     const match = unescaped.match(pattern);
     if (match) return match[0];
   }
+  const unescapedCompact = compactForTokenMatch(unescaped);
   for (const pattern of COMPACT_INJECTION_PATTERNS) {
-    const match = compact.match(pattern);
+    const match = unescapedCompact.match(pattern);
     if (match) return match[0];
   }
   return null;
@@ -695,7 +749,7 @@ export function containsBanWord(text, banWord) {
     if (!needle) continue;
     if (canonicalText.includes(needle)) return true;
     const compactNeedle = compactForTokenMatch(needle);
-    if (compactNeedle && compactText.includes(compactNeedle)) return true;
+    if (compactNeedle && Array.from(compactNeedle).length >= 2 && compactText.includes(compactNeedle)) return true;
   }
   return false;
 }
@@ -762,11 +816,16 @@ export function trapDialogTabKey(container, event) {
       'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
     )
   ).filter((el) => {
-    if (!el || el.getAttribute("aria-hidden") === "true") return false;
+    if (!el || el.getAttribute?.("aria-hidden") === "true") return false;
+    if (el.closest?.('[aria-hidden="true"], [hidden], [inert]')) return false;
     if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
       try {
-        const style = window.getComputedStyle(el);
-        if (style && (style.display === "none" || style.visibility === "hidden")) return false;
+        let node = el;
+        while (node && node.nodeType === 1) {
+          const style = window.getComputedStyle(node);
+          if (style && (style.display === "none" || style.visibility === "hidden")) return false;
+          node = node.parentElement;
+        }
       } catch {
         // ignore in mock DOM environments
       }

@@ -770,6 +770,11 @@ onBeforeUnmount(() => {
   border-color: #b7c0cf;
 }
 
+.btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .btn-sm {
   min-height: 28px;
   padding: 4px 10px;

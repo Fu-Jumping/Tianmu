@@ -182,6 +182,7 @@ let loadSeq = 0;
 let pollTimer = null;
 let tickTimer = null;
 let hadActiveServerBatches = false;
+let pendingDeliveryPollUntil = 0;
 let lastHourMinuteTick = Date.now();
 let unsubscribeWatch = null;
 
@@ -646,22 +647,42 @@ function pushReceiptToast(text, kind = "receipt") {
   receiptToastTimers.set(id, timer);
 }
 
-function closeReceiptToast(id) {
+function restoreFocusAfterToastClose(event) {
+  nextTick(() => {
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    if (active && active !== document.body && active !== event?.currentTarget) {
+      return;
+    }
+    if (drawerOpen.value && drawerPanelRef.value) {
+      const target = drawerPanelRef.value.querySelector?.("button:not([disabled]), input:not([disabled]), textarea:not([disabled])");
+      if (target?.focus) {
+        target.focus();
+        return;
+      }
+    }
+    const idx = QUEUE_TABS.findIndex((q) => q.id === activeQueue.value);
+    (idx >= 0 ? queueBtnRefs.value[idx] : queueBtnRefs.value[0])?.focus?.();
+  });
+}
+
+function closeReceiptToast(id, event) {
   clearTimeout(receiptToastTimers.get(id));
   receiptToastTimers.delete(id);
   receiptToasts.value = receiptToasts.value.filter((t) => t.id !== id);
+  if (event) restoreFocusAfterToastClose(event);
 }
 
 function clearErrorToasts() {
   errorToasts.value = [];
 }
 
-function closeErrorToast(id) {
+function closeErrorToast(id, event) {
   const target = errorToasts.value.find((t) => t.id === id);
   errorToasts.value = errorToasts.value.filter((t) => t.id !== id);
   if (target && actionError.value === target.text) {
     actionError.value = "";
   }
+  if (event) restoreFocusAfterToastClose(event);
 }
 
 function dismissActionErrorBanner() {
@@ -700,12 +721,14 @@ function pushDismissUndoToast(commentIds, labelCount) {
   livePoliteAnnouncement.value = `已忽略 ${count} 条记录，10 秒内可撤销`;
 }
 
-function closeDismissUndoToast(id) {
+function closeDismissUndoToast(id, event) {
   dismissUndoToasts.value = dismissUndoToasts.value.filter((t) => t.id !== id);
+  if (event) restoreFocusAfterToastClose(event);
 }
 
-function closeBatchToast(batchKey) {
+function closeBatchToast(batchKey, event) {
   closedBatchKeys.add(String(batchKey));
+  if (event) restoreFocusAfterToastClose(event);
 }
 
 async function load(targetSession = session, quiet = false, notifyOnPollChange = false) {
@@ -1238,7 +1261,7 @@ function drawerSampleReason(sample) {
   return "→ 转人工处理";
 }
 
-function syncDrawerMetaSilently(current) {
+function syncDrawerMetaSilently(current, topic = "") {
   if (
     !current ||
     !drawerOpen.value ||
@@ -1269,6 +1292,8 @@ function syncDrawerMetaSilently(current) {
         return;
       }
       const meta = syncRes.data;
+      const prevAccountChars = drawerAccountPromptChars.value;
+      const prevAccountHasBiz = drawerAccountHasBizPromo.value;
       if (!drawerDirty.value && drawerEditSeq === openEditSeq) {
         const prevStance = drawerForm.videoStance;
         const prevNote = drawerForm.videoContextNote;
@@ -1277,7 +1302,10 @@ function syncDrawerMetaSilently(current) {
         const formChanged =
           drawerForm.videoStance !== prevStance ||
           drawerForm.videoContextNote !== prevNote ||
-          JSON.stringify(drawerForm.videoBanWords) !== prevBans;
+          JSON.stringify(drawerForm.videoBanWords) !== prevBans ||
+          topic === "config" ||
+          drawerAccountPromptChars.value !== prevAccountChars ||
+          drawerAccountHasBizPromo.value !== prevAccountHasBiz;
         if (formChanged && drawerPreviewVisible.value) {
           drawerPreviewStale.value = true;
         }
@@ -1297,6 +1325,14 @@ function syncDrawerMetaSilently(current) {
           Boolean(meta.accountHasBizPromo) ||
           (Array.isArray(meta.conflicts) &&
             meta.conflicts.some((c) => c?.code === "CONFLICT_1_COLLAB_VS_BIZ_PACK"));
+      }
+      if (
+        drawerPreviewVisible.value &&
+        (topic === "config" ||
+          drawerAccountPromptChars.value !== prevAccountChars ||
+          drawerAccountHasBizPromo.value !== prevAccountHasBiz)
+      ) {
+        drawerPreviewStale.value = true;
       }
       if (typeof meta.previewRemainingToday === "number") {
         drawerPreviewRemaining.value = meta.previewRemainingToday;
@@ -1629,6 +1665,7 @@ async function sendSingleItem(item) {
     selectedDraftIds.delete(cid);
     uncheckOverrideIds.delete(cid);
     pushReceiptToast(`已提交对「${item.authorNickname || "观众"}」的回复`);
+    pendingDeliveryPollUntil = Date.now() + 90000;
     emitWatchUpdate();
     await load(current);
     clearErrorToasts();
@@ -1664,6 +1701,7 @@ async function retryFailedItem(item) {
     if (session !== current) return;
     delete edits[cid];
     pushReceiptToast(`已重新提交「${item.authorNickname || "观众"}」的回复`);
+    pendingDeliveryPollUntil = Date.now() + 90000;
     emitWatchUpdate();
     await load(current);
     clearErrorToasts();
@@ -1903,6 +1941,9 @@ async function confirmBatchApprove() {
         hadActiveServerBatches = liveBatches.value.length > 0;
       }
     }
+    if (Number(result.queuedCount) > 0) {
+      pendingDeliveryPollUntil = Date.now() + 90000;
+    }
     emitWatchUpdate();
     await load(current);
     nextTick(() => {
@@ -1917,6 +1958,13 @@ async function confirmBatchApprove() {
       reportActionError(extractRequestError(failure, "批量发送失败，请重试"));
       emitWatchUpdate();
       await load(current, true);
+      nextTick(() => {
+        const idx = QUEUE_TABS.findIndex((q) => q.id === activeQueue.value);
+        const target = idx >= 0 ? queueBtnRefs.value[idx] : queueBtnRefs.value[0];
+        if (typeof document !== "undefined" && (!document.activeElement || document.activeElement === document.body)) {
+          target?.focus?.();
+        }
+      });
     }
   } finally {
     if (session === current) saving.value = false;
@@ -2060,10 +2108,15 @@ function handleDocumentFocusIn(event) {
 
 function isVisibleFocusable(el) {
   if (!el || el.getAttribute?.("aria-hidden") === "true") return false;
+  if (el.closest?.('[aria-hidden="true"], [hidden], [inert]')) return false;
   if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
     try {
-      const style = window.getComputedStyle(el);
-      if (style && (style.display === "none" || style.visibility === "hidden")) return false;
+      let node = el;
+      while (node && node.nodeType === 1) {
+        const style = window.getComputedStyle(node);
+        if (style && (style.display === "none" || style.visibility === "hidden")) return false;
+        node = node.parentElement;
+      }
     } catch {
       // ignore in mock DOM environments
     }
@@ -2178,6 +2231,7 @@ watch(
     stopModalTriggerEl = null;
     drawerTriggerEl = null;
     hadActiveServerBatches = false;
+    pendingDeliveryPollUntil = 0;
     resetDrawerState();
     clearPageSelections();
     expandedReplyIds.clear();
@@ -2221,13 +2275,13 @@ watch(
 );
 
 onMounted(() => {
-  unsubscribeWatch = subscribeCommentWatchUpdates(() => {
+  unsubscribeWatch = subscribeCommentWatchUpdates((topic) => {
     if (selfEmittingWatchUpdate) return;
     if (session && !loading.value && !saving.value && !drawerSaving.value && undoingKeys.size === 0) {
       load(session, true, false);
     }
     if (session && drawerOpen.value && !drawerSaving.value && !drawerLoading.value) {
-      syncDrawerMetaSilently(session);
+      syncDrawerMetaSilently(session, topic);
     }
   });
   if (typeof document !== "undefined") {
@@ -2276,7 +2330,8 @@ onMounted(() => {
       (typeof document === "undefined" || !document.hidden) &&
       (data.value?.state === "ACTIVE" ||
         liveBatches.value.length > 0 ||
-        items.value.some((it) => it.state === "APPROVED"))
+        items.value.some((it) => it.state === "APPROVED") ||
+        Date.now() < pendingDeliveryPollUntil)
     ) {
       load(session, true, true);
     }
@@ -2294,6 +2349,7 @@ onBeforeUnmount(() => {
   session?.controller.abort();
   session?.loadController?.abort();
   session = null;
+  pendingDeliveryPollUntil = 0;
   queueBtnRefs.value = [];
   clearInterval(pollTimer);
   clearInterval(tickTimer);
@@ -3482,15 +3538,17 @@ onBeforeUnmount(() => {
               <span>账号已开启商务推广词包，本条视频已选品牌合作，保存后将放行客观合作说明（外链、微信号与自填禁答词仍 100% 拦截）。</span>
             </div>
 
-            <div
-              v-for="(c2Msg, c2Idx) in drawerServerConflict2Msgs"
-              :key="`c2-${c2Idx}`"
-              class="conflict-box soft-amber"
-              role="status"
-            >
-              <strong>提示：</strong>
-              <span>{{ c2Msg }}</span>
-            </div>
+            <template v-if="!drawerDirty">
+              <div
+                v-for="(c2Msg, c2Idx) in drawerServerConflict2Msgs"
+                :key="`c2-${c2Idx}`"
+                class="conflict-box soft-amber"
+                role="status"
+              >
+                <strong>提示：</strong>
+                <span>{{ c2Msg }}</span>
+              </div>
+            </template>
 
             <div v-if="drawerConflict3Message" class="conflict-box soft-amber" role="status">
               <strong>提示：</strong>
@@ -3639,7 +3697,7 @@ onBeforeUnmount(() => {
             class="btn btn-icon-xs toast-error-close"
             aria-label="关闭错误提示"
             title="关闭"
-            @click="closeErrorToast(eToast.id)"
+            @click="closeErrorToast(eToast.id, $event)"
           >
             ×
           </button>
@@ -3669,7 +3727,7 @@ onBeforeUnmount(() => {
               class="btn btn-icon-xs"
               aria-label="关闭通知"
               title="关闭"
-              @click="closeBatchToast(batch.batchKey)"
+              @click="closeBatchToast(batch.batchKey, $event)"
             >
               ×
             </button>
@@ -3700,7 +3758,7 @@ onBeforeUnmount(() => {
               class="btn btn-icon-xs"
               aria-label="关闭通知"
               title="关闭"
-              @click="closeDismissUndoToast(dToast.id)"
+              @click="closeDismissUndoToast(dToast.id, $event)"
             >
               ×
             </button>
@@ -3720,7 +3778,7 @@ onBeforeUnmount(() => {
             class="btn btn-icon-xs"
             aria-label="关闭通知"
             title="关闭"
-            @click="closeReceiptToast(rToast.id)"
+            @click="closeReceiptToast(rToast.id, $event)"
           >
             ×
           </button>
@@ -4961,6 +5019,12 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
+.conflict-box > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  flex: 1;
+}
+
 .conflict-box.hard-red {
   background: var(--red-soft);
   border: 1px solid var(--red-border);
@@ -5233,7 +5297,7 @@ onBeforeUnmount(() => {
 @media (max-width: 1080px) {
   .wb-toast-stack.drawer-shifted {
     transform: none;
-    top: 16px;
+    top: 76px;
     bottom: auto;
     z-index: 1210;
   }

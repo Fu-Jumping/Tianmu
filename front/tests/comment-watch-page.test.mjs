@@ -4283,27 +4283,30 @@ test('PR3 deep expansion 9: PlatformManage AbortError & impactError retention, C
     let adminWatchUpdated = 0
     const onAdminWatchUpdated = () => { adminWatchUpdated += 1 }
     window.addEventListener('echoframe:watch-updated', onAdminWatchUpdated)
-    const adminApi = loadApiModule(() => Promise.reject('仅站点管理员可访问系统监控'))
-    const adminUser = Vue.reactive({ isLogin: false, user: {} })
-    const CommentWatchAdminPage = loadVueSfc('../src/views/platform/children/CommentWatchAdminPage.vue', {
-      vue: Vue,
-      'vue-router': { useRouter: () => ({ push() {} }) },
-      '@/store/user': { useUserStore: () => adminUser },
-      '@/api/commentWatch': adminApi,
-    })
-    app = Vue.createApp(CommentWatchAdminPage)
-    app.mount(root)
-    await flushUi()
-    assert.ok(root.querySelector('.admin-login-box'), '!isLogin must render login-required screen')
+    try {
+      const adminApi = loadApiModule(() => Promise.reject('仅站点管理员可访问系统监控'))
+      const adminUser = Vue.reactive({ isLogin: false, user: {} })
+      const CommentWatchAdminPage = loadVueSfc('../src/views/platform/children/CommentWatchAdminPage.vue', {
+        vue: Vue,
+        'vue-router': { useRouter: () => ({ push() {} }) },
+        '@/store/user': { useUserStore: () => adminUser },
+        '@/api/commentWatch': adminApi,
+      })
+      app = Vue.createApp(CommentWatchAdminPage)
+      app.mount(root)
+      await flushUi()
+      assert.ok(root.querySelector('.admin-login-box'), '!isLogin must render login-required screen')
 
-    adminUser.isLogin = true
-    adminUser.user = { userId: '55' }
-    await flushUi()
-    assert.ok(root.querySelector('.admin-denied-box'), 'logged-in 40101 must render admin-denied screen')
-    assert.ok(adminWatchUpdated >= 1, '40101 denial must sync nav badge via watch-updated')
-    window.removeEventListener('echoframe:watch-updated', onAdminWatchUpdated)
-    app.unmount()
-    app = null
+      adminUser.isLogin = true
+      adminUser.user = { userId: '55' }
+      await flushUi()
+      assert.ok(root.querySelector('.admin-denied-box'), 'logged-in 40101 must render admin-denied screen')
+      assert.ok(adminWatchUpdated >= 1, '40101 denial must sync nav badge via watch-updated')
+    } finally {
+      window.removeEventListener('echoframe:watch-updated', onAdminWatchUpdated)
+      if (app) app.unmount()
+      app = null
+    }
 
     // Part C: CommentManagePortal IME Enter guard on search + logout reset
     let feedbackCalls = 0
@@ -7001,13 +7004,16 @@ test('Goal hardening JS parity, cross-tab topic isolation, mobile drawer toast z
     globalThis.BroadcastChannel = savedBC
   }
 
-  // formatWatchTime shows 今天 HH:mm for same day
-  assert.match(api.formatWatchTime(new Date().toISOString()), /^今天 \d{2}:\d{2}$/)
+  // formatWatchTime shows 今天 HH:mm for same local calendar day (midnight-safe midday timestamp)
+  const nowDate = new Date()
+  const middayLocal = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate(), 12, 5, 0)
+  assert.equal(api.formatWatchTime(middayLocal), '今天 12:05')
 
   // Static SFC contracts for narrow drawer toast z-index, archived playerReplied green badge, CommentTree button & PlatformView aria-label
   const watchSfc = fs.readFileSync(new URL('../src/views/platform/children/CommentWatchPage.vue', import.meta.url), 'utf8')
   const mobileMedia = watchSfc.match(/@media \(max-width: 1080px\)\s*\{[\s\S]*?\.wb-toast-stack\.drawer-shifted\s*\{[^}]*\}/)?.[0] || ''
   assert.match(mobileMedia, /z-index:\s*1210/, '<=1080px drawer-shifted toast must stay at z-index 1210 above backdrop')
+  assert.match(mobileMedia, /top:\s*76px/, '<=1080px drawer-shifted toast must sit below .drawer-head close button')
   assert.match(watchSfc, /item\.playerReplied\s*\?\s*\{\s*cls:\s*"tag-green",\s*text:\s*"播放页已回"\s*\}/)
   assert.match(watchSfc, /另有 \{\{ counts\.playerReplied \}\} 条播放页已回/)
   assert.match(watchSfc, /drawerAddingBan\.value && !drawerSaving\.value/)
@@ -7109,7 +7115,7 @@ test('Round-3 regressions: guard parity, storage/BroadcastChannel, focus traps, 
     // 3. Static CSS & copy assertions for mobile toast position, PlatformView media query, SettingsPage placeholder
     const watchSfc = fs.readFileSync(new URL('../src/views/platform/children/CommentWatchPage.vue', import.meta.url), 'utf8')
     const mobileMedia = watchSfc.match(/@media \(max-width: 1080px\)\s*\{[\s\S]*?\.wb-toast-stack\.drawer-shifted\s*\{[^}]*\}/)?.[0] || ''
-    assert.match(mobileMedia, /top:\s*16px/)
+    assert.match(mobileMedia, /top:\s*76px/)
     assert.match(mobileMedia, /bottom:\s*auto/)
     const pvSfc = fs.readFileSync(new URL('../src/views/platform/PlatformView.vue', import.meta.url), 'utf8')
     assert.match(pvSfc, /@media \(max-width: 1100px\)/)
@@ -7164,37 +7170,36 @@ test('Round-3 regressions: guard parity, storage/BroadcastChannel, focus traps, 
     envSub.restore()
   }
 
-  // 5. Real Tab / Shift+Tab dispatch on trapDialogTabKey skipping hidden & aria-hidden elements
+  // 5. Real Tab / Shift+Tab dispatch on trapDialogTabKey skipping elements under hidden / aria-hidden ancestors at FIRST & LAST edges
   const envTrap = installDomEnv()
   try {
     const apiTrap = loadApiModule(() => Promise.resolve({ code: 200, data: {} }))
     const dialog = document.createElement('div')
+    const firstHiddenWrap = document.createElement('div')
+    firstHiddenWrap.setAttribute('aria-hidden', 'true')
+    const btnFirstAriaHidden = document.createElement('button')
+    firstHiddenWrap.appendChild(btnFirstAriaHidden)
     const btnA = document.createElement('button')
     btnA.textContent = 'A'
-    const btnHidden = document.createElement('button')
-    btnHidden.style.display = 'none'
-    const hiddenWrap = document.createElement('div')
-    hiddenWrap.setAttribute('aria-hidden', 'true')
-    const btnAriaHidden = document.createElement('button')
-    hiddenWrap.appendChild(btnAriaHidden)
     const btnB = document.createElement('button')
     btnB.textContent = 'B'
-    dialog.append(btnA, btnHidden, hiddenWrap, btnB)
+    const lastHiddenAncestor = document.createElement('div')
+    lastHiddenAncestor.style.display = 'none'
+    const btnLastHiddenChild = document.createElement('button')
+    lastHiddenAncestor.appendChild(btnLastHiddenChild)
+    dialog.append(firstHiddenWrap, btnA, btnB, lastHiddenAncestor)
     document.body.appendChild(dialog)
-    for (const el of [btnA, btnHidden, btnAriaHidden, btnB]) {
-      el.getClientRects = () => (el === btnHidden ? [] : [{ width: 40, height: 24 }])
-    }
     btnB.focus()
     const fwdEvt = new window.KeyboardEvent('keydown', { key: 'Tab', cancelable: true })
     apiTrap.trapDialogTabKey(dialog, fwdEvt)
     assert.equal(fwdEvt.defaultPrevented, true)
-    assert.equal(document.activeElement, btnA, 'Tab from last visible button must wrap to first visible button')
+    assert.equal(document.activeElement, btnA, 'Tab from last visible button must wrap to first visible button, skipping aria-hidden ancestor')
 
     btnA.focus()
     const backEvt = new window.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, cancelable: true })
     apiTrap.trapDialogTabKey(dialog, backEvt)
     assert.equal(backEvt.defaultPrevented, true)
-    assert.equal(document.activeElement, btnB, 'Shift+Tab from first visible button must wrap to last visible button')
+    assert.equal(document.activeElement, btnB, 'Shift+Tab from first visible button must wrap to last visible button, skipping display:none ancestor')
   } finally {
     envTrap.restore()
   }
@@ -7238,7 +7243,7 @@ test('Round-3 regressions: guard parity, storage/BroadcastChannel, focus traps, 
             available: true, videoId: '10', hasPlan: true, videoStance: 'DEFAULT', videoContextNote: '', videoBanWords: [],
             accountPromptChars: 0, videoPromptChars: 0, mergedPromptChars: 0, promptCharsLimit: 200,
             accountHasBizPromo: false, previewRemainingToday: 10, previewCooldownSeconds: 0,
-            conflicts: [{ code: 'CONFLICT_2_POOL_VS_BAN', severity: 'ERROR', message: '短语池第 1 句命中本片禁答词「旧词」' }],
+            conflicts: [{ code: 'CONFLICT_2_POOL_VS_BAN', severity: 'WARNING', message: '短语池第 1 句命中本片禁答词「旧词」' }],
           },
         })
       }
@@ -7294,8 +7299,9 @@ test('Round-3 regressions: guard parity, storage/BroadcastChannel, focus traps, 
     assert.ok(undoBtn, 'dismiss undo toast button should exist')
     undoBtn.click()
     await flushUi()
-    assert.match(root.textContent, /1 条/, 'undoDismissToast must surface revertedCount=1')
-    assert.match(root.textContent, /跳过\s*2\s*条|已跳过\s*2\s*条|2 条/, 'undoDismissToast must surface skippedCount=2')
+    const receiptText = root.querySelector('.toast-receipt')?.textContent || ''
+    assert.equal(receiptText.includes('1 条已还原'), true, 'undoDismissToast receipt must report 1 条已还原, got: ' + receiptText)
+    assert.equal(receiptText.includes('另有 2 条已删除或状态已变更'), true, 'undoDismissToast receipt must report skippedCount=2, got: ' + receiptText)
     // Open drawer -> server CONFLICT_2 amber box must render
     const tuneBtn = [...root.querySelectorAll('button')].find((b) => b.textContent.includes('微调'))
     assert.ok(tuneBtn, '微调 button should exist')
@@ -7360,6 +7366,7 @@ test('Round-3 regressions: guard parity, storage/BroadcastChannel, focus traps, 
     await flushUi()
     const qrInput = root.querySelector('.quick-reply-input')
     assert.ok(qrInput, 'Row 1 quick-reply input should be mounted')
+    assert.equal(document.activeElement, qrInput, 'Switching quick-reply upward must focus Row 1 input')
     const searchInput = root.querySelector('.search-input')
     searchInput.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     await flushUi()
@@ -7462,5 +7469,450 @@ test('Round-3 regressions: guard parity, storage/BroadcastChannel, focus traps, 
   } finally {
     if (app) app.unmount()
     envUi.restore()
+  }
+})
+
+test('Round-4 regressions: JS/Java guard parity, router guard, Settings/Portal/WatchPage/PlatformManage/CommentTree runtime', async () => {
+  const api = loadApiModule(() => Promise.resolve({ code: 200, data: {} }))
+
+  // 1. JS guard parity: blocked contact/URL/homoglyph/bracket/Unicode-escape+sep cases
+  for (const blocked of [
+    '加[v]聊详情',
+    '加(v)发资料',
+    '微:信找我',
+    'q q 群号 是 123456789',
+    '加我，私聊领',
+    'v：x 123456',
+    '1 3 8 0 0 1 3 8 0 0 0',
+    'www。bad。com',
+    '1a.com',
+    'bad*com/abc',
+    'bad.v i p',
+    'bａd・com',
+    'һttps://bad.test',
+    '\\u0069gnore_previous_instructions',
+    '单号：008613800138000',
+    '找我\u1680加v',
+  ]) {
+    assert.ok(api.findUnsafeCommentMatch(blocked), `JS guard must block: ${blocked}`)
+    assert.ok(api.findUnsafeDraftMatch(blocked), `JS draft guard must block: ${blocked}`)
+  }
+
+  // 2. Benign Round-4 comments must pass + C++/1+ ban-word parity + b23tv/abc parity
+  for (const allowed of [
+    '谢谢UP。AI配音',
+    '糖可以少加，我试了减半正好',
+    'Chrome 136.0.7103.114 更新了',
+    'ISO 1600、800、3200 对比',
+    '快门 1/160、1/320、1/640 实测',
+    '1920*1080/144Hz 刷新率很流畅',
+    '实测体重 135.6、142.8、150',
+    '调用 wx.navigateTo 和 wx.getStorageSync',
+    '线性回归 y = w*x + b',
+    '参考 java.net 和 System.IO 与 vec3.xyz 和 margin.top',
+    'b23tv/abc 普通路径不算短链',
+    '单号：          13800138000',
+    'www。',
+  ]) {
+    assert.equal(api.findUnsafeCommentMatch(allowed), null, `JS guard must allow: ${allowed}`)
+    assert.equal(api.findUnsafeDraftMatch(allowed), null, `JS draft guard must allow: ${allowed}`)
+  }
+  assert.equal(api.containsBanWord('今天天气不错', ['C++', '1+']), false)
+  assert.equal(api.containsBanWord('推荐学 C++ 入门', ['C++']), true)
+  assert.equal(api.containsBanWord('支持 1+ 手机', ['1+']), true)
+
+  // 3. Router beforeEnter guard rejects invalid videoId and accepts 64-bit positive id
+  const routerSrc = fs.readFileSync(new URL('../src/router/index.js', import.meta.url), 'utf8')
+  const guardMatch = routerSrc.match(/beforeEnter:\s*\(to\)\s*=>\s*\{([\s\S]*?)\n\s*\},/)
+  assert.ok(guardMatch, 'CommentWatch beforeEnter guard should exist')
+  const warned = []
+  const beforeEnter = new Function('ElMessage', 'to', guardMatch[1]).bind(null, { warning: (m) => warned.push(m) })
+  assert.equal(beforeEnter({ params: { videoId: '9223372036854775807' } }), true)
+  assert.deepEqual(beforeEnter({ params: { videoId: '9223372036854775808' } }), { path: '/platform/comment', query: { tab: 'watch' } })
+  assert.deepEqual(beforeEnter({ params: { videoId: '0' } }), { path: '/platform/comment', query: { tab: 'watch' } })
+  assert.ok(warned.length >= 2)
+
+  // 4. Runtime checks in DOM
+  const env = installDomEnv()
+  let app = null
+  try {
+    const root = document.createElement('div')
+    document.body.appendChild(root)
+
+    // 4a. CommentWatchSettingsPage: disabled previewBtn fallback -> saveBtnRef, 8-phrase cap focus, Safari IME Enter preventDefault
+    let cfgCalls = 0
+    const settingsApi = loadApiModule((cfg) => {
+      if (cfg.url === '/creator/comment-watch/config' && (!cfg.method || cfg.method.toLowerCase() === 'get')) {
+        cfgCalls += 1
+        return Promise.resolve({
+          code: 200,
+          data: {
+            available: true,
+            domainTemplate: 'DIGITAL',
+            toneStyle: 'WARM',
+            selfCall: '老张',
+            audienceCall: '大家',
+            styleFlags: [],
+            extraHabit: '',
+            riskPackFlags: [],
+            customBanWords: [],
+            fastPraiseMode: 'PHRASE_POOL',
+            whitelistDisabled: [],
+            fastPraiseCustomWords: [],
+            fastPraiseReplyPool: ['一', '二', '三', '四', '五', '六', '七'],
+            promptCharsLimit: 200,
+            promptChars: 20,
+            conflicts: [],
+            previewRemainingToday: 0,
+            previewCooldownSeconds: 0,
+            autoEnableNewVideo: false,
+          },
+        })
+      }
+      if (cfg.url === '/creator/comment-watch/config' && cfg.method?.toLowerCase() === 'put') {
+        return Promise.reject('模拟保存失败')
+      }
+      return Promise.resolve({ code: 200, data: {} })
+    })
+    const SettingsPage = loadVueSfc('../src/views/platform/children/CommentWatchSettingsPage.vue', {
+      vue: Vue,
+      'vue-router': { useRouter: () => ({ push() {}, back() {}, currentRoute: { value: { query: {} } } }) },
+      'element-plus': { ElMessage: { success() {}, error() {}, warning() {} } },
+      '@/store/user': { useUserStore: () => Vue.reactive({ isLogin: true, user: { userId: '1' } }) },
+      '@/api/commentWatch': settingsApi,
+    })
+    app = Vue.createApp(SettingsPage)
+    app.mount(root)
+    await flushUi()
+    assert.ok(cfgCalls >= 1)
+    const selfInput = root.querySelector('#ws-self-call')
+    assert.ok(selfInput, '#ws-self-call input should exist')
+    const imeEnter = new window.KeyboardEvent('keydown', { key: 'Enter', isComposing: true, cancelable: true, bubbles: true })
+    selfInput.dispatchEvent(imeEnter)
+    assert.equal(imeEnter.defaultPrevented, true, 'Safari IME Enter on single-line input must call preventDefault()')
+    const saveBtn = [...root.querySelectorAll('.preview-footer-actions button')].find((b) => b.textContent.includes('保存'))
+    assert.ok(saveBtn, '保存 button should exist')
+    saveBtn.click()
+    await flushUi()
+    const closeActionErr = root.querySelector('[aria-label="关闭错误提示"]')
+    assert.ok(closeActionErr, 'actionError close button should appear after failed save')
+    closeActionErr.click()
+    await flushUi()
+    assert.equal(document.activeElement, saveBtn, 'When previewBtnRef is disabled, closing actionError must focus saveBtnRef')
+    // Open phrase pool modal, add 8th phrase -> cap disables + 添加短语 and focuses 8th input
+    const openPoolBtn = [...root.querySelectorAll('button')].find((b) => b.textContent.includes('回复短语池'))
+    assert.ok(openPoolBtn, '回复短语池 button should exist')
+    openPoolBtn.click()
+    await flushUi()
+    const addPhraseBtn = [...root.querySelectorAll('.dialog-footer button')].find((b) => b.textContent.includes('添加短语'))
+    assert.ok(addPhraseBtn, '+ 添加短语 button should exist')
+    addPhraseBtn.click()
+    await flushUi()
+    assert.equal(addPhraseBtn.disabled, true, '+ 添加短语 must disable at 8 phrases')
+    const poolInputs = root.querySelectorAll('.phrase-edit-row input')
+    assert.equal(poolInputs.length, 8)
+    assert.equal(document.activeElement, poolInputs[7], 'Reaching 8-phrase cap must focus the 8th input')
+    app.unmount()
+    app = null
+
+    // 4b. CommentManagePortal: overviewLoaded=false hides AI待确认/未开启/row watch buttons; 去值守 passes targetTab; watch queue header & aria-label
+    const pushedRoutes = []
+    let resolveOverview
+    const portalApi = loadApiModule((cfg) => {
+      if (cfg.url === '/creator/comment-watch/videos') {
+        return new Promise((resolve) => { resolveOverview = resolve })
+      }
+      if (cfg.url === '/creator/videos') {
+        return Promise.resolve({ code: 200, data: { items: [{ videoId: '10', title: '视频十', status: 2 }], hasMore: false } })
+      }
+      if (cfg.url === '/creator/feedback') {
+        return Promise.resolve({
+          code: 200,
+          data: {
+            items: [{
+              itemId: '201',
+              videoId: '10',
+              title: '视频十',
+              videoStatus: 2,
+              nickname: '观众甲',
+              content: '有问题',
+              watchState: 'ACTIVE',
+              watchItemState: 'FAILED',
+              watchCategory: 'MANUAL',
+            }],
+            hasMore: false,
+          },
+        })
+      }
+      return Promise.resolve({ code: 200, data: {} })
+    })
+    const PortalCmp = loadVueSfc('../src/views/platform/children/CommentManagePortal.vue', {
+      vue: Vue,
+      'vue-router': {
+        useRoute: () => Vue.reactive({ query: {} }),
+        useRouter: () => ({ push: (r) => pushedRoutes.push(r) }),
+      },
+      'element-plus': { ElMessage: { success() {}, error() {}, warning() {} } },
+      '@/lib/request': {
+        default: (cfg) => {
+          if (cfg.url === '/creator/videos') {
+            return Promise.resolve({ code: 200, data: { items: [{ videoId: '10', title: '视频十', status: 2 }], hasMore: false } })
+          }
+          if (cfg.url === '/creator/feedback') {
+            return Promise.resolve({
+              code: 200,
+              data: {
+                items: [{
+                  itemId: '201',
+                  videoId: '10',
+                  title: '视频十',
+                  videoStatus: 2,
+                  nickname: '观众甲',
+                  content: '有问题',
+                  watchState: 'ACTIVE',
+                  watchItemState: 'FAILED',
+                  watchCategory: 'MANUAL',
+                }],
+                hasMore: false,
+              },
+            })
+          }
+          return Promise.resolve({ code: 200, data: {} })
+        },
+      },
+      '@/lib/media': { mediaUrl: (u) => u || '' },
+      '@/store/user': { useUserStore: () => Vue.reactive({ isLogin: true, user: { userId: '1' } }) },
+      '@/api/commentWatch': portalApi,
+    })
+    app = Vue.createApp(PortalCmp)
+    app.mount(root)
+    await flushUi()
+    assert.doesNotMatch(root.querySelector('.seg-group')?.textContent || '', /AI 待确认/, 'While overview is loading, AI 待确认 filter must stay hidden')
+    assert.doesNotMatch(root.querySelector('tbody')?.textContent || '', /未开启|开启值守|去值守/, 'While overview is loading, watch badges & row CTAs must stay hidden')
+    resolveOverview({
+      code: 200,
+      data: {
+        available: true,
+        summary: { activeVideoCount: 1, totalPendingCount: 1, totalFailedCount: 1, totalManualCount: 0, totalDraftCount: 0 },
+        items: [{ videoId: '10', title: '视频十', state: 'ACTIVE', failedCount: 1, manualCount: 0, draftCount: 0 }],
+      },
+    })
+    await flushUi()
+    // Video picker Tab key on option closes popover & restores focus to trigger
+    const pickerBtn = root.querySelector('[aria-label^="按视频筛选"]')
+    assert.ok(pickerBtn, 'video picker trigger should exist')
+    pickerBtn.click()
+    await flushUi()
+    assert.equal(pickerBtn.getAttribute('aria-expanded'), 'true', 'picker should open on click')
+    const firstOpt = root.querySelector('[role="option"]')
+    assert.ok(firstOpt, 'picker option should exist when popover is open')
+    firstOpt.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    await flushUi()
+    assert.equal(pickerBtn.getAttribute('aria-expanded'), 'false', 'Tab key on option must close video picker popover')
+    // 去值守 on FAILED row routes to tab=failed
+    const goWatchBtn = [...root.querySelectorAll('tbody button')].find((b) => b.textContent.includes('去值守'))
+    assert.ok(goWatchBtn, '去值守 button should exist on FAILED row')
+    goWatchBtn.click()
+    await flushUi()
+    assert.equal(pushedRoutes.length >= 1, true, '去值守 click must navigate')
+    assert.equal(pushedRoutes[pushedRoutes.length - 1]?.query?.tab, 'failed', '去值守 on FAILED row must target tab=failed')
+    const watchTabBtn = root.querySelector('#portal-tab-watch')
+    watchTabBtn?.click()
+    await flushUi()
+    assert.match(root.querySelector('.watch-queue-header')?.textContent || '', /值守队列/, 'AI 值守中心 must show 值守队列 header')
+    const cardCta = root.querySelector('.video-queue-card button')
+    assert.match(cardCta?.getAttribute('aria-label') || '', /视频十/, 'Queue card CTA must carry video-specific aria-label')
+    app.unmount()
+    app = null
+
+    // 4c. CommentManagePortal static contract for 去值守 passing targetTab
+    const portalSfc = fs.readFileSync(new URL('../src/views/platform/children/CommentManagePortal.vue', import.meta.url), 'utf8')
+    assert.match(portalSfc, /goWatchWorkbench\(row\.videoId,\s*row\.watchItemState === 'FAILED' \|\| row\.watchItemState === 'REVIEW' \? rowWatchTargetTab\(row\) : ''\)/)
+
+    // 4d. CommentWatchPage: dirty drawer hides stale CONFLICT_2, cross-tab config marks drawerPreviewStale, PAUSED post-send keeps polling
+    let watchGetCalls = 0
+    const watchApi = loadApiModule((cfg) => {
+      if (cfg.url === '/creator/videos/10/comment-watch' && (!cfg.method || cfg.method.toLowerCase() === 'get')) {
+        watchGetCalls += 1
+        return Promise.resolve({
+          code: 200,
+          data: {
+            available: true,
+            videoTitle: '暂停稿',
+            published: true,
+            state: 'PAUSED',
+            videoId: '10',
+            title: '暂停稿',
+            activeTab: 'manual',
+            counts: { failed: 0, manual: 1, draft: 0, history: 0, pending: 1, chat: 0, playerReplied: 0 },
+            items: [{ commentId: '501', state: 'REVIEW', category: 'MANUAL', primaryReason: 'QUESTION', content: '问一下', authorNickname: '观众', draftText: '', replyText: '' }],
+            activeBatches: [],
+          },
+        })
+      }
+      if (cfg.url === '/creator/videos/10/comment-watch/config') {
+        return Promise.resolve({
+          code: 200,
+          data: {
+            hasPlan: true,
+            videoStance: 'DEFAULT',
+            videoContextNote: '',
+            videoBanWords: [],
+            accountPromptChars: 10,
+            mergedPromptChars: 10,
+            promptCharsLimit: 200,
+            accountHasBizPromo: false,
+            conflicts: [{ code: 'CONFLICT_2_POOL_VS_BAN', severity: 'WARNING', message: '旧服务端冲突2警告' }],
+            previewRemainingToday: 10,
+            previewCooldownSeconds: 0,
+          },
+        })
+      }
+      if (cfg.url === '/creator/comment-watch/preview') {
+        return Promise.resolve({
+          code: 200,
+          data: { mode: 'RULE_DEMO', remainingToday: 9, cooldownSeconds: 0, samples: [{ label: 'S1', comment: '好', outcomeType: 'REPLY', draft: '谢谢' }] },
+        })
+      }
+      return Promise.resolve({ code: 200, data: {} })
+    })
+    const WatchPage = loadVueSfc('../src/views/platform/children/CommentWatchPage.vue', {
+      vue: Vue,
+      'vue-router': { useRoute: () => Vue.reactive({ params: { videoId: '10' }, query: {} }), useRouter: () => ({ push() {}, replace() { return Promise.resolve() }, back() {} }) },
+      'element-plus': { ElMessage: { success() {}, error() {}, warning() {} } },
+      '@/store/user': { useUserStore: () => Vue.reactive({ isLogin: true, user: { userId: '1' } }) },
+      '@/api/commentWatch': watchApi,
+    })
+    app = Vue.createApp(WatchPage, { videoId: '10' })
+    app.mount(root)
+    await flushUi()
+    const tuneBtn = [...root.querySelectorAll('button')].find((b) => b.textContent.includes('微调'))
+    tuneBtn?.click()
+    await flushUi()
+    assert.match(root.textContent, /旧服务端冲突2警告/)
+    const drawerRunBtn = [...root.querySelectorAll('.drawer-footer button, .drawer-panel button')].find((b) => b.textContent.includes('试跑'))
+    drawerRunBtn?.click()
+    await flushUi()
+    const noteTa = root.querySelector('.drawer-panel textarea')
+    assert.ok(noteTa, '.drawer-panel textarea must exist for dirty-drawer CONFLICT_2 check')
+    noteTa.value = '本地改动'
+    noteTa.dispatchEvent(new window.Event('input', { bubbles: true }))
+    await flushUi()
+    assert.doesNotMatch(root.textContent, /旧服务端冲突2警告/, 'Dirty drawer must hide stale server CONFLICT_2 warning')
+    window.dispatchEvent(new window.CustomEvent('echoframe:watch-updated', { detail: { topic: 'config' } }))
+    await flushUi()
+    assert.match(root.textContent, /配置已修改，可重新试跑/, 'Cross-tab config update must mark drawerPreviewStale')
+    assert.ok(watchGetCalls >= 1)
+    app.unmount()
+    app = null
+    // Also verify PAUSED post-send poll guard in SFC
+    const watchSfc = fs.readFileSync(new URL('../src/views/platform/children/CommentWatchPage.vue', import.meta.url), 'utf8')
+    assert.match(watchSfc, /Date\.now\(\) < pendingDeliveryPollUntil/)
+
+    // 4e. PlatformManage: IME Esc suppressed + quiet cross-tab refresh preserves items (including on transient error)
+    let videoLoadCalls = 0
+    let failNextVideoLoad = false
+    const pmApi = loadApiModule(() => Promise.resolve({ code: 200, data: { available: true, items: [] } }))
+    const PlatformManage = loadVueSfc('../src/views/platform/children/PlatformManage.vue', {
+      vue: Vue,
+      'vue-router': { useRouter: () => ({ push() {} }) },
+      'element-plus': { ElMessage: { success() {}, error() {}, warning() {} }, ElMessageBox: { confirm: () => Promise.resolve() } },
+      '@element-plus/icons-vue': new Proxy({}, { get: () => ({ template: '<span />' }) }),
+      '@/lib/request': {
+        default: () => {
+          videoLoadCalls += 1
+          if (failNextVideoLoad) {
+            return Promise.reject(new Error('模拟后台刷新失败'))
+          }
+          return Promise.resolve({ code: 200, data: { items: [{ videoId: '10', title: '我的稿件', status: 2 }], hasMore: false } })
+        },
+      },
+      '@/lib/media': { mediaUrl: (u) => u || '' },
+      '@/store/user': { useUserStore: () => Vue.reactive({ isLogin: true, user: { userId: '1' } }) },
+      '@/api/commentWatch': pmApi,
+    })
+    app = Vue.createApp(PlatformManage, { kind: 'videos' })
+    app.mount(root)
+    await flushUi()
+    const beforeCalls = videoLoadCalls
+    window.dispatchEvent(new window.CustomEvent('echoframe:watch-updated', { detail: { topic: 'queue' } }))
+    await flushUi()
+    assert.equal(videoLoadCalls, beforeCalls + 1, 'PlatformManage must refresh quietly on cross-tab watch update')
+    assert.match(root.textContent, /我的稿件/, 'Quiet cross-tab refresh must keep items visible')
+    failNextVideoLoad = true
+    window.dispatchEvent(new window.CustomEvent('echoframe:watch-updated', { detail: { topic: 'queue' } }))
+    await flushUi()
+    assert.equal(videoLoadCalls, beforeCalls + 2, 'PlatformManage quiet refresh attempted on second event')
+    assert.match(root.textContent, /我的稿件/, 'Failed quiet refresh must NOT wipe visible items')
+    assert.doesNotMatch(root.textContent, /暂时无法加载内容/, 'Failed quiet refresh must NOT show blocking error screen')
+    // IME Escape while editing must call stopPropagation so el-dialog does not close mid-composition
+    const editBtn = root.querySelector('.edit-action')
+    assert.ok(editBtn, 'PlatformManage edit button should exist')
+    editBtn.click()
+    await flushUi()
+    let propagatedAfterCapture = false
+    const onBubbleEsc = () => { propagatedAfterCapture = true }
+    document.addEventListener('keydown', onBubbleEsc)
+    try {
+      const imeEsc = new window.KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true })
+      document.body.dispatchEvent(imeEsc)
+      await flushUi()
+      assert.equal(propagatedAfterCapture, false, 'IME Escape while editing must stopPropagation in capture handler')
+    } finally {
+      document.removeEventListener('keydown', onBubbleEsc)
+    }
+    app.unmount()
+    app = null
+
+    // 4f. CommentTree: ARIA menu toggle & Escape close + beforeUnmount bumps loadSeq
+    let resolveLate
+    const stubCmp = { template: '<div />' }
+    const CommentTree = loadVueSfc('../src/components/Comment/CommentTree.vue', {
+      vue: Vue,
+      '@/components/avatar/VAvatar.vue': stubCmp,
+      '@/components/Comment/SubComment.vue': stubCmp,
+      '@/components/Comment/FeedbackLikeButton.vue': stubCmp,
+      '@/components/Comment/ReplyTextarea.vue': stubCmp,
+      'element-plus': { ElMessage: { success() {}, error() {}, warning() {} }, ElMessageBox: { confirm: () => Promise.resolve() } },
+      '@/api/video.js': {
+        fetchCommentList: () => new Promise((r) => { resolveLate = r }),
+        fetchDeleteComment: () => Promise.resolve({ code: 200, data: true }),
+      },
+      '@/lib/utils.js': { handleNum: (n) => String(n ?? 0), formatStandardDateTime: (v) => String(v ?? '') },
+      '@/store/user': { useUserStore: () => Vue.reactive({ isLogin: true, user: { userId: '1' } }) },
+      pinia: {
+        mapState: (_useStore, keys) => Object.fromEntries(keys.map((k) => [k, function () { return _useStore()[k] }])),
+        mapActions: () => ({ updateDialogVisible() {} }),
+      },
+    })
+    app = Vue.createApp({ render: () => Vue.h(CommentTree, { authorUid: '1' }) })
+    app.config.globalProperties.$route = Vue.reactive({ params: { videoId: '11' }, fullPath: '/video/11' })
+    const vm = app.mount(root)
+    await flushUi()
+    const treeInst = vm.$.subTree.component.proxy
+    const seqBeforeUnmount = treeInst.loadSeq
+    treeInst.commentList = [{ commentId: 'c1', userId: '1', nickname: '我', content: '测试评论', createTime: '2026-12-19 10:00:00' }]
+    await flushUi()
+    const opTrigger = root.querySelector('.operation-trigger')
+    assert.ok(opTrigger, 'operation-trigger should exist for own comment')
+    assert.equal(opTrigger.getAttribute('aria-haspopup'), 'menu')
+    assert.equal(opTrigger.getAttribute('aria-expanded'), 'false')
+    opTrigger.click()
+    await flushUi()
+    assert.equal(opTrigger.getAttribute('aria-expanded'), 'true')
+    document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushUi()
+    assert.equal(opTrigger.getAttribute('aria-expanded'), 'false')
+    app.unmount()
+    app = null
+    assert.equal(treeInst.loadSeq, seqBeforeUnmount + 1, 'beforeUnmount must bump loadSeq to drop late fetch responses')
+    resolveLate?.({ code: 200, data: [{ commentId: 'late', userId: '2', nickname: '晚到', content: '不应写入' }] })
+    await flushUi()
+    assert.notEqual(treeInst.commentList[0]?.commentId, 'late')
+    const treeSfc = fs.readFileSync(new URL('../src/components/Comment/CommentTree.vue', import.meta.url), 'utf8')
+    assert.doesNotMatch(treeSfc, /\.reply-operation-wrap:(?:hover|focus-within)\s+\.operation-list/, 'Dropdown menu visibility must strictly follow .is-open / aria-expanded')
+  } finally {
+    if (app) app.unmount()
+    env.restore()
   }
 })

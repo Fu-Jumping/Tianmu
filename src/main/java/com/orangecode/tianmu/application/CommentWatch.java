@@ -544,10 +544,7 @@ public class CommentWatch {
         }
 
         LocalDateTime now = now();
-        db.update("""
-            INSERT IGNORE INTO comment_watch_creator_config (user_id, updated_at)
-            VALUES (?, ?)
-            """, actor, now);
+        ensureCreatorConfigRow(actor, now);
         AutoEnableState existing = db.query("""
             SELECT auto_enable_new_video, auto_enable_since
             FROM comment_watch_creator_config
@@ -562,7 +559,7 @@ public class CommentWatch {
             SELECT p.video_id, v.title, p.video_stance, p.video_context_note, p.video_ban_words
             FROM comment_watch_plan p
             LEFT JOIN video v ON v.video_id = p.video_id
-            WHERE p.owner_id=? AND p.state <> 'STOPPED'
+            WHERE p.owner_id=? AND p.state = 'ACTIVE'
             """, (r, n) -> new ExistingVideoPlan(
                 r.getLong("video_id"),
                 r.getString("title"),
@@ -651,10 +648,7 @@ public class CommentWatch {
     public VideoConfigView saveVideoConfig(long actor, long videoId, VideoConfigInput input) {
         requireFeature();
         LocalDateTime now = now();
-        db.update("""
-            INSERT IGNORE INTO comment_watch_creator_config (user_id, updated_at)
-            VALUES (?, ?)
-            """, actor, now);
+        ensureCreatorConfigRow(actor, now);
         // Lock and current-read creator config BEFORE video (and before any unlocked SELECT) to keep
         // global lock order (creator_config -> video) and avoid stale REPEATABLE READ snapshots on MySQL 8.
         StoredCreatorConfig storedAcc = loadStoredCreatorConfig(actor, true);
@@ -1241,10 +1235,7 @@ public class CommentWatch {
             return;
         }
         LocalDateTime now = now();
-        db.update("""
-            INSERT IGNORE INTO comment_watch_creator_config (user_id, updated_at)
-            VALUES (?, ?)
-            """, actor, now);
+        ensureCreatorConfigRow(actor, now);
         // Lock and current-read creator config BEFORE video to preserve global lock order (creator_config -> video)
         // and eliminate TOCTOU against concurrent saveCreatorConfig.
         StoredCreatorConfig storedAcc = loadStoredCreatorConfig(actor, true);
@@ -2020,6 +2011,17 @@ public class CommentWatch {
                         draft = null;
                         primaryReason = "SAFETY";
                         secondaryReason = null;
+                    } else if (CommentWatchGuard.containsHostileEmoji(item.content())) {
+                        category = "MANUAL";
+                        draft = null;
+                        primaryReason = "NEGATIVE";
+                        secondaryReason = null;
+                    } else if (CommentWatchGuard.containsQuestionMarkOrEmoji(item.content())
+                            || CommentWatchFastPath.hasExplicitQuestionCue(item.content())) {
+                        category = "MANUAL";
+                        draft = null;
+                        primaryReason = "QUESTION";
+                        secondaryReason = null;
                     } else if (CommentWatchGuard.isSymbolOrEmojiOnly(item.content())) {
                         category = "MANUAL";
                         draft = null;
@@ -2294,15 +2296,22 @@ public class CommentWatch {
             available);
     }
 
+    private void ensureCreatorConfigRow(long actor, LocalDateTime now) {
+        // ON DUPLICATE KEY UPDATE acquires LOCK_X directly on existing PK rows in MySQL 8 InnoDB,
+        // avoiding the S->X lock-upgrade deadlock caused by INSERT IGNORE + SELECT ... FOR UPDATE.
+        db.update("""
+            INSERT INTO comment_watch_creator_config (user_id, updated_at)
+            VALUES (?, ?)
+            ON DUPLICATE KEY UPDATE user_id = user_id
+            """, actor, now);
+    }
+
     private int reservePreviewQuota(long actor) {
         LocalDateTime now = now();
         LocalDate today = businessToday(now);
         LocalDateTime cooldownCutoff = now.minusSeconds(CommentWatchPersona.PREVIEW_COOLDOWN_SECONDS);
 
-        db.update("""
-            INSERT IGNORE INTO comment_watch_creator_config (user_id, updated_at)
-            VALUES (?, ?)
-            """, actor, now);
+        ensureCreatorConfigRow(actor, now);
 
         int updated = db.update("""
             UPDATE comment_watch_creator_config

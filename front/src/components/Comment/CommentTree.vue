@@ -66,6 +66,7 @@
               <button type="button" class="reply-btn" @click="handleReply(item)">回复</button>
               <div
                 class="reply-operation-wrap"
+                :class="{ 'is-open': openMenuCommentId === String(item.commentId) }"
                 v-if="this.user.userId === item.userId"
               >
                 <div class="reply-operation">
@@ -73,6 +74,10 @@
                     type="button"
                     class="operation-trigger"
                     aria-label="更多操作"
+                    aria-haspopup="menu"
+                    :aria-expanded="openMenuCommentId === String(item.commentId)"
+                    @click.stop="toggleOperationMenu(item.commentId)"
+                    @keydown.escape.stop="closeOperationMenu"
                   >
                     <i
                       class="svg-icon operation-icon"
@@ -96,15 +101,22 @@
                       </svg>
                     </i>
                   </button>
-                  <ul class="operation-list">
+                  <ul
+                    class="operation-list"
+                    role="menu"
+                    :class="{ 'is-open': openMenuCommentId === String(item.commentId) }"
+                    @keydown.escape.stop="closeOperationMenu"
+                  >
                     <li
                       class="operation-option-item"
+                      role="none"
                       v-if="this.user.userId === item.userId"
                     >
                       <button
                         type="button"
+                        role="menuitem"
                         class="operation-option"
-                        @click="deleteComment(item.commentId)"
+                        @click="closeOperationMenu(); deleteComment(item.commentId)"
                       >
                         <span class="option-title">删除</span>
                       </button>
@@ -206,6 +218,7 @@ export default {
       commentList: [],
       page: 1,
       loading: false, // 是否正在加载评论
+      openMenuCommentId: "",
     };
   },
   props: {
@@ -259,6 +272,28 @@ export default {
     },
     toLogin() {
       this.updateDialogVisible(true);
+    },
+    toggleOperationMenu(commentId) {
+      const id = String(commentId);
+      this.openMenuCommentId = this.openMenuCommentId === id ? "" : id;
+    },
+    closeOperationMenu() {
+      this.openMenuCommentId = "";
+    },
+    handleDocumentClick(event) {
+      if (!this.openMenuCommentId) return;
+      if (!this.$el || !this.$el.contains?.(event?.target)) {
+        this.openMenuCommentId = "";
+        return;
+      }
+      if (!event?.target?.closest?.(".reply-operation-wrap")) {
+        this.openMenuCommentId = "";
+      }
+    },
+    handleDocumentKeydown(event) {
+      if (event?.key === "Escape" && this.openMenuCommentId) {
+        this.openMenuCommentId = "";
+      }
     },
     // 获取评论列表
     async getCommentList() {
@@ -465,9 +500,14 @@ export default {
   },
   mounted() {
     window.addEventListener("scroll", this.handleScroll);
+    document.addEventListener("click", this.handleDocumentClick);
+    document.addEventListener("keydown", this.handleDocumentKeydown);
   },
   beforeUnmount() {
+    this.loadSeq = (this.loadSeq || 0) + 1;
     window.removeEventListener("scroll", this.handleScroll);
+    document.removeEventListener("click", this.handleDocumentClick);
+    document.removeEventListener("keydown", this.handleDocumentKeydown);
   },
   watch: {
     "$route.params.videoId"(nextId, prevId) {
@@ -668,12 +708,17 @@ export default {
 }
 
 .root-reply-container:hover .reply-operation-wrap,
-.root-reply-container:focus-within .reply-operation-wrap {
+.root-reply-container:focus-within .reply-operation-wrap,
+.reply-operation-wrap.is-open {
   display: block;
 }
-.reply-operation-wrap:hover .operation-list,
-.reply-operation-wrap:focus-within .operation-list {
+.operation-list.is-open {
   display: flex;
+}
+@media (hover: none) {
+  .reply-operation-wrap {
+    display: block;
+  }
 }
 .operation-trigger {
   display: inline-flex;

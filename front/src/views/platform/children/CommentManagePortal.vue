@@ -87,7 +87,7 @@ const STATUS_FILTERS = [
 ];
 
 const visibleStatusFilters = computed(() =>
-  overviewLoaded.value && !watchAvailable.value
+  !overviewLoaded.value || !watchAvailable.value
     ? STATUS_FILTERS.filter((st) => st.id !== "draft")
     : STATUS_FILTERS
 );
@@ -254,7 +254,7 @@ function commentWatchBadge(row) {
   if (row.watchState === "STOPPED") {
     return { cls: "tag-gray", text: "已停止" };
   }
-  if (overviewLoaded.value && !watchAvailable.value) {
+  if (!overviewLoaded.value || !watchAvailable.value) {
     return { cls: "", text: "" };
   }
   return { cls: "tag-gray", text: "未开启" };
@@ -262,6 +262,7 @@ function commentWatchBadge(row) {
 
 function isWatchOff(row) {
   return (
+    overviewLoaded.value &&
     watchAvailable.value &&
     isVideoPublished(row) &&
     (!row.watchState || row.watchState === "NONE" || row.watchState === "STOPPED")
@@ -1339,7 +1340,7 @@ onBeforeUnmount(() => {
                       开启值守
                     </button>
                     <button
-                      v-else-if="watchAvailable && isVideoPublished(row) && isRowHandled(row)"
+                      v-else-if="overviewLoaded && watchAvailable && isVideoPublished(row) && isRowHandled(row)"
                       type="button"
                       class="btn btn-sm"
                       @click="goWatchWorkbench(row.videoId, rowWatchTargetTab(row))"
@@ -1347,15 +1348,15 @@ onBeforeUnmount(() => {
                       <span>查看记录</span>
                     </button>
                     <button
-                      v-else-if="watchAvailable && isVideoPublished(row)"
+                      v-else-if="overviewLoaded && watchAvailable && isVideoPublished(row)"
                       type="button"
                       class="btn btn-soft-brand btn-sm"
-                      @click="goWatchWorkbench(row.videoId)"
+                      @click="goWatchWorkbench(row.videoId, row.watchItemState === 'FAILED' || row.watchItemState === 'REVIEW' ? rowWatchTargetTab(row) : '')"
                     >
                       <span>去值守</span>
                     </button>
                     <button
-                      v-else-if="watchAvailable && !isVideoPublished(row) && row.watchItemState"
+                      v-else-if="overviewLoaded && watchAvailable && !isVideoPublished(row) && row.watchItemState"
                       type="button"
                       class="btn btn-sm"
                       @click="goWatchWorkbench(row.videoId, rowWatchTargetTab(row))"
@@ -1433,7 +1434,15 @@ onBeforeUnmount(() => {
         </router-link>
       </div>
 
-      <div v-else-if="sortedWatchVideos.length" class="video-queue-list" :class="{ 'is-refreshing': loading }">
+      <template v-else-if="sortedWatchVideos.length">
+        <header class="watch-queue-header">
+          <div class="watch-queue-title-group">
+            <h2 class="watch-queue-title">值守队列</h2>
+            <span class="watch-queue-meta">值守中 {{ summary.activeVideoCount }} · 待清 {{ summary.totalPendingCount }}</span>
+          </div>
+          <span class="watch-queue-sort">按紧急度排序</span>
+        </header>
+        <div class="video-queue-list" :class="{ 'is-refreshing': loading }">
         <article
           v-for="v in sortedWatchVideos"
           :key="v.videoId"
@@ -1493,6 +1502,13 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="btn btn-sm"
+              :aria-label="`${
+                v.failedCount > 0 || v.manualCount > 0
+                  ? '去处理'
+                  : v.draftCount > 0
+                  ? '去确认'
+                  : '查看记录'
+              }：${v.title || '未命名视频'}`"
               :class="
                 v.failedCount > 0 || v.manualCount > 0
                   ? 'btn-primary'
@@ -1522,7 +1538,8 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </article>
-      </div>
+        </div>
+      </template>
     </div>
     </template>
 
@@ -2139,6 +2156,36 @@ onBeforeUnmount(() => {
 
 .page-indicator {
   font-size: 12.5px;
+  color: var(--text-sub);
+  font-variant-numeric: tabular-nums;
+}
+
+.watch-queue-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.watch-queue-title-group {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.watch-queue-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.watch-queue-meta,
+.watch-queue-sort {
+  font-size: 12px;
   color: var(--text-sub);
   font-variant-numeric: tabular-nums;
 }

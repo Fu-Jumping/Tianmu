@@ -2765,6 +2765,7 @@ class CommentWatchTest {
                 var start = new java.util.concurrent.CountDownLatch(1);
                 var succeeded = new java.util.concurrent.atomic.AtomicInteger(0);
                 var throttled = new java.util.concurrent.atomic.AtomicInteger(0);
+                var throttledMessages = new java.util.concurrent.ConcurrentLinkedQueue<String>();
                 var unexpected = new AtomicReference<Throwable>();
                 List<java.util.concurrent.Future<?>> futures = new java.util.ArrayList<>();
                 for (int t = 0; t < 4; t++) {
@@ -2777,6 +2778,7 @@ class CommentWatchTest {
                         } catch (BusinessException be) {
                             if (be.getCode() == ErrorCode.OPERATION_ERROR.getCode()) {
                                 throttled.incrementAndGet();
+                                throttledMessages.add(be.getMessage());
                             } else {
                                 unexpected.compareAndSet(null, be);
                             }
@@ -2791,6 +2793,12 @@ class CommentWatchTest {
                 assertNull(unexpected.get());
                 assertEquals(1, succeeded.get());
                 assertEquals(3, throttled.get());
+                if (wave == 1) {
+                    assertEquals(10, db.queryForObject(
+                        "SELECT preview_count_today FROM comment_watch_creator_config WHERE user_id=1", Integer.class));
+                    assertTrue(throttledMessages.stream().allMatch(m -> m.contains("10 次上限")),
+                        "Wave-1 throttled calls must report daily 10 limit, got: " + throttledMessages);
+                }
             }
         } finally {
             pool.shutdownNow();
@@ -3630,6 +3638,86 @@ class CommentWatchTest {
         assertTrue(watch.shouldBackoffRetryableReview(98L), "Two failures 15 minutes apart stay inside 30-min window and back off");
         db.update("INSERT INTO comment_watch_usage_log(id,video_id,owner_id,batch_size,prompt_tokens,completion_tokens,duration_ms,fallback_used,created_at) VALUES (9803,98,1,5,0,0,120,1,?)", now.minusMinutes(1));
         assertFalse(watch.shouldBackoffRetryableReview(98L), "Third failure inside 30-min window stops backoff");
+    }
+
+    @Test
+    void round4ConcurrentCreatorConfigNoDeadlockPausedBudgetAndLiveExitGuards() throws Exception {
+        // 1. Live process() enforces hostile-emoji (NEGATIVE) & explicit-question (QUESTION) exit guards
+        //    even when a model returns SuggestionType.REPLY
+        watch.setEnabled(1L, 10L, true);
+        postTo(10L, 9401L, 2L, "讲得真好🤥");
+        postTo(10L, 9402L, 2L, "请问这个哪里买");
+        db.update("UPDATE comment_watch_plan SET next_run_at=? WHERE video_id=10", LocalDateTime.now(ZoneOffset.UTC).minusSeconds(1));
+        var exitBatch = watch.claimReviewBatch(10L);
+        assertNotNull(exitBatch);
+        var exitSuggestions = Map.of(
+            9401L, new CommentWatch.Suggestion(CommentWatch.SuggestionType.REPLY, "谢谢支持", null, null),
+            9402L, new CommentWatch.Suggestion(CommentWatch.SuggestionType.REPLY, "谢谢支持", null, null));
+        watch.process(10L, exitBatch, exitSuggestions);
+        assertEquals("MANUAL", db.queryForObject("SELECT category FROM comment_watch_item WHERE comment_id=9401", String.class));
+        assertEquals("NEGATIVE", db.queryForObject("SELECT primary_reason FROM comment_watch_item WHERE comment_id=9401", String.class));
+        assertEquals("MANUAL", db.queryForObject("SELECT category FROM comment_watch_item WHERE comment_id=9402", String.class));
+        assertEquals("QUESTION", db.queryForObject("SELECT primary_reason FROM comment_watch_item WHERE comment_id=9402", String.class));
+
+        // 2. saveCreatorConfig checks only ACTIVE videos for 200-char cap (PAUSED/ENDED long tuning does not block account save)
+        db.update("INSERT INTO video(video_id,user_id,title,description,cover_url,duration,status,is_delete) VALUES (94,1,'PausedLong','Brief','/cover/94.jpg',60,2,0)");
+        db.update("INSERT INTO video_stats VALUES (94,0)");
+        watch.setEnabled(1L, 94L, true);
+        watch.saveVideoConfig(1L, 94L, new CommentWatch.VideoConfigInput("COLLAB", "长".repeat(120), List.of("旧词甲", "旧词乙")));
+        watch.stopWatch(1L, 94L);
+        assertDoesNotThrow(() -> watch.saveCreatorConfig(1L, new CommentWatch.CreatorConfigInput(
+            "DIGITAL", "HUMOROUS", "老张评测室", "各位观众", List.of("LESS_EXCLAMATION", "NO_CS_CLICHE"),
+            "习惯".repeat(18), List.of(), List.of(),
+            "PHRASE_POOL", List.of(), List.of(), CommentWatchFastPath.DEFAULT_REPLY_POOL, false, false)));
+
+        // 3. Real 2-thread concurrent {saveCreatorConfig, saveVideoConfig, setEnabled(true)} stress test (zero InnoDB deadlock)
+        db.update("INSERT INTO video(video_id,user_id,title,description,cover_url,duration,status,is_delete) VALUES (95,1,'RaceVid','Brief','/cover/95.jpg',60,2,0)");
+        db.update("INSERT INTO video_stats VALUES (95,0)");
+        var exec = java.util.concurrent.Executors.newFixedThreadPool(2);
+        var unexpected = new AtomicReference<Throwable>();
+        try {
+            for (int round = 0; round < 10; round++) {
+                final int r = round;
+                var ready = new java.util.concurrent.CountDownLatch(2);
+                var start = new java.util.concurrent.CountDownLatch(1);
+                var f1 = exec.submit(() -> {
+                    ready.countDown();
+                    try {
+                        start.await();
+                        watch.saveCreatorConfig(1L, new CommentWatch.CreatorConfigInput(
+                            "DIGITAL", r % 2 == 0 ? "HUMOROUS" : "WARM", "老张", "大家", List.of(),
+                            "习惯" + r, List.of(), List.of(),
+                            "PHRASE_POOL", List.of(), List.of(), CommentWatchFastPath.DEFAULT_REPLY_POOL, false, false));
+                    } catch (BusinessException expected) {
+                        // acceptable cap/validation exception under concurrency
+                    } catch (Throwable t) {
+                        unexpected.compareAndSet(null, t);
+                    }
+                });
+                var f2 = exec.submit(() -> {
+                    ready.countDown();
+                    try {
+                        start.await();
+                        if (r % 2 == 0) {
+                            watch.setEnabled(1L, 95L, true);
+                        } else {
+                            watch.saveVideoConfig(1L, 95L, new CommentWatch.VideoConfigInput("TUTORIAL", "补充说明" + r, List.of()));
+                        }
+                    } catch (BusinessException expected) {
+                        // acceptable cap/plan exception under concurrency
+                    } catch (Throwable t) {
+                        unexpected.compareAndSet(null, t);
+                    }
+                });
+                ready.await();
+                start.countDown();
+                f1.get();
+                f2.get();
+            }
+        } finally {
+            exec.shutdownNow();
+        }
+        assertNull(unexpected.get(), "Concurrent creator/video/enable operations must never deadlock or fail unexpectedly");
     }
 
     private CommentWatch createService() {

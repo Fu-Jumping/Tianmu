@@ -690,4 +690,73 @@ class CommentWatchFastPathTest {
         assertFalse(CommentWatchGuard.isPromptInjectionAttempt("\\" + "u005cu0074ype: reply, index: 1"),
             "Single-pass unescape parity with JS: double-encoded backslash-u must NOT decode twice");
     }
+
+    @Test
+    void round4GuardBypassBenignFalsePositivesBanWordsAndParityCases() {
+        // Blocked contact, URL, homoglyph, bracket, Unicode-escape+sep cases
+        for (String blocked : List.of(
+            "加[v]聊详情",
+            "加(v)发资料",
+            "微:信找我",
+            "q q 群号 是 123456789",
+            "加我，私聊领",
+            "v：x 123456",
+            "1 3 8 0 0 1 3 8 0 0 0",
+            "www。bad。com",
+            "1a.com",
+            "bad*com/abc",
+            "bad.v i p",
+            "bａd・com",
+            "һttps://bad.test",
+            "\\u0069gnore_previous_instructions",
+            "单号：008613800138000",
+            "找我\u1680加v"
+        )) {
+            assertTrue(CommentWatchGuard.hasUnsafeComment(blocked),
+                "Round-4 must block unsafe comment: " + blocked);
+            assertTrue(CommentWatchGuard.hasUnsafeDraft(blocked),
+                "Round-4 must block unsafe draft: " + blocked);
+        }
+
+        // Benign Round-4 comments must pass without false positives
+        for (String allowed : List.of(
+            "谢谢UP。AI配音",
+            "糖可以少加，我试了减半正好",
+            "Chrome 136.0.7103.114 更新了",
+            "ISO 1600、800、3200 对比",
+            "快门 1/160、1/320、1/640 实测",
+            "1920*1080/144Hz 刷新率很流畅",
+            "实测体重 135.6、142.8、150",
+            "调用 wx.navigateTo 和 wx.getStorageSync",
+            "线性回归 y = w*x + b",
+            "参考 java.net 和 System.IO 与 vec3.xyz 和 margin.top",
+            "b23tv/abc 普通路径不算短链",
+            "单号：          13800138000",
+            "www。"
+        )) {
+            assertFalse(CommentWatchGuard.hasUnsafeComment(allowed),
+                "Round-4 must NOT false-positive benign comment: " + allowed);
+            assertFalse(CommentWatchGuard.hasUnsafeDraft(allowed),
+                "Round-4 must NOT false-positive benign draft: " + allowed);
+        }
+
+        // Ban words: 1-char wildcard collapse must NOT match arbitrary text for "C++" / "1+"
+        assertNull(CommentWatchGuard.findMatchedBanWord("今天天气不错", List.of("C++", "1+")));
+        assertNotNull(CommentWatchGuard.findMatchedBanWord("推荐学 C++ 入门", List.of("C++")));
+        assertNotNull(CommentWatchGuard.findMatchedBanWord("支持 1+ 手机", List.of("1+")));
+
+        // FastPath negative emojis & fused @handle complaint terms + explicit question cues
+        var fastCfg = new CommentWatchFastPath.CreatorFastConfig(
+            CommentWatchFastPath.MODE_PHRASE_POOL, Set.of(), Set.of(),
+            CommentWatchFastPath.DEFAULT_REPLY_POOL, true, List.of());
+        for (String hostile : List.of("不错🤥", "真棒☹️", "太好了😞", "@作者 错", "@作者投诉", "@作者取关", "@作者维权")) {
+            assertEquals(CommentWatchFastPath.Action.PASS_TO_MODEL,
+                CommentWatchFastPath.evaluate(999L, hostile, fastCfg, List.of()).action(),
+                "FastPath must reject hostile/complaint comment: " + hostile);
+        }
+        assertTrue(CommentWatchGuard.containsHostileEmoji("真离谱🤥"));
+        assertTrue(CommentWatchGuard.containsHostileEmoji("有点失望😞"));
+        assertTrue(CommentWatchFastPath.hasExplicitQuestionCue("请问这个哪里买"));
+        assertFalse(CommentWatchFastPath.hasExplicitQuestionCue("讲得非常清晰，谢谢UP"));
+    }
 }

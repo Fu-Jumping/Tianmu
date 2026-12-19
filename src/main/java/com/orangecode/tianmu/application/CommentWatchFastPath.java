@@ -92,8 +92,14 @@ public final class CommentWatchFastPath {
 
     private static final List<String> AT_MENTION_BLOCKED_TERMS = List.of(
         "求", "教", "问", "逃", "跑", "笑", "离谱", "尴尬", "假", "水", "骗", "抄", "糊", "烂", "坑", "雷", "吐",
+        "错", "投诉", "取关", "维权",
         "无语", "难吃", "举报", "救命", "逆天",
         "fake", "scam", "trash", "bad", "help", "how", "why", "what"
+    );
+
+    private static final List<String> EXPLICIT_QUESTION_CUES = List.of(
+        "请问", "求问", "问一下", "问下", "多少钱", "怎么买", "哪里买", "在哪买",
+        "值不值得买", "什么型号", "求型号", "求链接", "能推荐"
     );
 
     private static final Pattern AT_MENTION_PATTERN =
@@ -151,6 +157,19 @@ public final class CommentWatchFastPath {
             return new Decision(Action.PASS_TO_MODEL, null);
         }
         return new Decision(Action.FAST_PRAISE_POOL, phrase);
+    }
+
+    static boolean hasExplicitQuestionCue(String content) {
+        if (content == null || content.isEmpty()) {
+            return false;
+        }
+        String canonical = CommentWatchGuard.canonicalizeForSafety(content);
+        for (String cue : EXPLICIT_QUESTION_CUES) {
+            if (canonical.contains(cue)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static boolean hasNegativeSafetyLock(String content, Collection<String> banWords) {

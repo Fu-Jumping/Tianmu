@@ -27,6 +27,7 @@ import {
   lockBodyScroll,
   notifyCommentWatchUpdated,
   setVideoCommentWatchEnabled,
+  subscribeCommentWatchUpdates,
   trapDialogTabKey,
   unlockBodyScroll,
 } from "@/api/commentWatch";
@@ -63,6 +64,17 @@ const VIDEO_STATUS_TABS = [
 
 let controller;
 let generation = 0;
+let unsubscribeWatch = null;
+let selfEmittingWatchUpdate = false;
+
+function emitWatchUpdate() {
+  selfEmittingWatchUpdate = true;
+  try {
+    notifyCommentWatchUpdated();
+  } finally {
+    selfEmittingWatchUpdate = false;
+  }
+}
 
 const statusText = (value) =>
   ({ 0: "已下架", 1: "审核中", 2: "已发布" }[value] || "状态未知");
@@ -91,18 +103,20 @@ function syncImpactScrollLock(open) {
   }
 }
 
-async function load() {
+async function load({ keepItems = false } = {}) {
   controller?.abort();
   controller = new AbortController();
   const version = ++generation;
-  items.value = [];
-  editing.value = null;
-  if (!impactSubmitting.value) {
-    impactWarning.value = null;
-    impactError.value = "";
+  if (!keepItems) {
+    items.value = [];
+    editing.value = null;
+    if (!impactSubmitting.value) {
+      impactWarning.value = null;
+      impactError.value = "";
+    }
+    error.value = "";
+    busy.value = true;
   }
-  error.value = "";
-  busy.value = true;
   if (!users.isLogin) {
     busy.value = false;
     return version;
@@ -130,6 +144,7 @@ async function load() {
         : Promise.resolve(null);
     const [result, overviewRes] = await Promise.all([mainReq, overviewReq]);
     if (version === generation) {
+      error.value = "";
       items.value = Array.isArray(result?.data?.items) ? result.data.items : [];
       hasMore.value = Boolean(result?.data?.hasMore);
       if (props.kind === "videos" && overviewRes?.data && typeof overviewRes.data.available === "boolean") {
@@ -137,11 +152,11 @@ async function load() {
       }
     }
   } catch (failure) {
-    if (!isAbortError(failure) && version === generation) {
+    if (!isAbortError(failure) && version === generation && !keepItems) {
       error.value = extractRequestError(failure, "加载失败，请重试");
     }
   } finally {
-    if (version === generation) busy.value = false;
+    if (version === generation && !keepItems) busy.value = false;
   }
   return version;
 }
@@ -162,7 +177,7 @@ async function executeMutation(action, successText = "已保存") {
     if (version !== generation) return { ok: false, message: "" };
     ElMessage.success(successText);
     if (props.kind !== "DANMAKU") {
-      notifyCommentWatchUpdated();
+      emitWatchUpdate();
     }
     const loadVersion = await load();
     if (loadVersion === generation && !error.value && items.value.length === 0 && page.value > 1) {
@@ -503,18 +518,46 @@ watch(
   { immediate: true }
 );
 
+function refreshQuietly() {
+  if (
+    props.kind !== "videos" ||
+    !users.isLogin ||
+    busy.value ||
+    editing.value ||
+    impactWarning.value ||
+    impactSubmitting.value
+  ) {
+    return;
+  }
+  load({ keepItems: true });
+}
+
+function handleVisibilityChange() {
+  if (typeof document !== "undefined" && !document.hidden) {
+    refreshQuietly();
+  }
+}
+
 onMounted(() => {
+  unsubscribeWatch = subscribeCommentWatchUpdates(() => {
+    if (selfEmittingWatchUpdate) return;
+    refreshQuietly();
+  });
   if (typeof document !== "undefined") {
     document.addEventListener("keydown", handleDocumentKeydown, true);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
   }
 });
 
 onBeforeUnmount(() => {
   generation++;
   controller?.abort();
+  unsubscribeWatch?.();
+  unsubscribeWatch = null;
   syncImpactScrollLock(false);
   if (typeof document !== "undefined") {
     document.removeEventListener("keydown", handleDocumentKeydown, true);
+    document.removeEventListener("visibilitychange", handleVisibilityChange);
   }
 });
 </script>
@@ -1423,7 +1466,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 2100;
+  z-index: 1240;
   padding: 16px;
   overscroll-behavior: contain;
 }

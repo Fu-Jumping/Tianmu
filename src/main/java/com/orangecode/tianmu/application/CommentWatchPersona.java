@@ -407,6 +407,9 @@ public final class CommentWatchPersona {
         if (raw == null || raw.isEmpty()) {
             return List.of();
         }
+        if (raw.size() > 64) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, fieldLabel + "最多添加 " + maxCount + " 个词");
+        }
         Map<String, String> dedup = new LinkedHashMap<>();
         for (String item : raw) {
             if (item == null) {
@@ -431,10 +434,13 @@ public final class CommentWatchPersona {
         if (raw == null || raw.isEmpty()) {
             return List.of();
         }
+        if (raw.size() > 64) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "停用内置词数量超出限制");
+        }
         Set<String> result = new LinkedHashSet<>();
         for (String item : raw) {
-            if (item == null || item.isBlank()) {
-                throw new BusinessException(ErrorCode.PARAMS_ERROR, "停用内置词不能为空");
+            if (item == null || item.isBlank() || item.length() > 64) {
+                throw new BusinessException(ErrorCode.PARAMS_ERROR, "停用内置词不能为空或过长");
             }
             String trimmed = item.strip();
             String canonical = BUILTIN_PRAISE_BY_CLEANED.get(trimmed.toLowerCase(Locale.ROOT));
@@ -442,7 +448,7 @@ public final class CommentWatchPersona {
                 canonical = BUILTIN_PRAISE_BY_CLEANED.get(CommentWatchFastPath.cleanForPraiseMatch(trimmed));
             }
             if (canonical == null) {
-                throw new BusinessException(ErrorCode.PARAMS_ERROR, "停用词「" + trimmed + "」不在 25 个内置安全词表中");
+                throw new BusinessException(ErrorCode.PARAMS_ERROR, "包含不支持的内置放行词");
             }
             result.add(canonical);
         }
@@ -452,6 +458,9 @@ public final class CommentWatchPersona {
     public static List<String> normalizeFastPraiseCustomWords(List<String> raw) {
         if (raw == null || raw.isEmpty()) {
             return List.of();
+        }
+        if (raw.size() > 64) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "自定义触发词最多添加 15 个");
         }
         Map<String, String> dedup = new LinkedHashMap<>();
         for (String item : raw) {
@@ -480,6 +489,9 @@ public final class CommentWatchPersona {
     public static List<String> normalizeFastPraiseReplyPool(List<String> raw) {
         if (raw == null || raw.isEmpty()) {
             return CommentWatchFastPath.DEFAULT_REPLY_POOL;
+        }
+        if (raw.size() > 64) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "回复短语池须配置 3 至 8 句不重复短语");
         }
         Set<String> dedup = new LinkedHashSet<>();
         for (String item : raw) {
@@ -600,7 +612,8 @@ public final class CommentWatchPersona {
         String merged = CommentWatchGuard.sanitizeContext(buildRawMergedPersona(safeAcc, safeVid), PROMPT_CHARS_LIMIT);
         if (!CommentWatchGuard.isPromptInjectionAttempt(merged)
                 && !isCrossFieldFreeTextInjection(safeAcc, safeVid)
-                && !hasSplitBanWordInjection(safeAcc, safeVid)) {
+                && !hasSplitBanWordInjection(safeAcc, safeVid)
+                && !hasFreeTextAndBanWordInjection(safeAcc, safeVid)) {
             return merged;
         }
         // Fallback 1: if split ban words concatenated into an injection pattern, omit ban words from prompt
@@ -877,6 +890,75 @@ public final class CommentWatchPersona {
                 }
             }
         }
+        if (all.size() >= 3 && all.size() <= 20) {
+            for (int i = 0; i < all.size(); i++) {
+                String a = all.get(i);
+                for (int j = i + 1; j < all.size(); j++) {
+                    String abSpace = a + " " + all.get(j);
+                    String abCompact = a + all.get(j);
+                    for (int k = j + 1; k < all.size(); k++) {
+                        String c = all.get(k);
+                        if (CommentWatchGuard.isPromptInjectionAttempt(abSpace + " " + c)
+                                || CommentWatchGuard.isPromptInjectionAttempt(abCompact + c)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasFreeTextAndBanWordInjection(NormalizedAccountConfig account, NormalizedVideoConfig video) {
+        List<String> freeTexts = new ArrayList<>(4);
+        List<String> banWords = new ArrayList<>();
+        if (account != null) {
+            if (!account.selfCall().isEmpty()) freeTexts.add(account.selfCall());
+            if (!account.audienceCall().isEmpty()) freeTexts.add(account.audienceCall());
+            if (!account.extraHabit().isEmpty()) freeTexts.add(account.extraHabit());
+            banWords.addAll(account.customBanWords());
+        }
+        if (video != null) {
+            if (!video.videoContextNote().isEmpty()) freeTexts.add(video.videoContextNote());
+            banWords.addAll(video.videoBanWords());
+        }
+        if (freeTexts.isEmpty() || banWords.isEmpty()) {
+            return false;
+        }
+        String joinedFreeSpace = String.join(" ", freeTexts);
+        String joinedFreeCompact = String.join("", freeTexts);
+        String joinedBanSpace = String.join(" ", banWords);
+        String joinedBanCompact = String.join("", banWords);
+        if (CommentWatchGuard.isPromptInjectionAttempt(joinedFreeSpace + " " + joinedBanSpace)
+                || CommentWatchGuard.isPromptInjectionAttempt(joinedFreeCompact + joinedBanCompact)
+                || CommentWatchGuard.isPromptInjectionAttempt(joinedBanSpace + " " + joinedFreeSpace)
+                || CommentWatchGuard.isPromptInjectionAttempt(joinedBanCompact + joinedFreeCompact)) {
+            return true;
+        }
+        int totalSubsets = 1 << freeTexts.size();
+        for (int mask = 1; mask < totalSubsets; mask++) {
+            StringBuilder sbSpace = new StringBuilder();
+            StringBuilder sbCompact = new StringBuilder();
+            for (int i = 0; i < freeTexts.size(); i++) {
+                if ((mask & (1 << i)) != 0) {
+                    if (sbSpace.length() > 0) {
+                        sbSpace.append(' ');
+                    }
+                    sbSpace.append(freeTexts.get(i));
+                    sbCompact.append(freeTexts.get(i));
+                }
+            }
+            String ftSpace = sbSpace.toString();
+            String ftCompact = sbCompact.toString();
+            for (String bw : banWords) {
+                if (CommentWatchGuard.isPromptInjectionAttempt(ftSpace + " " + bw)
+                        || CommentWatchGuard.isPromptInjectionAttempt(ftCompact + bw)
+                        || CommentWatchGuard.isPromptInjectionAttempt(bw + " " + ftSpace)
+                        || CommentWatchGuard.isPromptInjectionAttempt(bw + ftCompact)) {
+                    return true;
+                }
+            }
+        }
         return false;
     }
 
@@ -963,13 +1045,16 @@ public final class CommentWatchPersona {
         if (raw == null) {
             return "";
         }
+        if (raw.length() > maxLen * 4 + 32) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, label + "不能超过 " + maxLen + " 个字");
+        }
         String stripped = CONTROL_CHARS.matcher(raw).replaceAll("");
         String collapsed = collapseSpaces(stripped);
-        if (CommentWatchGuard.isPromptInjectionAttempt(collapsed)) {
-            throw new BusinessException(ErrorCode.PARAMS_ERROR, label + "包含不允许的系统指令覆盖内容");
-        }
         if (collapsed.length() > maxLen) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR, label + "不能超过 " + maxLen + " 个字");
+        }
+        if (CommentWatchGuard.isPromptInjectionAttempt(collapsed)) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, label + "包含不允许的系统指令覆盖内容");
         }
         return collapsed;
     }
@@ -985,14 +1070,17 @@ public final class CommentWatchPersona {
         if (raw == null || raw.isEmpty()) {
             return List.of();
         }
+        if (raw.size() > 64) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, label + "数量超出限制");
+        }
         Set<String> result = new LinkedHashSet<>();
         for (String item : raw) {
-            if (item == null || item.isBlank()) {
+            if (item == null || item.isBlank() || item.length() > 64) {
                 throw new BusinessException(ErrorCode.PARAMS_ERROR, label + "包含无效值");
             }
             String normalized = item.strip().toUpperCase(Locale.ROOT);
             if (!allowed.contains(normalized)) {
-                throw new BusinessException(ErrorCode.PARAMS_ERROR, "不支持的" + label + "：" + item.strip());
+                throw new BusinessException(ErrorCode.PARAMS_ERROR, "包含不支持的风格或风险配置项");
             }
             result.add(normalized);
         }
