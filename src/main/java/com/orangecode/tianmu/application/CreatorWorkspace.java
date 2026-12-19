@@ -2,6 +2,8 @@ package com.orangecode.tianmu.application;
 
 import com.orangecode.tianmu.common.ErrorCode;
 import com.orangecode.tianmu.exception.BusinessException;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
@@ -9,16 +11,34 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
 
 @Service
 public class CreatorWorkspace {
+    private static final ZoneId DEFAULT_STORAGE_ZONE = ZoneId.of("Asia/Shanghai");
     private final JdbcTemplate db;
     private final StringRedisTemplate redis;
     private final CommentWatchInbox watchInbox;
+    private final ZoneId storageZone;
+
     public CreatorWorkspace(JdbcTemplate db, StringRedisTemplate redis, CommentWatchInbox watchInbox) {
-        this.db=db; this.redis=redis; this.watchInbox=watchInbox;
+        this(db, redis, watchInbox, DEFAULT_STORAGE_ZONE);
+    }
+
+    CreatorWorkspace(JdbcTemplate db, StringRedisTemplate redis, CommentWatchInbox watchInbox, ZoneId storageZone) {
+        this.db = db;
+        this.redis = redis;
+        this.watchInbox = watchInbox;
+        this.storageZone = storageZone == null ? DEFAULT_STORAGE_ZONE : storageZone;
+    }
+
+    @Autowired
+    public CreatorWorkspace(JdbcTemplate db, StringRedisTemplate redis, CommentWatchInbox watchInbox,
+                            @Value("${agent.bridge.datetime-storage-zone:Asia/Shanghai}") String storageZone) {
+        this(db, redis, watchInbox, parseStorageZone(storageZone));
     }
     public record Page<T>(List<T> items, boolean hasMore) {}
     public record VideoItem(String videoId, String title, String description, int status, String coverUrl,
@@ -51,6 +71,18 @@ public class CreatorWorkspace {
     }
     private static String formatUtc(LocalDateTime dt) {
         return dt == null ? null : dt.toInstant(ZoneOffset.UTC).toString();
+    }
+    private static ZoneId parseStorageZone(String rawZone) {
+        if (rawZone == null || rawZone.isBlank()) {
+            return DEFAULT_STORAGE_ZONE;
+        }
+        return ZoneId.of(rawZone.strip());
+    }
+    private LocalDateTime storageNow() {
+        return LocalDateTime.now(storageZone).truncatedTo(ChronoUnit.MILLIS);
+    }
+    private String formatStorageTime(LocalDateTime stored) {
+        return stored == null ? null : stored.atZone(storageZone).toInstant().toString();
     }
     private Map<String,Object> owned(long actor,long video) {
         var rows=db.queryForList("SELECT * FROM video WHERE video_id=? AND user_id=? AND is_delete=0 FOR UPDATE",video,actor);
@@ -140,7 +172,7 @@ public class CreatorWorkspace {
         var old=owned(actor,video);
         if(!Objects.equals(old.get("title"),input.expectedTitle()) || !Objects.equals(Objects.toString(old.get("description"),""),input.expectedDescription()))
             throw new BusinessException(ErrorCode.OPERATION_ERROR,"稿件已更新，请刷新后编辑");
-        db.update("UPDATE video SET title=?,description=?,status=CASE WHEN status=2 THEN 1 ELSE status END,update_time=GREATEST(CURRENT_TIMESTAMP(3),TIMESTAMPADD(MICROSECOND,1000,update_time)) WHERE video_id=?",input.title().trim(),input.description(),video);
+        db.update("UPDATE video SET title=?,description=?,status=CASE WHEN status=2 THEN 1 ELSE status END,update_time=GREATEST(?,TIMESTAMPADD(MICROSECOND,1000,update_time)) WHERE video_id=?",input.title().trim(),input.description(),storageNow(),video);
         if (((Number) old.get("status")).intValue() == 2) watchInbox.stop(video);
         invalidate(video);
     }
@@ -150,14 +182,14 @@ public class CreatorWorkspace {
         int current=((Number)old.get("status")).intValue();
         if(current!=expected || !(current==2 && target==0 || current==0 && target==1))
             throw new BusinessException(ErrorCode.OPERATION_ERROR,"稿件状态已变化，请刷新后重试");
-        db.update("UPDATE video SET status=?,update_time=GREATEST(CURRENT_TIMESTAMP(3),TIMESTAMPADD(MICROSECOND,1000,update_time)) WHERE video_id=?",target,video);
+        db.update("UPDATE video SET status=?,update_time=GREATEST(?,TIMESTAMPADD(MICROSECOND,1000,update_time)) WHERE video_id=?",target,storageNow(),video);
         if (current == 2) watchInbox.stop(video);
         invalidate(video);
     }
     @Transactional
     public void deleteVideo(long actor,long video) {
         owned(actor,video);
-        db.update("UPDATE video SET is_delete=1,update_time=GREATEST(CURRENT_TIMESTAMP(3),TIMESTAMPADD(MICROSECOND,1000,update_time)) WHERE video_id=?",video);
+        db.update("UPDATE video SET is_delete=1,update_time=GREATEST(?,TIMESTAMPADD(MICROSECOND,1000,update_time)) WHERE video_id=?",storageNow(),video);
         watchInbox.stop(video);
         if(db.update("UPDATE user_stats SET video_count=video_count-1 WHERE user_id=? AND video_count>0",actor)!=1)
             throw new BusinessException(ErrorCode.OPERATION_ERROR,"投稿统计异常，请联系管理员");
@@ -216,10 +248,12 @@ public class CreatorWorkspace {
         sql.append(" ORDER BY f.create_time DESC,f.").append(id).append(" DESC LIMIT 21 OFFSET ?");
         args.add(off);
 
+        boolean isComment = source.equals("COMMENT");
         List<RawFeedback> raw = db.query(sql.toString(),
             (r, n) -> new RawFeedback(r.getLong("item_id"), r.getLong("video_id"), r.getInt("video_status"),
                 r.getString("title"), r.getString("content"), r.getString("nickname"),
-                r.getString("create_time"), (Double) r.getObject("position_seconds")),
+                isComment ? formatStorageTime(r.getObject("create_time", LocalDateTime.class)) : r.getString("create_time"),
+                (Double) r.getObject("position_seconds")),
             args.toArray());
         boolean hasMore = raw.size() > 20;
         List<RawFeedback> slice = raw.subList(0, Math.min(20, raw.size()));
@@ -329,7 +363,7 @@ public class CreatorWorkspace {
                 (org.springframework.jdbc.core.RowCallbackHandler) row -> remaining.incrementAndGet(), video);
         if(db.update("UPDATE video_stats SET "+count+"=?"+(source.equals("DANMAKU")?",bullet_revision=bullet_revision+1":"")+" WHERE video_id=?",remaining.get(),video)!=1)
             throw new BusinessException(ErrorCode.SYSTEM_ERROR);
-        db.update("UPDATE video SET update_time=GREATEST(CURRENT_TIMESTAMP(3),TIMESTAMPADD(MICROSECOND,1000,update_time)) WHERE video_id=?",video);
+        db.update("UPDATE video SET update_time=GREATEST(?,TIMESTAMPADD(MICROSECOND,1000,update_time)) WHERE video_id=?",storageNow(),video);
         invalidate(video);
     }
     private static Object[] concatArgs(List<Long> ids, long actor) {

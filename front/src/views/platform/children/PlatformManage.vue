@@ -22,9 +22,12 @@ import {
   fetchCommentWatchPendingImpact,
   formatRemainingHours,
   isAbortError,
+  isImeComposing,
+  lockBodyScroll,
   notifyCommentWatchUpdated,
   setVideoCommentWatchEnabled,
   trapDialogTabKey,
+  unlockBodyScroll,
 } from "@/api/commentWatch";
 
 const props = defineProps({ kind: { type: String, default: "videos" } });
@@ -41,11 +44,13 @@ const statusFilter = ref("all");
 const impactWarning = ref(null);
 const impactSubmitting = ref(false);
 const impactError = ref("");
+const manageHeadingRef = ref(null);
 const impactBoxRef = ref(null);
 const impactSafeBtnRef = ref(null);
 const brokenCovers = reactive({});
 let impactTriggerEl = null;
 let impactBackdropPointerInside = false;
+let bodyScrollLocked = false;
 
 const VIDEO_STATUS_TABS = [
   { id: "all", label: "全部", param: undefined },
@@ -74,6 +79,16 @@ function badgeCountText(count) {
   return num > 99 ? "99+" : String(num);
 }
 
+function syncImpactScrollLock(open) {
+  if (open && !bodyScrollLocked) {
+    lockBodyScroll();
+    bodyScrollLocked = true;
+  } else if (!open && bodyScrollLocked) {
+    unlockBodyScroll();
+    bodyScrollLocked = false;
+  }
+}
+
 async function load() {
   controller?.abort();
   controller = new AbortController();
@@ -88,7 +103,7 @@ async function load() {
   busy.value = true;
   if (!users.isLogin) {
     busy.value = false;
-    return;
+    return version;
   }
   try {
     const params =
@@ -115,6 +130,7 @@ async function load() {
   } finally {
     if (version === generation) busy.value = false;
   }
+  return version;
 }
 
 function selectStatusTab(tabId) {
@@ -135,8 +151,8 @@ async function executeMutation(action, successText = "已保存") {
     if (props.kind !== "DANMAKU") {
       notifyCommentWatchUpdated();
     }
-    await load();
-    if (version === generation && !error.value && items.value.length === 0 && page.value > 1) {
+    const loadVersion = await load();
+    if (loadVersion === generation && !error.value && items.value.length === 0 && page.value > 1) {
       page.value -= 1;
       await load();
     }
@@ -243,6 +259,14 @@ function impactBodyDesc(modal) {
   return "修改已发布稿件后将重新进入审核";
 }
 
+function onEditDialogCloseAutoFocus() {
+  if (impactWarning.value) {
+    nextTick(() => {
+      impactSafeBtnRef.value?.focus?.();
+    });
+  }
+}
+
 function closeImpactModal() {
   if (impactSubmitting.value) return;
   impactWarning.value = null;
@@ -250,9 +274,11 @@ function closeImpactModal() {
   impactBackdropPointerInside = false;
   const target = impactTriggerEl;
   impactTriggerEl = null;
-  nextTick(() => {
-    target?.focus?.();
-  });
+  if (!editing.value) {
+    nextTick(() => {
+      target?.focus?.();
+    });
+  }
 }
 
 function onImpactOverlayPointerDown(event) {
@@ -291,6 +317,9 @@ async function confirmForceMutation() {
       impactWarning.value = null;
       editing.value = null;
       impactTriggerEl = null;
+      nextTick(() => {
+        manageHeadingRef.value?.focus?.();
+      });
     } else if (res?.message) {
       impactError.value = res.message;
     }
@@ -426,6 +455,7 @@ function navigate(delta) {
 
 function handleDocumentKeydown(event) {
   if (!impactWarning.value) return;
+  if (event.defaultPrevented || isImeComposing(event)) return;
   if (event.key === "Tab") {
     trapDialogTabKey(impactBoxRef.value, event);
     return;
@@ -436,6 +466,13 @@ function handleDocumentKeydown(event) {
     closeImpactModal();
   }
 }
+
+watch(
+  () => Boolean(impactWarning.value),
+  (open) => {
+    syncImpactScrollLock(open);
+  }
+);
 
 watch(
   () => [props.kind, users.user?.userId, users.isLogin],
@@ -458,6 +495,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   generation++;
   controller?.abort();
+  syncImpactScrollLock(false);
   if (typeof document !== "undefined") {
     document.removeEventListener("keydown", handleDocumentKeydown, true);
   }
@@ -468,7 +506,7 @@ onBeforeUnmount(() => {
   <section class="creator-manage">
     <header class="manage-heading">
       <div>
-        <h1>
+        <h1 ref="manageHeadingRef" tabindex="-1">
           {{
             kind === "videos"
               ? "稿件管理"
@@ -716,7 +754,7 @@ onBeforeUnmount(() => {
     </footer>
 
     <el-dialog
-      :model-value="!!editing"
+      :model-value="!!editing && !impactWarning"
       title="编辑稿件"
       width="min(560px, calc(100vw - 32px))"
       class="creator-edit-dialog"
@@ -724,7 +762,8 @@ onBeforeUnmount(() => {
       :close-on-press-escape="!impactWarning && !busy && !impactSubmitting"
       :show-close="!impactWarning && !busy && !impactSubmitting"
       align-center
-      @close="if (!busy && !impactSubmitting) editing = null;"
+      @close="if (!impactWarning && !busy && !impactSubmitting) editing = null;"
+      @close-auto-focus="onEditDialogCloseAutoFocus"
     >
       <form v-if="editing" class="creator-edit-form" @submit.prevent="save">
         <label for="creator-edit-title">标题</label>
@@ -763,7 +802,7 @@ onBeforeUnmount(() => {
       @pointerdown="onImpactOverlayPointerDown"
       @click="onImpactOverlayClick"
     >
-      <div ref="impactBoxRef" class="impact-modal-box">
+      <div ref="impactBoxRef" class="impact-modal-box" tabindex="-1">
         <div class="impact-warn-head">
           <div class="impact-warn-icon" aria-hidden="true">!</div>
           <div class="impact-warn-head-text">

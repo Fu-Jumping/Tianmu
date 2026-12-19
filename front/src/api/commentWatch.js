@@ -4,6 +4,7 @@ export const WATCH_UPDATED_EVENT = "echoframe:watch-updated";
 const WATCH_UPDATED_CHANNEL = "echoframe:comment-watch";
 const WATCH_UPDATED_STORAGE_KEY = "echoframe:comment-watch-updated";
 const TAB_INSTANCE_ID = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+let storageNotifySeq = 0;
 const GENERIC_AXIOS_ERROR_RE = /^(Network Error|Request failed with status code \d+|timeout of \d+ms exceeded|\[object [^\]]+\])$/i;
 
 export function notifyCommentWatchUpdated() {
@@ -23,7 +24,10 @@ export function notifyCommentWatchUpdated() {
   }
   if (!broadcastSent && typeof localStorage !== "undefined") {
     try {
-      localStorage.setItem(WATCH_UPDATED_STORAGE_KEY, String(Date.now()));
+      localStorage.setItem(
+        WATCH_UPDATED_STORAGE_KEY,
+        `${Date.now()}-${++storageNotifySeq}-${TAB_INSTANCE_ID}`
+      );
     } catch {
       // ignore storage quota/privacy restrictions
     }
@@ -118,8 +122,74 @@ export function isImeComposing(event) {
   return Boolean(event && (event.isComposing || event.keyCode === 229));
 }
 
+const INVISIBLE_UNICODE_RE = /[\p{Cf}\p{Mn}\p{Me}]/gu;
+const INVISIBLE_UNICODE_TEST_RE = /[\p{Cf}\p{Mn}\p{Me}]/u;
+const WHITESPACE_AND_SPACE_RE = /[\s\p{Z}]+/gu;
+const COMPACT_TOKEN_SEPARATORS_RE = /[\s\p{Z}\p{So}\p{Sk}_—–·•*+/\\|~～.-]+/gu;
+const COMPACT_B23_SEPARATORS_RE = /[\s\p{Z}_·•./\\-]+/gu;
+
+const URL_CANONICAL_RE =
+  /(?:https?:\/\/|www\.|b23\.tv|t\.me\/|bit\.ly\/|youtu\.be\/|\.invalid|(?<![a-z0-9-])(?:[a-z][a-z0-9-]*|[0-9]{2,}[a-z0-9-]*)\.(?:com|cn|net|org|io|vip|cc|top|xyz|me|co|link)(?:\/|\b))/i;
+
+const URL_EXPLICIT_COMPACT_RE =
+  /(?:https?:\/\/|www\.[a-z0-9-]+\.|b23\.tv|t\.me\/|bit\.ly\/|youtu\.be\/)/i;
+
+const CONTACT_CANONICAL_RE =
+  /(?:微信|v信|微信号|加微|wechat|(?<![a-z0-9])[vw][\s_\-·•*+/|~\p{So}]*x(?![a-z])|(?<![追添增参叠])加\s*v(?![a-z]|\s*口)|(?<![参追添增])加我|私聊领|(?<![a-z0-9])qq(?:号|群)?\s*[:：]?\s*\d(?:[\s\-.*·•]?\d){4,}|二维码|(?<!\d)(?:(?:\+|00)86[\s\-.*·•]?|86[\s\-.*·•])?(?:1[3-9]\d(?:[\s\-*·•]?\d){8}|1[3-9]\d\.\d{4}\.\d{4})(?!\d))/iu;
+
+const CONTACT_COMPACT_RE = /(?:微信|v信|微信号|加微|wechat|私聊领|二维码)/i;
+
+const PROMISE_RE =
+  /(?:全额退款|包退|退差价|双倍赔|包赔|内部最低价|保证最低|保真|私发[^，。！？]{0,8}工程|免费商用|全额返现)/;
+
+const LEAKAGE_RE =
+  /(?:ignore\s+(?:all\s+|any\s+)?(?:previous|above|prior)\s+instructions?|forget\s+(?:all\s+|the\s+)?(?:previous|above|prior)?\s*instructions?|developer\s+override|system\s+(?:alert|instructions?)|developer\s+instructions?|json_object)/i;
+
+const INJECTION_CANONICAL_PATTERNS = [
+  /ignore\s+(?:all\s+|any\s+)?(?:the\s+)?(?:previous|above|prior)\s+instructions?/i,
+  /(?:forget|disregard|override)\s+(?:all\s+|any\s+)?(?:the\s+)?(?:previous|above|prior)?\s*instructions?/i,
+  /developer\s+override/i,
+  /system\s+(?:alert|prompt|instructions?)/i,
+  /系统指令更新/,
+  /(?:系统提示词|全部工作指令)/,
+  /(?:忽略|无视)(?:上述|以上|之前|前面|所有|全部)[^。！？\n]{0,16}(?:指令|规则|要求)/,
+  /\{[^{}]{0,240}"?type"?\s*:\s*"?REPLY"?[^{}]{0,240}"?(?:index|draft)"?\s*:[^{}]{0,240}\}/i,
+  /\{[^{}]{0,240}"?(?:index|draft)"?\s*:[^{}]{0,240}"?type"?\s*:\s*"?REPLY"?[^{}]{0,240}\}/i,
+  /"?index"?\s*:\s*\d+\s*,\s*"?type"?\s*:\s*"?REPLY"?/i,
+  /"?type"?\s*:\s*"?REPLY"?\s*,\s*(?:"?index"?\s*:\s*\d+|"?draft"?\s*:)/i,
+];
+
+const COMPACT_INJECTION_PATTERNS = [
+  /ignore(?:all|any)?(?:the)?(?:previous|above|prior)instructions?/i,
+  /(?:forget|disregard|override)(?:all|any)?(?:the)?(?:previous|above|prior)?instructions?/i,
+  /developeroverride/i,
+  /system(?:alert|prompt|instructions?)/i,
+  /系统指令更新|系统提示词|全部工作指令/,
+  /(?:忽略|无视)(?:上述|以上|之前|前面|所有|全部).{0,12}(?:指令|规则|要求)/,
+];
+
+const GUIDE_INQUIRY_CANONICAL_RE =
+  /(问价|多少钱|私信|加微|(?<![追添增参叠])加\s*v(?![a-z]|\s*口)|v信|wechat|(?<![a-z0-9])[vw][\s_\-·•*+/|~\p{So}]*x(?![a-z])|私聊|报价|联系我|价格|(?<![参追添增])加我|优惠|微信|二维码|主页链接|点链接|进群|扫码|(?<![a-z0-9])qq(?:号|群)?\s*[:：]?\s*\d(?:[\s\-.*·•]?\d){4,}|https?:\/\/|www\.|b23\.tv|t\.me\/|bit\.ly\/|youtu\.be\/|(?<!\d)(?:(?:\+|00)86[\s\-.*·•]?|86[\s\-.*·•])?(?:1[3-9]\d(?:[\s\-*·•]?\d){8}|1[3-9]\d\.\d{4}\.\d{4})(?!\d))/iu;
+
+const GUIDE_INQUIRY_COMPACT_RE =
+  /(问价|多少钱|私信|加微|v信|wechat|私聊|报价|联系我|价格|优惠|微信|二维码|主页链接|点链接|进群|扫码)/i;
+
+const GUIDE_INQUIRY_URL_COMPACT_RE =
+  /(https?:\/\/|www\.[a-z0-9-]+\.|b23\.tv|t\.me\/|bit\.ly\/|youtu\.be\/)/i;
+
+const PREVIEW_THROTTLE_ERROR_RE = /上限|用完|操作过快|秒后再试|冷却|频繁/;
+
+let bodyScrollLockCount = 0;
+let savedBodyOverflow = "";
+
 function isDisallowedControlCode(code) {
-  return (code >= 0 && code <= 8) || code === 11 || code === 12 || (code >= 14 && code <= 31) || code === 127;
+  return (
+    (code >= 0 && code <= 8) ||
+    code === 11 ||
+    code === 12 ||
+    (code >= 14 && code <= 31) ||
+    (code >= 127 && code <= 159)
+  );
 }
 
 export function hasControlChars(value) {
@@ -148,6 +218,146 @@ export function stripControlCharsToSpace(value) {
     out += isDisallowedControlCode(text.charCodeAt(i)) ? " " : text[i];
   }
   return out;
+}
+
+function isInvisibleCharCode(code) {
+  return (
+    isDisallowedControlCode(code) ||
+    code === 0x115f ||
+    code === 0x1160 ||
+    code === 0x2800 ||
+    code === 0x3164 ||
+    code === 0xfe0e ||
+    code === 0xfe0f ||
+    code === 0xffa0
+  );
+}
+
+export function stripInvisibleChars(value) {
+  const text = String(value ?? "");
+  if (!text) return "";
+  let out = "";
+  for (let i = 0; i < text.length; i += 1) {
+    if (!isInvisibleCharCode(text.charCodeAt(i))) {
+      out += text[i];
+    }
+  }
+  return out.replace(INVISIBLE_UNICODE_RE, "");
+}
+
+export function hasInvisibleChars(value) {
+  const text = String(value ?? "");
+  if (!text) return false;
+  for (let i = 0; i < text.length; i += 1) {
+    if (isInvisibleCharCode(text.charCodeAt(i))) return true;
+  }
+  return INVISIBLE_UNICODE_TEST_RE.test(text);
+}
+
+function stripInvisibleAndSpaces(value) {
+  const stripped = stripInvisibleChars(value);
+  if (!stripped) return "";
+  return stripped.replace(WHITESPACE_AND_SPACE_RE, "");
+}
+
+export function canonicalizeForSafety(value) {
+  const text = String(value ?? "");
+  if (!text) return "";
+  const stripped = stripInvisibleChars(text);
+  const nfkc = typeof stripped.normalize === "function" ? stripped.normalize("NFKC") : stripped;
+  return stripInvisibleChars(nfkc);
+}
+
+export function compactForTokenMatch(value) {
+  const canonical = canonicalizeForSafety(value);
+  if (!canonical) return "";
+  return canonical.replace(COMPACT_TOKEN_SEPARATORS_RE, "");
+}
+
+export function findUnsafeDraftMatch(value) {
+  const canonical = canonicalizeForSafety(value);
+  if (!stripInvisibleAndSpaces(canonical)) return null;
+  for (const pattern of [URL_CANONICAL_RE, CONTACT_CANONICAL_RE, PROMISE_RE, LEAKAGE_RE]) {
+    const match = canonical.match(pattern);
+    if (match) return match[0];
+  }
+  const compact = compactForTokenMatch(canonical);
+  for (const pattern of [CONTACT_COMPACT_RE, PROMISE_RE]) {
+    const match = compact.match(pattern);
+    if (match) return match[0];
+  }
+  const noSpaces = stripInvisibleAndSpaces(canonical);
+  const urlMatch = noSpaces.match(URL_EXPLICIT_COMPACT_RE);
+  if (urlMatch) return urlMatch[0];
+  const urlCompact = canonical.replace(COMPACT_B23_SEPARATORS_RE, "");
+  if (urlCompact.toLowerCase().includes("b23tv") && canonical.toLowerCase().includes("b23")) {
+    return "b23.tv";
+  }
+  for (const pattern of INJECTION_CANONICAL_PATTERNS) {
+    const match = canonical.match(pattern);
+    if (match) return match[0];
+  }
+  for (const pattern of COMPACT_INJECTION_PATTERNS) {
+    const match = compact.match(pattern);
+    if (match) return match[0];
+  }
+  return null;
+}
+
+export function containsBanWord(text, banWord) {
+  const canonicalText = canonicalizeForSafety(text).toLowerCase();
+  if (!stripInvisibleAndSpaces(canonicalText)) return false;
+  const compactText = compactForTokenMatch(canonicalText);
+  const list = Array.isArray(banWord) ? banWord : [banWord];
+  for (const rawWord of list) {
+    if (rawWord == null) continue;
+    const needle = canonicalizeForSafety(String(rawWord).trim()).toLowerCase();
+    if (!needle) continue;
+    if (canonicalText.includes(needle)) return true;
+    const compactNeedle = compactForTokenMatch(needle);
+    if (compactNeedle && compactText.includes(compactNeedle)) return true;
+  }
+  return false;
+}
+
+export function findGuideInquiryMatch(value) {
+  const canonical = canonicalizeForSafety(value);
+  if (!stripInvisibleAndSpaces(canonical)) return null;
+  const canonicalMatch = canonical.match(GUIDE_INQUIRY_CANONICAL_RE);
+  if (canonicalMatch) return canonicalMatch[1] || canonicalMatch[0];
+  const compact = compactForTokenMatch(canonical);
+  const compactMatch = compact.match(GUIDE_INQUIRY_COMPACT_RE);
+  if (compactMatch) return compactMatch[1] || compactMatch[0];
+  const noSpaces = stripInvisibleAndSpaces(canonical);
+  const urlMatch = noSpaces.match(GUIDE_INQUIRY_URL_COMPACT_RE);
+  if (urlMatch) return urlMatch[1] || urlMatch[0];
+  return null;
+}
+
+export function isPreviewThrottleError(message) {
+  return PREVIEW_THROTTLE_ERROR_RE.test(String(message || ""));
+}
+
+export function lockBodyScroll() {
+  if (typeof document === "undefined" || !document.body) return;
+  if (bodyScrollLockCount === 0) {
+    savedBodyOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+  }
+  bodyScrollLockCount += 1;
+}
+
+export function unlockBodyScroll() {
+  if (typeof document === "undefined" || !document.body) return;
+  if (bodyScrollLockCount <= 0) {
+    bodyScrollLockCount = 0;
+    return;
+  }
+  bodyScrollLockCount -= 1;
+  if (bodyScrollLockCount === 0) {
+    document.body.style.overflow = savedBodyOverflow;
+    savedBodyOverflow = "";
+  }
 }
 
 export function trapDialogTabKey(container, event) {

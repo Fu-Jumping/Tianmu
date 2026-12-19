@@ -398,8 +398,8 @@ export default {
       // 记录上次点击回复的评论id
       this.lastClickCmtId = comment.commentId;
 
-      // 根评论没有parentCommentId，可以根据这个回复的是子评论还是根评论，同时可以根据这个判断是否拥有同一个根评论来控制回复框的显示
-      if (comment.parentCommentId) {
+      // 根评论没有parentCommentId（或为 "0"），可以根据这个判断回复的是子评论还是根评论，同时据此控制回复框显示
+      if (comment.parentCommentId && String(comment.parentCommentId) !== "0") {
         // 回复子评论或者后代评论
         let rootItem = this.getRootComment(this.commentList, comment);
         this.commentInfo.rootCommentId = rootItem?.commentId || "";
@@ -413,7 +413,7 @@ export default {
       this.replyPlaceHolder = "回复 @" + comment.nickname + "：";
       this.$nextTick(() => {
         // 让回复输入框聚焦
-        this.$refs.ReplyTextareaRef[0].focusTextarea();
+        this.$refs.ReplyTextareaRef?.[0]?.focusTextarea?.();
       });
     },
 

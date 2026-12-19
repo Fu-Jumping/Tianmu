@@ -15,11 +15,13 @@ import {
   formatWatchTime,
   isAbortError,
   isImeComposing,
+  lockBodyScroll,
   notifyCommentWatchUpdated,
   replyCreatorComment,
   setVideoCommentWatchEnabled,
   subscribeCommentWatchUpdates,
   trapDialogTabKey,
+  unlockBodyScroll,
 } from "@/api/commentWatch";
 
 const route = useRoute();
@@ -63,10 +65,13 @@ let quickReplyTriggerEl = null;
 
 const deleteTarget = ref(null);
 const deleting = ref(false);
+const deleteError = ref("");
 const deleteModalCardRef = ref(null);
 const deleteCancelBtnRef = ref(null);
+const tableScrollWrapRef = ref(null);
 let deleteTriggerEl = null;
 let deleteBackdropPointerInside = false;
+let bodyScrollLocked = false;
 
 let loadController = null;
 let mutationController = null;
@@ -290,9 +295,20 @@ function resetPortalState() {
   quickReplyId.value = "";
   quickReplyText.value = "";
   deleteTarget.value = null;
+  deleteError.value = "";
   actionBusy.value = false;
   deleting.value = false;
   error.value = "";
+}
+
+function syncDeleteScrollLock(open) {
+  if (open && !bodyScrollLocked) {
+    lockBodyScroll();
+    bodyScrollLocked = true;
+  } else if (!open && bodyScrollLocked) {
+    unlockBodyScroll();
+    bodyScrollLocked = false;
+  }
 }
 
 function markCoverBroken(url) {
@@ -459,9 +475,9 @@ function onPickerOptionKeydown(event, idx) {
   }
 }
 
-function selectVideoFilter(vid, { fromKeyboard = false } = {}) {
+function selectVideoFilter(vid) {
   const nextId = String(vid);
-  closePicker({ restoreFocus: fromKeyboard });
+  closePicker({ restoreFocus: true });
   if (selectedVideoId.value === nextId && !error.value) {
     return;
   }
@@ -641,6 +657,7 @@ function goWatchSettings() {
 
 async function openDeleteConfirm(row, event) {
   pickerOpen.value = false;
+  deleteError.value = "";
   deleteTriggerEl = event?.currentTarget || (typeof document !== "undefined" ? document.activeElement : null);
   deleteTarget.value = {
     itemId: String(row.itemId),
@@ -656,6 +673,7 @@ async function openDeleteConfirm(row, event) {
 function closeDeleteConfirm() {
   if (deleting.value) return;
   deleteTarget.value = null;
+  deleteError.value = "";
   deleteBackdropPointerInside = false;
   const target = deleteTriggerEl;
   deleteTriggerEl = null;
@@ -682,6 +700,7 @@ async function confirmDeleteComment() {
   mutationController?.abort();
   mutationController = new AbortController();
   deleting.value = true;
+  deleteError.value = "";
   try {
     await deleteCreatorFeedback("COMMENT", deleteTarget.value.itemId, {
       signal: mutationController.signal,
@@ -690,6 +709,7 @@ async function confirmDeleteComment() {
     if (unmounted || actor !== users.user?.userId) return;
     ElMessage.success("已删除该条评论");
     deleteTarget.value = null;
+    deleteError.value = "";
     deleteTriggerEl = null;
     if (comments.value.length <= 1 && page.value > 1) {
       page.value -= 1;
@@ -700,9 +720,19 @@ async function confirmDeleteComment() {
       page.value -= 1;
       await loadData();
     }
+    if (!unmounted) {
+      await nextTick();
+      if (tableScrollWrapRef.value && typeof tableScrollWrapRef.value.focus === "function") {
+        tableScrollWrapRef.value.focus();
+      } else if (typeof document !== "undefined") {
+        document.getElementById("portal-tab-all")?.focus?.();
+      }
+    }
   } catch (err) {
     if (!isAbortError(err) && !unmounted) {
-      ElMessage.error(extractRequestError(err, "删除评论失败，请重试"));
+      const msg = extractRequestError(err, "删除评论失败，请重试");
+      deleteError.value = msg;
+      ElMessage.error(msg);
     }
   } finally {
     if (!unmounted) {
@@ -724,17 +754,20 @@ function handleDocumentFocusIn(event) {
 }
 
 function handleDocumentKeydown(event) {
-  if (isImeComposing(event)) return;
+  if (event.defaultPrevented || isImeComposing(event)) return;
   if (deleteTarget.value && event.key === "Tab") {
     trapDialogTabKey(deleteModalCardRef.value, event);
     return;
   }
   if (event.key === "Escape") {
     if (deleteTarget.value) {
+      event.preventDefault();
       closeDeleteConfirm();
     } else if (pickerOpen.value) {
+      event.preventDefault();
       closePicker({ restoreFocus: true });
     } else if (quickReplyId.value) {
+      event.preventDefault();
       cancelQuickReply({ restoreFocus: true });
     }
   }
@@ -756,6 +789,7 @@ function handleVisibilityChange() {
 watch(
   () => route?.query?.tab,
   (tabQuery) => {
+    if (route?.path !== "/platform/comment") return;
     const target = tabQuery === "watch" ? "watch" : "all";
     if (target !== activeTab.value) {
       activeTab.value = target;
@@ -763,6 +797,13 @@ watch(
       quickReplyId.value = "";
       loadData();
     }
+  }
+);
+
+watch(
+  () => Boolean(deleteTarget.value),
+  (open) => {
+    syncDeleteScrollLock(open);
   }
 );
 
@@ -796,6 +837,7 @@ onBeforeUnmount(() => {
   loadController?.abort();
   mutationController?.abort();
   unsubscribeWatch?.();
+  syncDeleteScrollLock(false);
   if (typeof document !== "undefined") {
     document.removeEventListener("mousedown", handleDocumentPointerDown);
     document.removeEventListener("focusin", handleDocumentFocusIn);
@@ -841,6 +883,7 @@ onBeforeUnmount(() => {
         </button>
       </div>
       <button
+        v-if="watchAvailable"
         type="button"
         class="btn btn-sm portal-settings-btn"
         @click="goWatchSettings"
@@ -882,7 +925,7 @@ onBeforeUnmount(() => {
       role="tabpanel"
       aria-labelledby="portal-tab-all"
     >
-      <template v-if="overviewLoaded && !error">
+      <template v-if="overviewLoaded && !error && watchAvailable">
         <div v-if="showActiveReminder" class="watch-reminder-bar">
           <div class="watch-reminder-left">
             <strong class="reminder-lead">{{
@@ -1080,6 +1123,7 @@ onBeforeUnmount(() => {
 
         <div
           v-else-if="comments.length"
+          ref="tableScrollWrapRef"
           class="table-scroll-wrap"
           :class="{ 'is-refreshing': loading }"
           tabindex="0"
@@ -1093,7 +1137,7 @@ onBeforeUnmount(() => {
             <thead>
               <tr>
                 <th scope="col" class="col-viewer">观众</th>
-                <th scope="col">评论内容</th>
+                <th scope="col" class="col-comment">评论内容</th>
                 <th scope="col" class="col-video">所属视频</th>
                 <th scope="col" class="col-actions">操作</th>
               </tr>
@@ -1104,7 +1148,7 @@ onBeforeUnmount(() => {
                   <div class="viewer-cell">
                     <span class="avatar-circle" aria-hidden="true">{{ avatarChar(row.nickname) }}</span>
                     <div class="viewer-meta">
-                      <strong>{{ row.nickname || "用户" }}</strong>
+                      <strong :title="row.nickname || '用户'">{{ row.nickname || "用户" }}</strong>
                       <time>{{ formatWatchTime(row.createdAt) }}</time>
                     </div>
                   </div>
@@ -1246,6 +1290,13 @@ onBeforeUnmount(() => {
         <div class="empty-state-title">正在加载值守列表…</div>
       </div>
 
+      <div v-else-if="!error && !watchAvailable" class="portal-card empty-state-box">
+        <div class="empty-state-title">此站点尚未启用评论值守</div>
+        <button type="button" class="btn btn-sm" @click="switchPortalTab('all')">
+          返回全部评论
+        </button>
+      </div>
+
       <div v-else-if="!error && !sortedWatchVideos.length" class="portal-card empty-state-box">
         <div class="empty-state-title">暂无开启值守或待处理评论的视频</div>
         <router-link to="/platform/manuscripts" class="btn btn-primary btn-sm link-btn">
@@ -1355,7 +1406,7 @@ onBeforeUnmount(() => {
       @pointerdown="onDeleteOverlayPointerDown"
       @click="onDeleteOverlayClick"
     >
-      <div ref="deleteModalCardRef" class="dialog-card danger">
+      <div ref="deleteModalCardRef" class="dialog-card danger" tabindex="-1">
         <div class="dialog-head">
           <div>
             <h2 id="del-comment-modal-title" class="dialog-title">确认删除这条观众评论？</h2>
@@ -1376,6 +1427,9 @@ onBeforeUnmount(() => {
         <div class="dialog-body">
           <div class="dialog-notice-box danger">
             <strong>{{ deleteTarget.nickname }}：</strong>{{ excerptText(deleteTarget.content) }}
+          </div>
+          <div v-if="deleteError" class="dialog-inline-error" role="alert">
+            {{ deleteError }}
           </div>
         </div>
         <div class="dialog-footer">
@@ -1798,6 +1852,7 @@ onBeforeUnmount(() => {
 
 .data-table {
   width: 100%;
+  min-width: 820px;
   border-collapse: collapse;
 }
 
@@ -1809,6 +1864,7 @@ onBeforeUnmount(() => {
   background: #f8f9fb;
   padding: 10px 14px;
   border-bottom: 1px solid var(--border);
+  white-space: nowrap;
 }
 
 .data-table td {
@@ -1824,6 +1880,10 @@ onBeforeUnmount(() => {
 
 .col-viewer {
   width: 164px;
+}
+
+.col-comment {
+  min-width: 240px;
 }
 
 .col-video {
@@ -2255,6 +2315,17 @@ onBeforeUnmount(() => {
   background: var(--red-soft);
   border-color: var(--red-border);
   color: #7f1d1d;
+}
+
+.dialog-inline-error {
+  margin-top: 10px;
+  border-radius: 6px;
+  padding: 8px 10px;
+  background: var(--red-soft);
+  border: 1px solid #f5a8a1;
+  color: #991b1b;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
 }
 
 .dialog-footer {

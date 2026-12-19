@@ -165,12 +165,15 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
         // 第一遍遍历：初始化所有评论对象
         for (Comment comment : comments) {
             Long parentId = comment.getParentCommentId();
+            User author = userMap.get(comment.getUserId());
             if (isRootParent(parentId)) {
                 // 顶级评论 -> TMCommentVideoResponse
                 CommentVideoResponse response = new CommentVideoResponse();
                 BeanUtil.copyProperties(comment, response);
-                response.setNickname(userMap.get(comment.getUserId()).getNickname());
-                response.setAvatar(userMap.get(comment.getUserId()).getAvatar());
+                if (author != null) {
+                    response.setNickname(author.getNickname());
+                    response.setAvatar(author.getAvatar());
+                }
                 response.setChildren(new ArrayList<>());
                 videoResponseMap.put(comment.getCommentId(), response);
                 rootComments.add(response);
@@ -178,8 +181,10 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
                 // 子评论 -> TMCommentResponse
                 CommentResponse response = new CommentResponse();
                 BeanUtil.copyProperties(comment, response);
-                response.setNickname(userMap.get(comment.getUserId()).getNickname());
-                response.setAvatar(userMap.get(comment.getUserId()).getAvatar());
+                if (author != null) {
+                    response.setNickname(author.getNickname());
+                    response.setAvatar(author.getAvatar());
+                }
                 commentResponseMap.put(comment.getCommentId(), response);
             }
         }

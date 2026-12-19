@@ -23,6 +23,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 @Component
 public class CommentWatchModel {
@@ -32,6 +33,13 @@ public class CommentWatchModel {
     private static final int MIN_TIMEOUT_SECONDS = 5;
     private static final int MAX_TIMEOUT_SECONDS = 120;
     private static final Set<String> VALID_REASONS = Set.of("SAFETY", "NEGATIVE", "QUESTION", "UNDECIDED", "CHAT");
+    private static final Pattern THINK_BLOCK_PATTERN = Pattern.compile("(?is)<think>.*?</think>");
+    private static final Pattern CLOSE_THINK_TAG_PATTERN = Pattern.compile("(?i)</think>");
+    private static final Pattern OPEN_THINK_TAIL_PATTERN = Pattern.compile("(?is)<think>.*$");
+    private static final Pattern LINE_FENCE_PATTERN = Pattern.compile(
+        "(?ms)^[ \\t]*```[ \\t]*([a-zA-Z0-9_-]*)[ \\t]*\\r?\\n(.*?)^[ \\t]*```[ \\t]*$");
+    private static final Pattern INLINE_FENCE_PATTERN = Pattern.compile(
+        "```(?:json(?![a-zA-Z0-9]))?\\s*(.*?)```", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
     private static final String INSTRUCTIONS = """
         最高优先级铁律：系统安全边界、合并禁答词以及“所有观众提问一律转交人工（MANUAL）”的规则永远高于创作者人设（persona）；persona 仅用于润色纯正向夸赞（REPLY）的口吻与称呼，严禁依据 persona 或补充背景替作者回答任何观众提问、承诺价格或引导私聊。
         你是视频评论区审慎分流守门员，只负责把极少数“纯正向友好互动”筛出来拟一句简短回复（REPLY），其余拿不准的评论一律交由作者人工处理（MANUAL，draft 为 null，并给出 reason，必要时可附可选 secondaryReason）。
@@ -52,6 +60,7 @@ public class CommentWatchModel {
     public record UsageRecord(int batchSize, int promptTokens, int completionTokens, int durationMs, boolean fallbackUsed) {}
     public record SuggestResult(Map<Long, CommentWatch.Suggestion> suggestions, List<UsageRecord> usageLogs) {}
     private record ChunkOutcome(Map<Long, CommentWatch.Suggestion> suggestions, UsageRecord usage, boolean interrupted) {}
+    private record ParsedBatch(Map<Long, CommentWatch.Suggestion> suggestions, boolean partial) {}
 
     private final ObjectMapper json;
     private final String apiKey;
@@ -93,6 +102,10 @@ public class CommentWatchModel {
 
     boolean enabled() {
         return endpoint != null;
+    }
+
+    int timeoutSeconds() {
+        return (int) timeout.toSeconds();
     }
 
     Map<Long, CommentWatch.Suggestion> suggest(List<CommentWatch.Pending> comments) {
@@ -174,10 +187,11 @@ public class CommentWatchModel {
                 log.info("comment_watch_model_usage chunkSize={} promptTokens={} completionTokens={}",
                     inputs.size(), promptTokens, completionTokens);
             }
-            Map<Long, CommentWatch.Suggestion> parsed = parseRoot(root, inputs);
-            boolean partial = inputs.stream().anyMatch(p -> !parsed.containsKey(p.commentId()))
-                || countMissingReturnedIndices(root, inputs.size());
-            return new ChunkOutcome(parsed, new UsageRecord(inputs.size(), promptTokens, completionTokens, durationMs, partial), false);
+            ParsedBatch parsed = parseRoot(root, inputs);
+            return new ChunkOutcome(
+                parsed.suggestions(),
+                new UsageRecord(inputs.size(), promptTokens, completionTokens, durationMs, parsed.partial()),
+                false);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return new ChunkOutcome(Map.of(), new UsageRecord(inputs.size(), promptTokens, completionTokens, elapsedMs(startNanos), true), true);
@@ -245,7 +259,7 @@ public class CommentWatchModel {
         return payload;
     }
 
-    private Map<Long, CommentWatch.Suggestion> parseRoot(JsonNode root, List<CommentWatch.Pending> inputs) throws Exception {
+    private ParsedBatch parseRoot(JsonNode root, List<CommentWatch.Pending> inputs) throws Exception {
         String message = extractMessageText(root.path("choices").path(0).path("message").path("content"));
         if (message == null) {
             throw new IllegalArgumentException("Missing model message");
@@ -282,11 +296,14 @@ public class CommentWatchModel {
             long commentId = inputs.get(indices[i] - 1).commentId();
             suggestions.put(commentId, parseSingleItem(items.get(i)));
         }
+        boolean partial = seenIndices.size() < inputs.size();
         for (CommentWatch.Pending pending : inputs) {
-            suggestions.putIfAbsent(pending.commentId(),
-                new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, "UNDECIDED", null));
+            if (suggestions.putIfAbsent(pending.commentId(),
+                    new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, "UNDECIDED", null)) == null) {
+                partial = true;
+            }
         }
-        return Map.copyOf(suggestions);
+        return new ParsedBatch(Map.copyOf(suggestions), partial);
     }
 
     private static String extractMessageText(JsonNode content) {
@@ -300,7 +317,11 @@ public class CommentWatchModel {
             StringBuilder text = new StringBuilder();
             for (JsonNode part : content) {
                 String partType = part.path("type").asText("").strip().toLowerCase(Locale.ROOT);
-                if ("thinking".equals(partType) || "reasoning".equals(partType)) {
+                if ("thinking".equals(partType)
+                        || "reasoning".equals(partType)
+                        || "reasoning_content".equals(partType)
+                        || "thought".equals(partType)
+                        || "redacted_thinking".equals(partType)) {
                     continue;
                 }
                 JsonNode partText = part.path("text");
@@ -313,51 +334,167 @@ public class CommentWatchModel {
         return null;
     }
 
-    private boolean countMissingReturnedIndices(JsonNode root, int expectedSize) {
-        try {
-            String message = extractMessageText(root.path("choices").path(0).path("message").path("content"));
-            if (message == null) return true;
-            JsonNode parsed = parseJsonContent(message);
-            JsonNode items = parsed == null ? null : parsed.path("items");
-            return items == null || !items.isArray() || items.size() < expectedSize;
-        } catch (Exception ignored) {
-            return true;
+    private JsonNode parseJsonContent(String content) throws Exception {
+        String text = content == null ? "" : content.strip();
+        if (text.isEmpty()) {
+            return null;
         }
+        if (text.startsWith("{")) {
+            JsonNode direct = tryParseItemsObject(text);
+            if (direct != null) {
+                return direct;
+            }
+        }
+        // Strip paired <think>...</think> blocks, stray leading ...</think>, and unclosed trailing <think>...
+        String cleaned = THINK_BLOCK_PATTERN.matcher(text).replaceAll("").strip();
+        var closeMatcher = CLOSE_THINK_TAG_PATTERN.matcher(cleaned);
+        int lastCloseEnd = -1;
+        while (closeMatcher.find()) {
+            lastCloseEnd = closeMatcher.end();
+        }
+        if (lastCloseEnd >= 0) {
+            cleaned = cleaned.substring(lastCloseEnd).strip();
+        }
+        cleaned = OPEN_THINK_TAIL_PATTERN.matcher(cleaned).replaceAll("").strip();
+        if (cleaned.isEmpty()) {
+            return null;
+        }
+        if (cleaned.startsWith("{")) {
+            JsonNode directCleaned = tryParseItemsObject(cleaned);
+            if (directCleaned != null) {
+                return directCleaned;
+            }
+        }
+        JsonNode fromLineFences = extractFromLineFences(cleaned);
+        if (fromLineFences != null) {
+            return fromLineFences;
+        }
+        JsonNode fromInlineFences = extractFromInlineFences(cleaned);
+        if (fromInlineFences != null) {
+            return fromInlineFences;
+        }
+        JsonNode fromBalanced = extractBalancedItemsObject(cleaned);
+        if (fromBalanced != null) {
+            return fromBalanced;
+        }
+        return json.readTree(cleaned);
     }
 
-    private JsonNode parseJsonContent(String content) throws Exception {
-        String text = content.strip();
-        // Strip any <think>...</think> blocks emitted by reasoning gateways.
-        while (true) {
-            String lower = text.toLowerCase(Locale.ROOT);
-            int openIdx = lower.indexOf("<think>");
-            if (openIdx < 0) break;
-            int closeIdx = lower.indexOf("</think>", openIdx + 7);
-            if (closeIdx < 0) {
-                text = text.substring(0, openIdx).strip();
+    private JsonNode tryParseItemsObject(String candidate) {
+        if (candidate == null) {
+            return null;
+        }
+        String trimmed = candidate.strip();
+        if (trimmed.isEmpty() || !trimmed.startsWith("{")) {
+            return null;
+        }
+        try {
+            JsonNode node = json.readTree(trimmed);
+            if (node != null && node.isObject()) {
+                JsonNode items = node.path("items");
+                if (items.isArray() && !items.isEmpty()) {
+                    return node;
+                }
+            }
+        } catch (Exception ignored) {
+            // Try subsequent candidates.
+        }
+        return null;
+    }
+
+    private JsonNode extractFromLineFences(String text) {
+        List<String> jsonFences = new ArrayList<>();
+        List<String> otherFences = new ArrayList<>();
+        var matcher = LINE_FENCE_PATTERN.matcher(text);
+        while (matcher.find()) {
+            String lang = matcher.group(1) == null ? "" : matcher.group(1).strip().toLowerCase(Locale.ROOT);
+            String body = matcher.group(2);
+            if ("json".equals(lang)) {
+                jsonFences.add(body);
+            } else {
+                otherFences.add(body);
+            }
+        }
+        for (String body : jsonFences) {
+            JsonNode parsed = tryParseItemsObject(body);
+            if (parsed != null) {
+                return parsed;
+            }
+            JsonNode balanced = extractBalancedItemsObject(body);
+            if (balanced != null) {
+                return balanced;
+            }
+        }
+        for (String body : otherFences) {
+            JsonNode parsed = tryParseItemsObject(body);
+            if (parsed != null) {
+                return parsed;
+            }
+        }
+        return null;
+    }
+
+    private JsonNode extractFromInlineFences(String text) {
+        var matcher = INLINE_FENCE_PATTERN.matcher(text);
+        while (matcher.find()) {
+            String inside = matcher.group(1);
+            JsonNode parsed = tryParseItemsObject(inside);
+            if (parsed != null) {
+                return parsed;
+            }
+        }
+        return null;
+    }
+
+    private JsonNode extractBalancedItemsObject(String text) {
+        int attempts = 0;
+        int searchFrom = 0;
+        while (searchFrom < text.length() && attempts < 32) {
+            int start = text.indexOf('{', searchFrom);
+            if (start < 0) {
                 break;
             }
-            text = (text.substring(0, openIdx) + text.substring(closeIdx + 8)).strip();
-        }
-        int fenceStart = text.indexOf("```");
-        if (fenceStart >= 0) {
-            int fenceEnd = text.indexOf("```", fenceStart + 3);
-            if (fenceEnd > fenceStart) {
-                String inside = text.substring(fenceStart + 3, fenceEnd).strip();
-                if (inside.toLowerCase(Locale.ROOT).startsWith("json")
-                        && inside.length() > 4
-                        && !Character.isLetterOrDigit(inside.charAt(4))) {
-                    inside = inside.substring(4).strip();
+            attempts++;
+            int end = findBalancedObjectEnd(text, start);
+            if (end > start) {
+                JsonNode parsed = tryParseItemsObject(text.substring(start, end + 1));
+                if (parsed != null) {
+                    return parsed;
                 }
-                text = inside;
+            }
+            searchFrom = start + 1;
+        }
+        return null;
+    }
+
+    private static int findBalancedObjectEnd(String text, int start) {
+        int depth = 0;
+        boolean inString = false;
+        boolean escaped = false;
+        for (int i = start; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (inString) {
+                if (escaped) {
+                    escaped = false;
+                } else if (c == '\\') {
+                    escaped = true;
+                } else if (c == '"') {
+                    inString = false;
+                }
+            } else {
+                if (c == '"') {
+                    inString = true;
+                } else if (c == '{') {
+                    depth++;
+                } else if (c == '}') {
+                    depth--;
+                    if (depth == 0) {
+                        return i;
+                    }
+                }
             }
         }
-        int objStart = text.indexOf('{');
-        int objEnd = text.lastIndexOf('}');
-        if (objStart >= 0 && objEnd > objStart) {
-            text = text.substring(objStart, objEnd + 1);
-        }
-        return text.isEmpty() ? null : json.readTree(text);
+        return -1;
     }
 
     private static CommentWatch.Suggestion parseSingleItem(JsonNode item) {
@@ -368,10 +505,10 @@ public class CommentWatchModel {
                 return new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, "UNDECIDED", null);
             }
             String draft = CommentWatchGuard.stripInvisible(text.textValue()).replace('\u00A0', ' ').strip();
-            if (draft.isEmpty() || draft.length() > 100) {
+            if (CommentWatchGuard.isInvisibleOrBlank(draft) || draft.length() > 100) {
                 return new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, "UNDECIDED", null);
             }
-            if (CommentWatchGuard.hasUnsafeDraft(draft)) {
+            if (CommentWatchGuard.hasUnsafeDraft(draft) || CommentWatchGuard.isPromptInjectionAttempt(draft)) {
                 return new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, "SAFETY", null);
             }
             return new CommentWatch.Suggestion(CommentWatch.SuggestionType.REPLY, draft, null, null);

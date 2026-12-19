@@ -414,25 +414,31 @@ public class CommentWatch {
         List<Long> videoIds = videos.stream().map(VideoOverviewRow::videoId).toList();
         Map<Long, VideoItemAgg> aggMap = new HashMap<>();
         String inClause = placeholders(videoIds.size());
-        String notOwnerReplied = " NOT EXISTS (SELECT 1 FROM comment r WHERE r.video_id=i.video_id AND r.parent_comment_id=i.comment_id AND r.user_id=?) ";
         List<Object> aggArgs = new ArrayList<>();
-        for (int idx = 0; idx < 5; idx++) aggArgs.add(actor);
+        aggArgs.add(actor);
+        aggArgs.addAll(videoIds);
         aggArgs.addAll(videoIds);
         db.query("""
             SELECT i.video_id,
-                   SUM(CASE WHEN i.state='FAILED' AND """ + notOwnerReplied + """
+                   SUM(CASE WHEN i.state='FAILED' AND replied.parent_comment_id IS NULL
                         THEN 1 ELSE 0 END) AS failed_count,
-                   SUM(CASE WHEN i.state='REVIEW' AND i.category='MANUAL' AND """ + notOwnerReplied + """
+                   SUM(CASE WHEN i.state='REVIEW' AND i.category='MANUAL' AND replied.parent_comment_id IS NULL
                         THEN 1 ELSE 0 END) AS manual_count,
-                   SUM(CASE WHEN i.state='REVIEW' AND i.category IN ('SUGGESTED','THANKS') AND """ + notOwnerReplied + """
+                   SUM(CASE WHEN i.state='REVIEW' AND i.category IN ('SUGGESTED','THANKS') AND replied.parent_comment_id IS NULL
                         THEN 1 ELSE 0 END) AS draft_count,
-                   MAX(CASE WHEN i.state IN ('REVIEW','FAILED') AND """ + notOwnerReplied + """
+                   MAX(CASE WHEN i.state IN ('REVIEW','FAILED') AND replied.parent_comment_id IS NULL
                         THEN i.comment_id ELSE NULL END) AS latest_pending_id,
-                   MAX(CASE WHEN i.state IN ('REVIEW','FAILED') AND """ + notOwnerReplied + """
+                   MAX(CASE WHEN i.state IN ('REVIEW','FAILED') AND replied.parent_comment_id IS NULL
                         THEN c.create_time ELSE NULL END) AS latest_pending_at,
                    MAX(c.create_time) AS latest_any_at
             FROM comment_watch_item i
             LEFT JOIN comment c ON c.comment_id=i.comment_id AND c.video_id=i.video_id
+            LEFT JOIN (
+                SELECT DISTINCT r.video_id, r.parent_comment_id
+                FROM comment r
+                WHERE r.user_id=? AND r.video_id IN (""" + inClause + """
+                ) AND r.parent_comment_id IS NOT NULL AND r.parent_comment_id <> 0
+            ) replied ON replied.video_id=i.video_id AND replied.parent_comment_id=i.comment_id
             WHERE i.video_id IN (""" + inClause + ") GROUP BY i.video_id",
             rs -> {
                 LocalDateTime pendingAt = rs.getObject("latest_pending_at", LocalDateTime.class);
@@ -687,7 +693,7 @@ public class CommentWatch {
 
         List<String> mergedBanWords = CommentWatchPersona.expandBanWords(
             account.riskPackFlags(), account.customBanWords(), videoCfg.videoBanWords(), videoCfg.videoStance());
-        String mergedPersona = CommentWatchPersona.buildMergedPersona(account, videoCfg);
+        String mergedPersona = CommentWatchPersona.buildMergedPersonaForPrompt(account, videoCfg);
         VideoContext ctx = new VideoContext(videoTitle, videoDesc, mergedPersona.isEmpty() ? null : mergedPersona);
 
         String sample1Text = "讲得太好了，收藏三连支持！";
@@ -806,8 +812,11 @@ public class CommentWatch {
                    i.state,
                    i.primary_reason,
                    i.secondary_reason,
-                   i.draft,
-                   i.approved_text,
+                   CASE WHEN i.draft IS NOT NULL THEN 1 ELSE 0 END AS has_draft,
+                   CASE WHEN i.draft IS NOT NULL AND i.approved_text IS NOT NULL
+                             AND REGEXP_REPLACE(i.draft, '^[ \t\r\n\u00A0\u3000]+|[ \t\r\n\u00A0\u3000]+$', '')
+                               = REGEXP_REPLACE(i.approved_text, '^[ \t\r\n\u00A0\u3000]+|[ \t\r\n\u00A0\u3000]+$', '')
+                        THEN 1 ELSE 0 END AS direct_match,
                    c.create_time AS comment_time,
                    p.started_at AS plan_started_at
             FROM comment_watch_item i
@@ -832,10 +841,8 @@ public class CommentWatch {
             String state = rs.getString("state");
             String primaryReason = rs.getString("primary_reason");
             String secondaryReason = rs.getString("secondary_reason");
-            String draftText = rs.getString("draft");
-            String approvedText = rs.getString("approved_text");
-            boolean hasDraft = draftText != null;
-            boolean directMatch = hasDraft && approvedText != null && draftText.strip().equals(approvedText.strip());
+            boolean hasDraft = rs.getInt("has_draft") != 0;
+            boolean directMatch = rs.getInt("direct_match") != 0;
             LocalDateTime commentTime = rs.getObject("comment_time", LocalDateTime.class);
             LocalDateTime planStartedAt = rs.getObject("plan_started_at", LocalDateTime.class);
             LocalDateTime eventUtc = commentTime != null
@@ -1184,6 +1191,14 @@ public class CommentWatch {
                 skippedItems.add(new SkippedItem(Long.toString(entry.commentId()), "PLAYER_REPLIED"));
                 continue;
             }
+            if ("APPROVED".equals(item.state())) {
+                skippedItems.add(new SkippedItem(Long.toString(entry.commentId()), "ALREADY_QUEUED"));
+                continue;
+            }
+            if ("DISMISSED".equals(item.state()) || "INVALID".equals(item.state())) {
+                skippedItems.add(new SkippedItem(Long.toString(entry.commentId()), "STATE_CHANGED"));
+                continue;
+            }
             if (!"REVIEW".equals(item.state()) || !Set.of("SUGGESTED", "THANKS").contains(item.category())) {
                 throw operation("包含当前无法批量确认的评论");
             }
@@ -1402,7 +1417,11 @@ public class CommentWatch {
         };
 
         StringBuilder sql = new StringBuilder("""
-            SELECT i.state,i.draft,i.approved_text
+            SELECT i.state,
+                   CASE WHEN i.draft IS NOT NULL AND i.approved_text IS NOT NULL
+                             AND REGEXP_REPLACE(i.draft, '^[ \t\r\n\u00A0\u3000]+|[ \t\r\n\u00A0\u3000]+$', '')
+                               = REGEXP_REPLACE(i.approved_text, '^[ \t\r\n\u00A0\u3000]+|[ \t\r\n\u00A0\u3000]+$', '')
+                        THEN 1 ELSE 0 END AS direct_match
             FROM comment_watch_item i
             JOIN comment_watch_plan p ON p.video_id=i.video_id
             LEFT JOIN comment c ON c.comment_id=i.comment_id AND c.video_id=i.video_id
@@ -1424,16 +1443,10 @@ public class CommentWatch {
             String state = rs.getString("state");
             if ("DISMISSED".equals(state)) {
                 counters[2]++;
+            } else if (rs.getInt("direct_match") != 0) {
+                counters[0]++;
             } else {
-                String draft = rs.getString("draft");
-                String approved = rs.getString("approved_text");
-                String d = draft == null ? "" : draft.strip();
-                String a = approved == null ? "" : approved.strip();
-                if (d.equals(a)) {
-                    counters[0]++;
-                } else {
-                    counters[1]++;
-                }
+                counters[1]++;
             }
         }, args.toArray());
 
@@ -1596,6 +1609,11 @@ public class CommentWatch {
             pending(videoId, BATCH_SIZE));
     }
 
+    Duration reviewLeaseDuration() {
+        long timeoutSeconds = model == null ? 35L : Math.max(0, model.timeoutSeconds());
+        return Duration.ofSeconds(Math.max(180L, 2L * (timeoutSeconds + 5L) + 60L));
+    }
+
     @Transactional
     public ReviewBatch claimReviewBatch(long videoId) {
         Video video = video(videoId, " FOR UPDATE SKIP LOCKED");
@@ -1608,7 +1626,7 @@ public class CommentWatch {
         }
         LocalDateTime now = now();
         if (now.isBefore(plan.nextRunAt())) return null;
-        LocalDateTime leaseUntil = now.plusMinutes(3);
+        LocalDateTime leaseUntil = now.plus(reviewLeaseDuration());
         int claimed = db.update("""
             UPDATE comment_watch_plan SET next_run_at=?
             WHERE video_id=? AND state='ACTIVE' AND started_at=? AND next_run_at=?
@@ -1622,10 +1640,24 @@ public class CommentWatch {
 
     @Transactional
     public void backoffReview(long videoId) {
+        backoffReview(videoId, null);
+    }
+
+    @Transactional
+    public void backoffReview(long videoId, @Nullable LocalDateTime claimedNextRunAt) {
+        LocalDateTime now = now();
+        LocalDateTime retryAt = now.plusMinutes(1);
+        if (claimedNextRunAt != null) {
+            db.update("""
+                UPDATE comment_watch_plan SET next_run_at=?
+                WHERE video_id=? AND state='ACTIVE' AND next_run_at=?
+                """, retryAt, videoId, claimedNextRunAt);
+            return;
+        }
         db.update("""
             UPDATE comment_watch_plan SET next_run_at=?
             WHERE video_id=? AND state='ACTIVE' AND next_run_at<=?
-            """, now().plusMinutes(1), videoId, now());
+            """, retryAt, videoId, now);
     }
 
     @Transactional
@@ -1675,6 +1707,7 @@ public class CommentWatch {
                     if (CommentWatchGuard.containsBanWord(item.content(), banWords)
                             || CommentWatchGuard.isPromptInjectionAttempt(item.content())
                             || CommentWatchGuard.hasUnsafeDraft(item.content())
+                            || CommentWatchGuard.isPromptInjectionAttempt(candidateDraft)
                             || CommentWatchGuard.hasUnsafeDraft(candidateDraft, banWords)) {
                         category = "MANUAL";
                         draft = null;
@@ -2079,6 +2112,9 @@ public class CommentWatch {
             return "SYSTEM_GUARD";
         }
         if (draft != null && !draft.isBlank()) {
+            if (CommentWatchGuard.isPromptInjectionAttempt(draft)) {
+                return "PROMPT_INJECTION";
+            }
             String draftBan = CommentWatchGuard.findMatchedBanWord(draft, mergedBanWords);
             if (draftBan != null) {
                 return "BAN_WORD:" + draftBan;

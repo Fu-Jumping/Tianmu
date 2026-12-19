@@ -285,6 +285,57 @@ class CreatorWorkspaceTest {
         assertEquals(com.orangecode.tianmu.common.ErrorCode.PARAMS_ERROR.getCode(), badResp.getCode());
     }
 
+    @Test void storageZoneUpdateTimeAndWatchInvalidationCascadeOnStatusDeleteVideoAndDeleteFeedback() throws Exception {
+        loadWatchMigrations();
+        var shZone = java.time.ZoneId.of("Asia/Shanghai");
+        var txManager = new DataSourceTransactionManager(db.getDataSource());
+        var txTemplate = new org.springframework.transaction.support.TransactionTemplate(txManager);
+        var enabledCreator = new CreatorWorkspace(db, redis, new CommentWatchInbox(db, true), shZone);
+        var utcNow = java.time.LocalDateTime.now(java.time.ZoneOffset.UTC).truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+
+        // 1. Storage-zone update_time advances to current CST wall-clock instead of freezing at +1ms behind UTC CURRENT_TIMESTAMP
+        var shPast = java.time.LocalDateTime.now(shZone).minusHours(2).truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        db.update("UPDATE video SET update_time=? WHERE video_id=11", shPast);
+        txTemplate.executeWithoutResult(s ->
+            enabledCreator.edit(1, 11, new CreatorWorkspace.Edit("sh_title", "sh_desc", "first", "")));
+        var updatedAt = db.queryForObject("SELECT update_time FROM video WHERE video_id=11", java.time.LocalDateTime.class);
+        assertNotNull(updatedAt);
+        assertTrue(updatedAt.isAfter(java.time.LocalDateTime.now(shZone).minusSeconds(30)),
+            "update_time must advance to current Asia/Shanghai wall-clock, got " + updatedAt);
+
+        // 2. feedback("COMMENT") formats createdAt as UTC ISO-8601 using storageZone
+        var shCommentTime = java.time.LocalDateTime.of(2026, 12, 19, 18, 30, 0);
+        db.update("UPDATE video SET status=2 WHERE video_id=11");
+        db.update("INSERT INTO comment(comment_id,video_id,user_id,parent_comment_id,content,create_time) VALUES (701,11,2,0,'时区评论',?)", shCommentTime);
+        var commentFb = enabledCreator.feedback(1, "COMMENT", 1, 11L, "all", null).items().get(0);
+        assertEquals(shCommentTime.atZone(shZone).toInstant().toString(), commentFb.createdAt());
+
+        // 3. status(2->0), deleteFeedback("COMMENT"), and deleteVideo each cascade-invalidate watch items
+        db.update("INSERT INTO video(video_id,user_id,title,duration,status) VALUES (14,1,'withdraw_v',60,2),(15,1,'delete_v',60,2)");
+        db.update("INSERT INTO video_stats(video_id,comment_count) VALUES (14,2),(15,1)");
+        db.update("UPDATE user_stats SET video_count=3 WHERE user_id=1");
+        db.update("INSERT INTO comment_watch_plan(video_id,owner_id,state,started_at,ends_at,next_run_at) VALUES (14,1,'ACTIVE',?,?,?),(15,1,'ACTIVE',?,?,?)",
+            utcNow, utcNow.plusHours(72), utcNow.plusMinutes(5), utcNow, utcNow.plusHours(72), utcNow.plusMinutes(5));
+        db.update("INSERT INTO comment(comment_id,video_id,user_id,parent_comment_id,content) VALUES (711,14,2,0,'c1'),(712,14,2,0,'c2'),(715,15,2,0,'c3')");
+        db.update("INSERT INTO comment_watch_item(comment_id,video_id,state,category,draft) VALUES "
+            + "(711,14,'REVIEW','THANKS','d1'),(712,14,'APPROVED','SUGGESTED','d2'),(715,15,'FAILED','SUGGESTED','d3')");
+
+        // deleteFeedback invalidates only 711, leaving 712 untouched
+        txTemplate.executeWithoutResult(s -> enabledCreator.deleteFeedback(1, "COMMENT", 711, null));
+        assertEquals("INVALID", db.queryForObject("SELECT state FROM comment_watch_item WHERE comment_id=711", String.class));
+        assertEquals("APPROVED", db.queryForObject("SELECT state FROM comment_watch_item WHERE comment_id=712", String.class));
+
+        // status(2 -> 0) stops plan 14 and invalidates 712
+        txTemplate.executeWithoutResult(s -> enabledCreator.status(1, 14, 2, 0));
+        assertEquals("STOPPED", db.queryForObject("SELECT state FROM comment_watch_plan WHERE video_id=14", String.class));
+        assertEquals("INVALID", db.queryForObject("SELECT state FROM comment_watch_item WHERE comment_id=712", String.class));
+
+        // deleteVideo stops plan 15 and invalidates 715
+        txTemplate.executeWithoutResult(s -> enabledCreator.deleteVideo(1, 15));
+        assertEquals("STOPPED", db.queryForObject("SELECT state FROM comment_watch_plan WHERE video_id=15", String.class));
+        assertEquals("INVALID", db.queryForObject("SELECT state FROM comment_watch_item WHERE comment_id=715", String.class));
+    }
+
     private void loadWatchMigrations() throws Exception {
         for (String migration : List.of(
                 "deploy/site/migrations/20261203_comment_watch.sql",

@@ -84,10 +84,10 @@ public final class CommentWatchFastPath {
         "快来看", "看下", "看看", "看", "蹲"
     );
 
-    private static final Set<String> NEGATIVE_BRACKET_EMOTES = Set.of(
-        "吐", "呕", "无语", "问号", "黑人问号", "差评", "踩", "怒", "生气",
-        "翻白眼", "白眼", "裂开", "尴尬", "鄙视", "呵呵", "汗", "流汗", "抓狂",
-        "再见", "微笑"
+    private static final Set<String> ALLOWED_AT_CHAT_BRACKET_EMOTES = Set.of(
+        "doge", "笑哭", "吃瓜", "捂脸", "点赞", "赞", "支持", "妙啊",
+        "打call", "鼓掌", "比心", "滑稽", "偷笑", "呲牙", "哈哈", "开心",
+        "惊喜", "星星眼", "加油", "ok", "耶", "抱拳", "玫瑰", "爱心"
     );
 
     private static final Pattern AT_MENTION_PATTERN =
@@ -140,7 +140,7 @@ public final class CommentWatchFastPath {
 
         List<String> pool = selectReplyPool(effective.replyPool());
         String phrase = pool.get(Math.floorMod(commentId, pool.size()));
-        if (phrase.isEmpty() || phrase.length() > 100
+        if (CommentWatchGuard.isInvisibleOrBlank(phrase) || phrase.length() > 100
                 || CommentWatchGuard.hasUnsafeDraft(phrase, mergedBanWords)) {
             return new Decision(Action.PASS_TO_MODEL, null);
         }
@@ -155,14 +155,15 @@ public final class CommentWatchFastPath {
             return true;
         }
         String canonical = CommentWatchGuard.canonicalizeForSafety(content);
+        String compact = CommentWatchGuard.compactForTokenMatch(canonical);
         String praiseCleaned = cleanForPraiseMatch(content);
         for (String word : QUESTION_WORDS) {
-            if (canonical.contains(word) || praiseCleaned.contains(word)) {
+            if (canonical.contains(word) || compact.contains(word) || praiseCleaned.contains(word)) {
                 return true;
             }
         }
         for (String word : NEGATIVE_WORDS) {
-            if (canonical.contains(word) || praiseCleaned.contains(word)) {
+            if (canonical.contains(word) || compact.contains(word) || praiseCleaned.contains(word)) {
                 return true;
             }
         }
@@ -196,30 +197,28 @@ public final class CommentWatchFastPath {
     }
 
     private static boolean isPureAtChat(String content) {
-        var matcher = AT_MENTION_PATTERN.matcher(content);
+        String canonical = CommentWatchGuard.canonicalizeForSafety(content);
+        if (canonical.isEmpty()) {
+            return false;
+        }
+        var matcher = AT_MENTION_PATTERN.matcher(canonical);
         int mentionCount = 0;
-        String firstMention = null;
         while (matcher.find()) {
             mentionCount++;
-            if (mentionCount == 1) {
-                firstMention = matcher.group();
+            // Reject any overlong @mention (> 8 chars) that may fuse handle + substantive sentence.
+            if (matcher.group().length() > 8) {
+                return false;
             }
         }
         if (mentionCount == 0) {
             return false;
         }
-        String withoutMentions = AT_MENTION_PATTERN.matcher(content).replaceAll("");
+        String withoutMentions = AT_MENTION_PATTERN.matcher(canonical).replaceAll("");
         var emoteMatcher = BRACKET_EMOTE_PATTERN.matcher(withoutMentions);
         StringBuilder sb = new StringBuilder();
         while (emoteMatcher.find()) {
-            String emoteName = emoteMatcher.group(1).strip();
-            if (NEGATIVE_BRACKET_EMOTES.contains(emoteName)
-                    || emoteName.contains("求")
-                    || emoteName.contains("问")
-                    || emoteName.contains("错")
-                    || emoteName.contains("误")
-                    || emoteName.contains("坑")
-                    || emoteName.matches(".*\\d{4,}.*")) {
+            String emoteName = emoteMatcher.group(1).strip().toLowerCase(Locale.ROOT);
+            if (!ALLOWED_AT_CHAT_BRACKET_EMOTES.contains(emoteName)) {
                 return false;
             }
             emoteMatcher.appendReplacement(sb, "");
@@ -227,11 +226,6 @@ public final class CommentWatchFastPath {
         emoteMatcher.appendTail(sb);
         String stripped = stripEmojiAndJoiners(sb.toString());
         stripped = PUNCTUATION_AND_SPACE.matcher(stripped).replaceAll("");
-        // Reject a single long unspaced @mention that likely fuses handle + sentence (e.g. "@小明这视频抄袭了").
-        if (mentionCount == 1 && stripped.isEmpty() && firstMention != null
-                && firstMention.length() > 8 && !withoutMentions.contains("[")) {
-            return false;
-        }
         return stripped.isEmpty() || AT_CHAT_FILLERS.contains(stripped);
     }
 
@@ -297,7 +291,7 @@ public final class CommentWatchFastPath {
                     continue;
                 }
                 String trimmed = item.strip();
-                if (!trimmed.isEmpty()) {
+                if (!CommentWatchGuard.isInvisibleOrBlank(trimmed)) {
                     cleaned.add(trimmed);
                 }
             }

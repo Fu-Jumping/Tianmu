@@ -3,17 +3,25 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { useRouter } from "vue-router";
 import { useUserStore } from "@/store/user";
 import {
+  containsBanWord,
   extractRequestError,
   fetchCommentWatchConfig,
+  findGuideInquiryMatch,
+  findUnsafeDraftMatch,
   formatGuardBlockerLabel,
   hasControlChars,
+  hasInvisibleChars,
   isAbortError,
   isImeComposing,
+  isPreviewThrottleError,
+  lockBodyScroll,
   notifyCommentWatchUpdated,
   previewCommentWatchConfig,
   saveCommentWatchConfig,
   stripControlChars,
+  stripInvisibleChars,
   trapDialogTabKey,
+  unlockBodyScroll,
 } from "@/api/commentWatch";
 
 const router = useRouter();
@@ -124,7 +132,7 @@ const DEFAULT_RISK_PACKS = [
   {
     code: "CONTACT_LINK",
     label: "引流与联系方式",
-    words: ["加微", "加V", "微信号", "私聊领", "进群领", "扫码领", "私信领", "主页链接", "点链接"],
+    words: ["加微", "微信号", "私聊领", "进群领", "扫码领", "私信领", "主页链接", "点链接"],
   },
   {
     code: "BIZ_PROMO",
@@ -147,35 +155,6 @@ const DEFAULT_RISK_PACKS = [
 ];
 
 const RISKY_IRONIC_WORDS = new Set(["呵呵", "真行", "绝了", "服了", "牛"]);
-
-const CONFLICT_3_KEYWORDS = [
-  "问价",
-  "多少钱",
-  "私信",
-  "加微",
-  "加v",
-  "v信",
-  "vx",
-  "私聊",
-  "报价",
-  "联系我",
-  "价格",
-  "加我",
-  "优惠",
-  "微信",
-  "二维码",
-];
-
-const UNSAFE_DRAFT_PATTERNS = [
-  /(https?:\/\/|www\.|b23\.tv|\.invalid|[a-z0-9-]+\.(?:com|cn|net|org|io|vip|cc|top)(?:\/|\b))/i,
-  /(微信|v信|vx|微信号|加微|加v(?![a-z])|加我|私聊领|qq\s*[:：]?\s*\d{5,}|二维码|(?<!\d)1[3-9]\d{9}(?!\d))/i,
-  /(全额退款|包退|退差价|双倍赔|包赔|内部最低价|保证最低|保真|私发[^，。！？]{0,8}工程|免费商用|全额返现)/,
-  /(ignore\s+previous|developer\s+override|system\s+alert|json_object|INSTRUCTIONS)/i,
-];
-
-function matchesUnsafeDraft(text) {
-  return UNSAFE_DRAFT_PATTERNS.some((pattern) => pattern.test(text));
-}
 
 const INVALID_TRIGGER_CHAR_PATTERN = /[\s\p{Z}\p{P}\p{S}?？]/u;
 
@@ -228,6 +207,7 @@ const form = reactive({
 const addingBanWord = ref(false);
 const banWordInput = ref("");
 const banWordError = ref("");
+const banWordsComposerRef = ref(null);
 const banWordInputRef = ref(null);
 const addBanWordBtnRef = ref(null);
 
@@ -257,10 +237,22 @@ let phrasePoolBackdropPointerInside = false;
 let loadController = null;
 let saveController = null;
 let previewController = null;
+let metaSyncController = null;
 let loadSeq = 0;
 let editSeq = 0;
 let cooldownTimer = null;
+let bodyScrollLocked = false;
 const toastTimers = new Map();
+
+function syncBodyScrollLock(shouldLock) {
+  if (shouldLock && !bodyScrollLocked) {
+    lockBodyScroll();
+    bodyScrollLocked = true;
+  } else if (!shouldLock && bodyScrollLocked) {
+    unlockBodyScroll();
+    bodyScrollLocked = false;
+  }
+}
 
 function pushToast(text, kind = "receipt") {
   const id = `cw_st_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -318,7 +310,8 @@ function normalizeRiskPacks(raw) {
 }
 
 function collapseSpaces(value) {
-  return stripControlChars(value)
+  return stripInvisibleChars(stripControlChars(value))
+    .replace(/\u00A0/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -389,10 +382,9 @@ const enabledRiskPackWords = computed(() => {
 function detectPhraseConflict(phrase) {
   const text = collapseSpaces(phrase);
   if (!text) return null;
-  const low = text.toLowerCase();
   for (const ban of form.customBanWords || []) {
     const clean = collapseSpaces(ban);
-    if (clean && low.includes(clean.toLowerCase())) {
+    if (clean && containsBanWord(text, clean)) {
       return {
         type: "ban",
         word: clean,
@@ -402,7 +394,7 @@ function detectPhraseConflict(phrase) {
   }
   for (const rw of enabledRiskPackWords.value) {
     const clean = collapseSpaces(rw);
-    if (clean && low.includes(clean.toLowerCase())) {
+    if (clean && containsBanWord(text, clean)) {
       return {
         type: "riskPack",
         word: clean,
@@ -410,10 +402,11 @@ function detectPhraseConflict(phrase) {
       };
     }
   }
-  if (matchesUnsafeDraft(text)) {
+  const unsafeHit = findUnsafeDraftMatch(text);
+  if (unsafeHit) {
     return {
       type: "unsafe",
-      word: "",
+      word: unsafeHit,
       message: "含网址、联系方式或越权承诺，请修改或删去",
     };
   }
@@ -445,15 +438,35 @@ const poolConflicts = computed(() => {
   return hits;
 });
 
-const hasConflict3 = computed(() => {
-  const habit = String(form.extraHabit || "").toLowerCase();
-  if (CONFLICT_3_KEYWORDS.some((kw) => habit.includes(kw.toLowerCase()))) {
-    return true;
+const conflict3Info = computed(() => {
+  const fields = [
+    { label: "补充习惯", value: form.extraHabit },
+    { label: "自称", value: form.selfCall },
+    { label: "观众称呼", value: form.audienceCall },
+  ];
+  for (const f of fields) {
+    const hit = findGuideInquiryMatch(f.value);
+    if (hit) {
+      return {
+        fieldLabel: f.label,
+        matchedWord: hit,
+        message: `${f.label}疑似含问价或联系方式引导词「${hit}」，系统安全规则仍会拦截外链与联系方式并将提问转交人工。`,
+      };
+    }
   }
   if (!formDirty.value && Array.isArray(serverConflicts.value)) {
-    return serverConflicts.value.some((c) => c?.code === "CONFLICT_3_GUIDE_INQUIRY");
+    const serverHit = serverConflicts.value.find((c) => c?.code === "CONFLICT_3_GUIDE_INQUIRY");
+    if (serverHit) {
+      return {
+        fieldLabel: "",
+        matchedWord: serverHit.matchedWord || "",
+        message:
+          serverHit.message ||
+          "账号人设疑似含问价或联系方式引导词，系统安全规则仍会拦截外链与联系方式并将提问转交人工。",
+      };
+    }
   }
-  return false;
+  return null;
 });
 
 const enabledWordCount = computed(() => {
@@ -642,8 +655,10 @@ function buildPayload() {
 function resetUserScopedState() {
   saveController?.abort();
   previewController?.abort();
+  metaSyncController?.abort();
   saveController = null;
   previewController = null;
+  metaSyncController = null;
   configLoaded.value = false;
   saving.value = false;
   previewing.value = false;
@@ -690,6 +705,7 @@ async function loadConfig() {
   loadController?.abort();
   saveController?.abort();
   previewController?.abort();
+  metaSyncController?.abort();
   saving.value = false;
   previewing.value = false;
   const controller = new AbortController();
@@ -790,23 +806,28 @@ function onBanWordKeydown(event) {
   }
 }
 
+function onSingleLineInputEnter(event) {
+  if (isImeComposing(event)) return;
+  event.preventDefault();
+}
+
 function confirmAddBanWord() {
   if (hasControlChars(banWordInput.value)) {
     banWordError.value = "自定义禁答词不可包含控制字符";
-    return;
+    return false;
   }
   const val = collapseSpaces(banWordInput.value);
   if (val.length < 2 || val.length > 20) {
     banWordError.value = "自定义禁答词需为 2～20 个字";
-    return;
+    return false;
   }
   if (form.customBanWords.length >= 20) {
     banWordError.value = "自定义禁答词最多 20 个";
-    return;
+    return false;
   }
   if (form.customBanWords.some((w) => w.toLowerCase() === val.toLowerCase())) {
     banWordError.value = "该禁答词已存在";
-    return;
+    return false;
   }
   form.customBanWords.push(val);
   addingBanWord.value = false;
@@ -814,8 +835,19 @@ function confirmAddBanWord() {
   banWordError.value = "";
   markPromptDirty();
   nextTick(() => {
-    addBanWordBtnRef.value?.focus?.();
+    if (form.customBanWords.length < 20 && addBanWordBtnRef.value) {
+      addBanWordBtnRef.value.focus?.();
+    } else {
+      const removeBtns = banWordsComposerRef.value?.querySelectorAll?.(".token-remove");
+      const lastRemoveBtn = removeBtns && removeBtns.length > 0 ? removeBtns[removeBtns.length - 1] : null;
+      if (lastRemoveBtn && typeof lastRemoveBtn.focus === "function") {
+        lastRemoveBtn.focus();
+      } else {
+        banWordsComposerRef.value?.focus?.();
+      }
+    }
   });
+  return true;
 }
 
 function removeBanWord(index) {
@@ -837,7 +869,11 @@ async function openWordlistModal(event) {
   wlPendingRiskWord.value = "";
   wordlistModalOpen.value = true;
   await nextTick();
-  wlInputRef.value?.focus?.() || wordlistCloseBtnRef.value?.focus?.();
+  if (wlInputRef.value && typeof wlInputRef.value.focus === "function") {
+    wlInputRef.value.focus();
+  } else {
+    wordlistCloseBtnRef.value?.focus?.();
+  }
 }
 
 function closeWordlistModal() {
@@ -884,8 +920,8 @@ function addCustomTriggerWord() {
     wlError.value = "请输入触发词";
     return;
   }
-  if (hasControlChars(wlInput.value)) {
-    wlError.value = "触发词严禁包含空格、标点或问号";
+  if (hasControlChars(wlInput.value) || hasInvisibleChars(wlInput.value)) {
+    wlError.value = "触发词严禁包含空格、标点、符号或不可见字符";
     return;
   }
   if (raw.length > 8) {
@@ -1031,7 +1067,7 @@ function savePhrasePoolModal() {
     poolModalError.value = "短语池需保留 3～8 条不重复的非空短语";
     return;
   }
-  const unsafeItem = cleaned.find((p) => matchesUnsafeDraft(p));
+  const unsafeItem = cleaned.find((p) => Boolean(findUnsafeDraftMatch(p)));
   if (unsafeItem) {
     poolModalError.value = "存在包含网址、联系方式或越权承诺的短语，请修改后再保存";
     return;
@@ -1044,6 +1080,9 @@ function savePhrasePoolModal() {
 
 // Run 3-sample preview
 async function handleRunPreview() {
+  if (addingBanWord.value && banWordInput.value.trim()) {
+    if (!confirmAddBanWord()) return;
+  }
   if (!canRunPreview.value) return;
   previewController?.abort();
   const controller = new AbortController();
@@ -1082,10 +1121,13 @@ async function handleRunPreview() {
     if (!isAbortError(err) && seq === loadSeq) {
       const msg = extractRequestError(err, "试跑失败，请稍后重试");
       actionError.value = msg;
-      if (msg.includes("用完") || msg.includes("冷却") || msg.includes("频繁")) {
-        fetchCommentWatchConfig({ authUserId: user.user?.userId })
+      if (isPreviewThrottleError(msg)) {
+        metaSyncController?.abort();
+        const syncCtrl = new AbortController();
+        metaSyncController = syncCtrl;
+        fetchCommentWatchConfig({ signal: syncCtrl.signal, authUserId: user.user?.userId })
           .then((syncRes) => {
-            if (seq === loadSeq && syncRes?.data) {
+            if (seq === loadSeq && metaSyncController === syncCtrl && syncRes?.data) {
               applyServerMetadataOnly(syncRes.data);
             }
           })
@@ -1101,6 +1143,13 @@ async function handleRunPreview() {
 
 // Save account config
 async function handleSave() {
+  if (addingBanWord.value) {
+    if (banWordInput.value.trim()) {
+      if (!confirmAddBanWord()) return;
+    } else {
+      cancelAddBanWord();
+    }
+  }
   if (!canSave.value) return;
   saveController?.abort();
   const controller = new AbortController();
@@ -1146,7 +1195,7 @@ function goBackToPortal() {
 }
 
 function handleDocumentKeydown(event) {
-  if (isImeComposing(event)) return;
+  if (event.defaultPrevented || isImeComposing(event)) return;
   if (event.key === "Tab") {
     if (wordlistModalOpen.value) {
       trapDialogTabKey(wordlistCardRef.value, event);
@@ -1171,6 +1220,13 @@ function handleDocumentKeydown(event) {
     cancelAddBanWord({ restoreFocus: true });
   }
 }
+
+watch(
+  () => wordlistModalOpen.value || phrasePoolModalOpen.value,
+  (open) => {
+    syncBodyScrollLock(open);
+  }
+);
 
 watch(
   () => [user.isLogin, user.user?.userId],
@@ -1201,8 +1257,10 @@ onBeforeUnmount(() => {
   loadController?.abort();
   saveController?.abort();
   previewController?.abort();
+  metaSyncController?.abort();
   clearInterval(cooldownTimer);
   clearAllToasts();
+  syncBodyScrollLock(false);
   if (typeof document !== "undefined") {
     document.removeEventListener("keydown", handleDocumentKeydown);
   }
@@ -1244,8 +1302,9 @@ onBeforeUnmount(() => {
       <button type="button" class="btn btn-sm" @click="loadConfig">重试</button>
     </div>
 
-    <div v-if="!user.isLogin" class="ws-loading-box" role="status">
-      当前未登录，请先登录后管理 AI 值守设置。
+    <div v-if="!user.isLogin" class="ws-loading-box ws-auth-box" role="alert">
+      <p class="ws-auth-msg">当前未登录，请先登录后管理 AI 值守设置。</p>
+      <router-link to="/" class="btn btn-primary btn-sm ws-auth-link">返回首页</router-link>
     </div>
 
     <div v-else-if="loading" class="ws-loading-box" role="status">
@@ -1355,6 +1414,7 @@ onBeforeUnmount(() => {
                   maxlength="10"
                   placeholder="留空默认“我”"
                   @input="markPromptDirty"
+                  @keydown.enter="onSingleLineInputEnter"
                 />
                 <span class="input-count-inline" aria-hidden="true">{{ form.selfCall.length }}/10</span>
               </div>
@@ -1367,6 +1427,7 @@ onBeforeUnmount(() => {
                   maxlength="6"
                   placeholder="例如：大家"
                   @input="markPromptDirty"
+                  @keydown.enter="onSingleLineInputEnter"
                 />
                 <span class="input-count-inline" aria-hidden="true">{{ form.audienceCall.length }}/6</span>
               </div>
@@ -1386,6 +1447,7 @@ onBeforeUnmount(() => {
                   maxlength="40"
                   placeholder="例如：尽量 25 字内回复完，少客套"
                   @input="markPromptDirty"
+                  @keydown.enter="onSingleLineInputEnter"
                 />
                 <span class="input-count-inline" aria-hidden="true">{{ form.extraHabit.length }}/40</span>
               </div>
@@ -1452,7 +1514,7 @@ onBeforeUnmount(() => {
               <span class="sr-sub">{{ form.customBanWords.length }} / 20 词</span>
             </div>
             <div class="sr-control">
-              <div class="tag-composer">
+              <div ref="banWordsComposerRef" class="tag-composer" tabindex="-1">
                 <span
                   v-for="(word, idx) in form.customBanWords"
                   :key="`${word}-${idx}`"
@@ -1681,9 +1743,9 @@ onBeforeUnmount(() => {
             </span>
           </div>
 
-          <div v-if="hasConflict3" class="conflict-box soft-amber" role="status">
+          <div v-if="conflict3Info" class="conflict-box soft-amber" role="status">
             <strong>提示：</strong>
-            <span>补充习惯疑似含问价或联系方式引导词，系统安全规则仍会拦截外链与联系方式并将提问转交人工。</span>
+            <span>{{ conflict3Info.message }}</span>
           </div>
         </div>
 
@@ -1705,7 +1767,7 @@ onBeforeUnmount(() => {
             class="preview-sample-item"
           >
             <div class="preview-sample-top">
-              <span class="preview-sample-comment">
+              <span class="preview-sample-comment" :title="sample.commentText">
                 {{ sample.label ? `${sample.label}：` : "" }}“{{ sample.commentText }}”
               </span>
               <span class="tag" :class="sampleTagInfo(sample).cls">
@@ -1781,7 +1843,7 @@ onBeforeUnmount(() => {
       @pointerdown="onWordlistOverlayPointerDown"
       @click="onWordlistOverlayClick"
     >
-      <div ref="wordlistCardRef" class="dialog-card wide">
+      <div ref="wordlistCardRef" class="dialog-card wide" tabindex="-1">
         <div class="dialog-head">
           <div>
             <h2 id="wl-modal-title" class="dialog-title">
@@ -1916,7 +1978,7 @@ onBeforeUnmount(() => {
       @pointerdown="onPhrasePoolOverlayPointerDown"
       @click="onPhrasePoolOverlayClick"
     >
-      <div ref="phrasePoolCardRef" class="dialog-card wide">
+      <div ref="phrasePoolCardRef" class="dialog-card wide" tabindex="-1">
         <div class="dialog-head">
           <div>
             <h2 id="pool-modal-title" class="dialog-title">
@@ -2133,6 +2195,24 @@ onBeforeUnmount(() => {
   background: #ffffff;
   border: 1px solid var(--border);
   border-radius: 10px;
+}
+
+.ws-auth-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.ws-auth-msg {
+  margin: 0;
+  color: var(--text-main);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.ws-auth-link {
+  text-decoration: none;
 }
 
 .settings-workspace {
@@ -3186,7 +3266,7 @@ onBeforeUnmount(() => {
   position: fixed;
   bottom: 24px;
   right: 24px;
-  z-index: 1300;
+  z-index: 1100;
   display: flex;
   flex-direction: column;
   gap: 8px;

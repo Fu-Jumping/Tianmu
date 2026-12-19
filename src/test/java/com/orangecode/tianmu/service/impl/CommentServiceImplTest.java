@@ -126,6 +126,60 @@ class CommentServiceImplTest {
         assertNull(resp.getNickname());
     }
 
+    @Test
+    void getCommentVideoListSurvivesSoftDeletedRootAndReplyUsers() {
+        var service = spy(new CommentServiceImpl());
+        ReflectionTestUtils.setField(service, "videoLookup", mock(com.orangecode.tianmu.application.VideoLookup.class));
+        var users = mock(UserService.class);
+        ReflectionTestUtils.setField(service, "userService", users);
+        doReturn(List.of(
+            comment(21, 0L, 1),
+            comment(22, 0L, 901),
+            comment(23, 21L, 902)))
+            .when(service).list(any(Wrapper.class));
+        // Users 901 & 902 are soft-deleted so listByIds omits them
+        when(users.listByIds(any())).thenReturn(List.of(user(1)));
+
+        var result = assertDoesNotThrow(() -> service.getCommentVideoList(99L));
+        assertEquals(2, result.size());
+        var deletedRoot = result.stream().filter(r -> r.getCommentId().equals(22L)).findFirst().orElseThrow();
+        assertNull(deletedRoot.getNickname());
+        assertNull(deletedRoot.getAvatar());
+        var activeRoot = result.stream().filter(r -> r.getCommentId().equals(21L)).findFirst().orElseThrow();
+        assertEquals("user1", activeRoot.getNickname());
+        assertEquals(1, activeRoot.getChildren().size());
+        var deletedReply = activeRoot.getChildren().get(0);
+        assertEquals(23L, deletedReply.getCommentId());
+        assertNull(deletedReply.getNickname());
+        assertEquals(1L, deletedReply.getToUserId());
+        assertEquals("user1", deletedReply.getToNickname());
+    }
+
+    @Test
+    void createCommentVideoSucceedsWhenCommentWatchCaptureSwallowsDatabaseFailure() {
+        var service = spy(new CommentServiceImpl());
+        var currentUser = mock(com.orangecode.tianmu.application.CurrentUser.class);
+        var lookup = mock(com.orangecode.tianmu.application.VideoLookup.class);
+        var brokenDb = mock(org.springframework.jdbc.core.JdbcTemplate.class);
+        when(brokenDb.query(anyString(), any(org.springframework.jdbc.core.RowMapper.class), any(), any(), any()))
+            .thenThrow(new org.springframework.jdbc.BadSqlGrammarException("capture", "SELECT", new java.sql.SQLException("table missing")));
+        var inbox = new com.orangecode.tianmu.application.CommentWatchInbox(brokenDb, true);
+        ReflectionTestUtils.setField(service, "currentUser", currentUser);
+        ReflectionTestUtils.setField(service, "videoLookup", lookup);
+        ReflectionTestUtils.setField(service, "commentWatchInbox", inbox);
+        when(currentUser.requireMatchingUser(2L)).thenReturn(2L);
+        var expected = new com.orangecode.tianmu.model.vo.video.CommentResponse();
+        expected.setContent("主评论正常发布");
+        doReturn(expected).when(service).createAuthorComment(any(), anyLong());
+
+        var req = new com.orangecode.tianmu.model.dto.video.CreateCommentRequest();
+        req.setVideoId(99L);
+        req.setUserId(2L);
+        req.setContent("主评论正常发布");
+        var actual = assertDoesNotThrow(() -> service.createCommentVideo(req));
+        assertSame(expected, actual);
+    }
+
     private Comment comment(long id, Long parentId, long userId) {
         var comment = new Comment();
         comment.setCommentId(id);

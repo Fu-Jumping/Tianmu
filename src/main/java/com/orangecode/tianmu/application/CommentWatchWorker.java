@@ -47,27 +47,32 @@ public class CommentWatchWorker {
     void review() {
         try {
             for (long video : watch.dueVideos()) {
+                CommentWatch.ReviewBatch claimedBatch = null;
                 try {
                     if (!model.enabled()) {
                         watch.process(video);
                     } else {
-                        var batch = watch.claimReviewBatch(video);
-                        if (batch == null) {
+                        claimedBatch = watch.claimReviewBatch(video);
+                        if (claimedBatch == null) {
                             continue;
                         }
-                        if (batch.items().isEmpty()) {
-                            watch.process(video, batch, java.util.Map.of());
+                        if (claimedBatch.items().isEmpty()) {
+                            watch.process(video, claimedBatch, java.util.Map.of());
                         } else {
-                            var result = model.suggestWithUsage(batch.video(), batch.items());
+                            var result = model.suggestWithUsage(claimedBatch.video(), claimedBatch.items());
                             if (Thread.currentThread().isInterrupted()) return;
-                            watch.recordUsageLogs(video, batch.ownerId(), result.usageLogs());
-                            watch.process(video, batch, result.suggestions());
+                            watch.recordUsageLogs(video, claimedBatch.ownerId(), result.usageLogs());
+                            watch.process(video, claimedBatch, result.suggestions());
                         }
                     }
                 } catch (RuntimeException e) {
                     log.warn("comment_watch_batch_failed videoId={}", video, e);
                     try {
-                        watch.backoffReview(video);
+                        if (claimedBatch != null) {
+                            watch.backoffReview(video, claimedBatch.nextRunAt());
+                        } else {
+                            watch.backoffReview(video);
+                        }
                     } catch (RuntimeException backoffErr) {
                         log.warn("comment_watch_backoff_failed videoId={}", video, backoffErr);
                     }

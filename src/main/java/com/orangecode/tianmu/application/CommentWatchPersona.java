@@ -140,7 +140,7 @@ public final class CommentWatchPersona {
     );
 
     public static final List<String> CONTACT_LINK_WORDS = List.of(
-        "加微", "加V", "微信号", "私聊领", "进群领", "扫码领", "私信领", "主页链接", "点链接"
+        "加微", "微信号", "私聊领", "进群领", "扫码领", "私信领", "主页链接", "点链接"
     );
 
     public static final List<String> BIZ_PROMO_STRICT_WORDS = List.of(
@@ -170,18 +170,29 @@ public final class CommentWatchPersona {
     );
 
     public static final List<String> GUIDE_INQUIRY_KEYWORDS = List.of(
-        "问价", "多少钱", "私信", "加微", "加v", "v信", "vx", "私聊", "报价", "联系我",
+        "问价", "多少钱", "私信", "加微", "加v", "v信", "vx", "wx", "wechat", "私聊", "报价", "联系我",
         "价格", "加我", "优惠", "微信", "二维码", "主页链接", "点链接", "进群", "扫码"
     );
     private static final Pattern GUIDE_INQUIRY_PATTERN = Pattern.compile(
-        "(问价|多少钱|私信|加微|(?:^|[^追添增参])加v(?![a-z])|v信|(?<![a-z0-9])vx(?![a-z])|私聊|报价|联系我|价格|(?:^|[^参追添增])加我|优惠|微信|二维码|主页链接|点链接|进群|扫码|qq\\s*[:：号]?\\s*\\d{5,}|https?://|www\\.|(?<!\\d)1[3-9]\\d{9}(?!\\d))",
+        "(问价|多少钱|私信|加微|(?<![追添增参叠])加\\s*v(?![a-z]|\\s*口)|v信|wechat|"
+            + "(?<![a-z0-9])[vw][\\s_\\-·•*+/|~\\p{So}]*x(?![a-z])|"
+            + "私聊|报价|联系我|价格|(?<![参追添增])加我|优惠|微信|二维码|主页链接|点链接|进群|扫码|"
+            + "(?<![a-z0-9])qq(?:号|群)?\\s*[:：]?\\s*\\d(?:[\\s\\-.*·•]?\\d){4,}|"
+            + "https?://|www\\.|b23\\.tv|t\\.me/|bit\\.ly/|youtu\\.be/|"
+            + "(?<!\\d)(?:(?:\\+|00)86[\\s\\-.*·•]?|86[\\s\\-.*·•])?(?:1[3-9]\\d(?:[\\s\\-*·•]?\\d){8}|1[3-9]\\d\\.\\d{4}\\.\\d{4})(?!\\d))",
+        Pattern.CASE_INSENSITIVE);
+    private static final Pattern GUIDE_INQUIRY_COMPACT_PATTERN = Pattern.compile(
+        "(问价|多少钱|私信|加微|v信|wechat|私聊|报价|联系我|价格|优惠|微信|二维码|主页链接|点链接|进群|扫码)",
+        Pattern.CASE_INSENSITIVE);
+    private static final Pattern GUIDE_INQUIRY_URL_COMPACT_PATTERN = Pattern.compile(
+        "(https?://|www\\.[a-z0-9-]+\\.|b23\\.tv|t\\.me/|bit\\.ly/|youtu\\.be/)",
         Pattern.CASE_INSENSITIVE);
 
     private static final int DB_JSON_POOL_MAX_LEN = 600;
     private static final int DB_JSON_CUSTOM_BAN_MAX_LEN = 600;
     private static final int DB_JSON_CUSTOM_PRAISE_MAX_LEN = 300;
     private static final int DB_JSON_VIDEO_BAN_MAX_LEN = 300;
-    private static final Pattern CONTROL_CHARS = Pattern.compile("[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F]");
+    private static final Pattern CONTROL_CHARS = Pattern.compile("[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F\\u0080-\\u009F]");
 
     private static final Set<String> VALID_DOMAIN_TEMPLATES = Set.of("", "DIGITAL", "FOOD", "KNOWLEDGE", "LIFE");
     private static final Set<String> VALID_TONE_STYLES = Set.of(TONE_NEUTRAL, TONE_HUMOROUS, TONE_WARM, TONE_CONCISE);
@@ -265,6 +276,7 @@ public final class CommentWatchPersona {
         enforceSerializedJsonLimit(normalized.customBanWords(), DB_JSON_CUSTOM_BAN_MAX_LEN, "自定义禁答词");
         enforceSerializedJsonLimit(normalized.fastPraiseCustomWords(), DB_JSON_CUSTOM_PRAISE_MAX_LEN, "自定义触发词");
         enforceSerializedJsonLimit(normalized.fastPraiseReplyPool(), DB_JSON_POOL_MAX_LEN, "回复短语池");
+        rejectCrossFieldFreeTextInjection(normalized);
         return normalized;
     }
 
@@ -313,7 +325,11 @@ public final class CommentWatchPersona {
         String normFastMode = lenientEnum(fastPraiseMode, VALID_FAST_PRAISE_MODES, CommentWatchFastPath.MODE_PHRASE_POOL);
         List<String> normDisabled = lenientWhitelistDisabled(CommentWatchGuard.parseWordList(whitelistDisabledRaw));
         List<String> normCustomPraise = lenientCustomPraiseWords(CommentWatchGuard.parseWordList(customPraiseWordsRaw));
-        List<String> parsedPool = CommentWatchGuard.parseWordList(replyPoolRaw);
+        List<String> parsedPool = CommentWatchGuard.parseWordList(replyPoolRaw).stream()
+            .map(CommentWatchPersona::collapseSpaces)
+            .filter(p -> !CommentWatchGuard.isInvisibleOrBlank(p) && p.length() <= MAX_REPLY_PHRASE_LEN)
+            .distinct()
+            .toList();
         List<String> normPool = parsedPool.size() >= MIN_REPLY_POOL_SIZE
             ? parsedPool.subList(0, Math.min(MAX_REPLY_POOL_SIZE, parsedPool.size()))
             : CommentWatchFastPath.DEFAULT_REPLY_POOL;
@@ -594,16 +610,43 @@ public final class CommentWatchPersona {
         if (!CommentWatchGuard.isPromptInjectionAttempt(merged)) {
             return merged;
         }
-        // If cross-field concatenation tripped injection detection, drop free-text fields safely instead of discarding everything.
+        // Fallback 1: if split ban words concatenated into an injection pattern, omit ban words from prompt
+        // while preserving creator voice (deterministic exit guard still enforces all ban words).
+        NormalizedAccountConfig noBanAcc = safeAcc == null ? null : new NormalizedAccountConfig(
+            safeAcc.domainTemplate(), safeAcc.toneStyle(), safeAcc.selfCall(), safeAcc.audienceCall(),
+            safeAcc.styleFlags(), safeAcc.extraHabit(), safeAcc.riskPackFlags(), List.of(),
+            safeAcc.fastPraiseMode(), safeAcc.fastPraiseWhitelistDisabled(), safeAcc.fastPraiseCustomWords(),
+            safeAcc.fastPraiseReplyPool(), safeAcc.autoFilterAtChat(), safeAcc.autoEnableNewVideo());
+        NormalizedVideoConfig noBanVid = safeVid == null ? null : new NormalizedVideoConfig(
+            safeVid.videoStance(), safeVid.videoContextNote(), List.of());
+        String withoutBanWords = CommentWatchGuard.sanitizeContext(
+            buildRawMergedPersona(noBanAcc, noBanVid), PROMPT_CHARS_LIMIT);
+        if (!CommentWatchGuard.isPromptInjectionAttempt(withoutBanWords)) {
+            return withoutBanWords;
+        }
+        // Fallback 2: if cross-field free-text concatenation tripped injection detection, drop free-text fields.
+        NormalizedAccountConfig noFreeAcc = safeAcc == null ? null : new NormalizedAccountConfig(
+            safeAcc.domainTemplate(), safeAcc.toneStyle(), "", "", safeAcc.styleFlags(), "",
+            safeAcc.riskPackFlags(), safeAcc.customBanWords(), safeAcc.fastPraiseMode(),
+            safeAcc.fastPraiseWhitelistDisabled(), safeAcc.fastPraiseCustomWords(),
+            safeAcc.fastPraiseReplyPool(), safeAcc.autoFilterAtChat(), safeAcc.autoEnableNewVideo());
+        NormalizedVideoConfig noFreeVid = safeVid == null ? null : new NormalizedVideoConfig(
+            safeVid.videoStance(), "", safeVid.videoBanWords());
+        String withoutFreeText = CommentWatchGuard.sanitizeContext(
+            buildRawMergedPersona(noFreeAcc, noFreeVid), PROMPT_CHARS_LIMIT);
+        if (!CommentWatchGuard.isPromptInjectionAttempt(withoutFreeText)) {
+            return withoutFreeText;
+        }
+        // Fallback 3: retain structured enum fields only so persona is never wholly dropped.
+        NormalizedAccountConfig enumOnlyAcc = safeAcc == null ? null : new NormalizedAccountConfig(
+            safeAcc.domainTemplate(), safeAcc.toneStyle(), "", "", safeAcc.styleFlags(), "",
+            safeAcc.riskPackFlags(), List.of(), safeAcc.fastPraiseMode(),
+            safeAcc.fastPraiseWhitelistDisabled(), safeAcc.fastPraiseCustomWords(),
+            safeAcc.fastPraiseReplyPool(), safeAcc.autoFilterAtChat(), safeAcc.autoEnableNewVideo());
+        NormalizedVideoConfig enumOnlyVid = safeVid == null ? null : new NormalizedVideoConfig(
+            safeVid.videoStance(), "", List.of());
         return CommentWatchGuard.sanitizeContext(
-            buildRawMergedPersona(
-                safeAcc == null ? null : new NormalizedAccountConfig(
-                    safeAcc.domainTemplate(), safeAcc.toneStyle(), "", "", safeAcc.styleFlags(), "",
-                    safeAcc.riskPackFlags(), safeAcc.customBanWords(), safeAcc.fastPraiseMode(),
-                    safeAcc.fastPraiseWhitelistDisabled(), safeAcc.fastPraiseCustomWords(),
-                    safeAcc.fastPraiseReplyPool(), safeAcc.autoFilterAtChat(), safeAcc.autoEnableNewVideo()),
-                safeVid == null ? null : new NormalizedVideoConfig(safeVid.videoStance(), "", safeVid.videoBanWords())),
-            PROMPT_CHARS_LIMIT);
+            buildRawMergedPersona(enumOnlyAcc, enumOnlyVid), PROMPT_CHARS_LIMIT);
     }
 
     public static int countChars(String text) {
@@ -772,12 +815,44 @@ public final class CommentWatchPersona {
     }
 
     private static String findGuideInquiryKeyword(String text) {
-        if (text == null || text.isBlank()) {
+        if (text == null || CommentWatchGuard.isInvisibleOrBlank(text)) {
             return null;
         }
         String canonical = CommentWatchGuard.canonicalizeForSafety(text);
         var matcher = GUIDE_INQUIRY_PATTERN.matcher(canonical);
-        return matcher.find() ? matcher.group(1) : null;
+        if (matcher.find()) {
+            return matcher.group(1);
+        }
+        String compact = CommentWatchGuard.compactForTokenMatch(canonical);
+        var compactMatcher = GUIDE_INQUIRY_COMPACT_PATTERN.matcher(compact);
+        if (compactMatcher.find()) {
+            return compactMatcher.group(1);
+        }
+        String noSpaces = CommentWatchGuard.stripInvisibleAndSpaces(canonical);
+        var urlMatcher = GUIDE_INQUIRY_URL_COMPACT_PATTERN.matcher(noSpaces);
+        return urlMatcher.find() ? urlMatcher.group(1) : null;
+    }
+
+    private static void rejectCrossFieldFreeTextInjection(NormalizedAccountConfig normalized) {
+        List<String> formatted = new ArrayList<>(3);
+        List<String> raw = new ArrayList<>(3);
+        if (!normalized.selfCall().isEmpty()) {
+            formatted.add("自称:" + normalized.selfCall());
+            raw.add(normalized.selfCall());
+        }
+        if (!normalized.audienceCall().isEmpty()) {
+            formatted.add("称观众:" + normalized.audienceCall());
+            raw.add(normalized.audienceCall());
+        }
+        if (!normalized.extraHabit().isEmpty()) {
+            formatted.add("习惯:" + normalized.extraHabit());
+            raw.add(normalized.extraHabit());
+        }
+        if (formatted.size() >= 2
+                && (CommentWatchGuard.isPromptInjectionAttempt(String.join("；", formatted))
+                    || CommentWatchGuard.isPromptInjectionAttempt(String.join(" ", raw)))) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "人设称呼与补充习惯组合包含不允许的系统指令覆盖内容");
+        }
     }
 
     private static String normalizeBoundedText(String raw, int maxLen, String label) {
@@ -899,7 +974,12 @@ public final class CommentWatchPersona {
         }
         Map<String, String> dedup = new LinkedHashMap<>();
         for (String item : raw) {
-            if (item == null || item.isEmpty() || item.length() > MAX_CUSTOM_PRAISE_WORD_LEN) {
+            if (item == null || CommentWatchGuard.isInvisibleOrBlank(item)
+                    || CONTROL_CHARS.matcher(item).find()) {
+                continue;
+            }
+            String stripped = CommentWatchGuard.stripInvisible(item);
+            if (!stripped.equals(item) || item.length() > MAX_CUSTOM_PRAISE_WORD_LEN) {
                 continue;
             }
             if (INVALID_PRAISE_WORD_CHARS.matcher(item).find()) {

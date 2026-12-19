@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import axios from 'axios'
 import { parse as parseSfc, compileScript } from '@vue/compiler-sfc'
 import { parse as babelParse } from '@babel/parser'
 import { JSDOM } from 'jsdom'
@@ -362,6 +363,7 @@ test('PlatformView keeps 4 main nav items + history, highlights 评论管理 on 
           code: 200,
           data: {
             available: true,
+            admin: false,
             summary: {
               activeVideoCount: 2,
               totalPendingCount: serverPending,
@@ -492,6 +494,7 @@ test('CommentManagePortal supports underline tabs, floating video picker, AbortC
           code: 200,
           data: {
             available: true,
+            admin: false,
             summary: {
               activeVideoCount: 1,
               totalPendingCount: 6,
@@ -624,6 +627,34 @@ test('CommentManagePortal supports underline tabs, floating video picker, AbortC
     await flushUi()
     assert.equal(root.querySelector('.video-picker-dropdown'), null)
 
+    // Actually select video 2001 from floating video picker -> restores focus & sends videoId filter
+    pickerTrigger.click()
+    await flushUi()
+    const pickerOptions = Array.from(root.querySelectorAll('.video-picker-dropdown .vp-option'))
+    const opt2001 = pickerOptions.find((el) => el.textContent.includes('旗舰降噪耳机 30 天真实横评'))
+    assert.ok(opt2001, 'video picker must list video 2001 option')
+    opt2001.click()
+    await flushUi()
+    assert.equal(root.querySelector('.video-picker-dropdown'), null)
+    assert.equal(document.activeElement, pickerTrigger, 'selecting video option must restore focus to picker trigger')
+    assert.ok(
+      requests.some((r) => r.url === '/creator/feedback' && r.params?.videoId === '2001'),
+      'selecting video 2001 must request /creator/feedback with videoId=2001'
+    )
+    assert.equal(root.querySelectorAll('tbody tr').length, 1)
+    assert.match(root.querySelector('tbody tr').textContent, /阿哲同学/)
+
+    // Reset picker back to 全部视频 before testing AbortController
+    pickerTrigger.click()
+    await flushUi()
+    const optAll = Array.from(root.querySelectorAll('.video-picker-dropdown .vp-option')).find((el) =>
+      el.textContent.includes('全部视频')
+    )
+    assert.ok(optAll)
+    optAll.click()
+    await flushUi()
+    assert.equal(root.querySelectorAll('tbody tr').length, 2)
+
     // Test AbortController on rapid filter switch
     let staleRef = {}
     staleRef.promise = new Promise((resolve) => { staleRef.resolve = resolve })
@@ -719,6 +750,7 @@ test('CommentManagePortal mounts directly on ?tab=watch and renders compact idle
           code: 200,
           data: {
             available: true,
+            admin: false,
             summary: {
               activeVideoCount: 0,
               totalPendingCount: 0,
@@ -1170,7 +1202,7 @@ test('CommentWatchPage covers 4 queues, keyboard nav, no batch-send in manual/fa
               manual: manualFixtures.length,
               draft: draftFixtures.length,
               history: historyFixtures.length,
-              pending: failedFixtures.length + manualFixtures.length + draftFixtures.length,
+              pending: 0,
             },
             activeBatches,
             hasMore: true,
@@ -1184,8 +1216,8 @@ test('CommentWatchPage covers 4 queues, keyboard nav, no batch-send in manual/fa
       }
       if (cfg.url === '/creator/videos/9001/comment-watch/batch-approve' && cfg.method === 'POST') {
         activeBatches = [
-          { batchKey: 'b1', graceEndsAt: grace1, commentIds: ['501'], count: 1 },
-          { batchKey: 'b2', graceEndsAt: grace2, commentIds: ['502'], count: 1 },
+          { batchKey: grace1, graceEndsAt: grace1, commentIds: ['501'], count: 1 },
+          { batchKey: grace2, graceEndsAt: grace2, commentIds: ['502'], count: 1 },
         ]
         return Promise.resolve({
           code: 200,
@@ -1617,6 +1649,7 @@ test('CommentManagePortal renders watchPrimaryReason badges for REVIEW/MANUAL an
           code: 200,
           data: {
             available: true,
+            admin: false,
             summary: {
               activeVideoCount: 1,
               totalPendingCount: 5,
@@ -1930,7 +1963,7 @@ test('CommentWatchPage PR2: 5 short-reason dual-tags + P0 历史人工, 清闲�
               manual: manualItems.length + Math.max(0, totalChatCount - manualItems.filter((x) => x.primaryReason === 'CHAT').length),
               draft: draftItems.length,
               history: allHistoryItems.length,
-              pending: manualItems.length + draftItems.length,
+              pending: 0,
               chat: totalChatCount,
             },
             activeBatches: [],
@@ -3456,12 +3489,17 @@ test('PR3 deep expansion 2: CommentWatchSettingsPage trigger 15-word cap, reply 
     await flushUi()
 
     // 3. Conflict 3 warning (私信问价) displays amber warning yet Save remains allowed
+    assert.equal(root.querySelector('.conflict-box.soft-amber'), null, 'Conflict 3 box must be absent before typing guide words')
     const habitInput = root.querySelector('input[placeholder*="25 字内"]')
     assert.ok(habitInput, 'Must locate extraHabit input by placeholder')
     habitInput.value = '需要报价欢迎私信问价'
     habitInput.dispatchEvent(new Event('input'))
     await flushUi()
-    assert.ok(root.textContent.includes('转人工') || root.textContent.includes('问价'))
+    const conflict3Box = root.querySelector('.conflict-box.soft-amber')
+    assert.ok(conflict3Box, 'Conflict 3 amber warning box must render for extraHabit guide words')
+    assert.match(conflict3Box.textContent, /补充习惯/)
+    assert.match(conflict3Box.textContent, /问价|私信/)
+    assert.match(conflict3Box.textContent, /转交人工/)
     const saveBtn = Array.from(root.querySelectorAll('button')).find((b) => b.textContent.includes('保存配置'))
     assert.ok(saveBtn && !saveBtn.disabled)
     saveBtn.click()
@@ -3791,32 +3829,51 @@ test('PR3 deep expansion 7: CommentWatchPage quiet-load lock protection, drag-sa
   let app = null
   try {
     let failQuiet = false
+    let deferNextGet = null
+    let failDismissSingle = false
     let failClearChat = false
     let failStopWatch = false
+    let manualRowContent = '前排打卡'
+    const batchGraceIso = new Date(Date.now() + 9000).toISOString()
 
     const api = loadApiModule((cfg) => {
       if (cfg.url === '/creator/videos/9005/comment-watch' && cfg.method === 'GET') {
-        if (failQuiet) return Promise.reject({ response: { data: { message: '后台刷新失败' } } })
+        if (deferNextGet) {
+          const holder = deferNextGet
+          deferNextGet = null
+          holder.signal = cfg.signal
+          return new Promise((resolve, reject) => {
+            holder.resolve = resolve
+            holder.reject = reject
+            cfg.signal?.addEventListener('abort', () => {
+              reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+            })
+          })
+        }
+        if (failQuiet) return Promise.reject('后台刷新失败')
         return Promise.resolve({
           code: 200,
           data: {
             available: true,
-            videoId: '9005',
             videoTitle: '测试长标题回归视频',
             published: true,
             state: 'ACTIVE',
             endsAt: new Date(Date.now() + 24 * 3600000).toISOString(),
             activeBatches: [
-              { batchKey: 'b1', graceEndsAt: new Date(Date.now() + 9000).toISOString(), commentIds: ['11'], count: 1 },
+              { batchKey: batchGraceIso, graceEndsAt: batchGraceIso, commentIds: ['9005111'], count: 1 },
             ],
-            counts: { failed: 0, manual: 1, draft: 0, history: 1, chat: 2 },
+            counts: { failed: 0, manual: 1, draft: 0, history: 1, pending: 0, chat: 2 },
             items: cfg.params?.tab === 'history'
-              ? [{ commentId: 'h1', content: '历史评论', state: 'SENT', category: 'SUGGESTED', approvedText: '谢谢', authorNickname: '观众甲', createdAt: '2026-12-18 10:00:00' }]
+              ? [{ commentId: '9005101', content: '历史评论', state: 'SENT', category: 'SUGGESTED', approvedText: '谢谢', authorNickname: '观众甲', createdAt: '2026-12-18T10:00:00Z' }]
               : [
-                { commentId: 'm1', content: '前排打卡', state: 'REVIEW', category: 'MANUAL', primaryReason: 'CHAT', authorNickname: '观众乙', createdAt: '2026-12-18 10:05:00' },
+                { commentId: '9005102', content: manualRowContent, state: 'REVIEW', category: 'MANUAL', primaryReason: 'CHAT', authorNickname: '观众乙', createdAt: '2026-12-18T10:05:00Z' },
               ],
           },
         })
+      }
+      if (cfg.url === '/creator/videos/9005/comment-watch/9005102/dismiss' && cfg.method === 'POST' && failDismissSingle) {
+        failDismissSingle = false
+        return Promise.reject('该评论已被处理')
       }
       if (cfg.url === '/creator/videos/9005/comment-watch/config' && cfg.method === 'GET') {
         return Promise.resolve({
@@ -3839,10 +3896,10 @@ test('PR3 deep expansion 7: CommentWatchPage quiet-load lock protection, drag-sa
         })
       }
       if (cfg.url === '/creator/videos/9005/comment-watch/batch-dismiss' && cfg.method === 'POST' && failClearChat) {
-        return Promise.reject({ response: { data: { message: '清闲聊失败，请稍后重试' } } })
+        return Promise.reject('清闲聊失败，请稍后重试')
       }
       if (cfg.url === '/creator/videos/9005/comment-watch/stop' && cfg.method === 'POST' && failStopWatch) {
-        return Promise.reject({ response: { data: { message: '停止值守服务繁忙' } } })
+        return Promise.reject('停止值守服务繁忙')
       }
       return Promise.resolve({ code: 200, data: {} })
     })
@@ -3876,13 +3933,49 @@ test('PR3 deep expansion 7: CommentWatchPage quiet-load lock protection, drag-sa
     const activeTab = root.querySelector('.queue-btn[aria-pressed="true"]')
     assert.ok(activeTab && activeTab.textContent.includes('已处理'))
 
-    // Switch to 需人工 & verify quiet poll failure does NOT lock loading=true
+    // Switch to 需人工 & verify concurrent non-quiet load -> interrupted by failing quiet load unlocks loading=false
     root.querySelectorAll('.queue-btn')[1].click()
     await flushUi()
+    assert.equal(root.querySelector('.wb-feed-stage')?.getAttribute('aria-busy'), 'false')
+    assert.equal(root.querySelector('.comment-row')?.textContent.includes('前排打卡'), true)
+
+    // Hold a non-quiet reload in flight via 隐藏已回 toggle (loading=true, aria-busy="true")
+    const inFlightHolder = {}
+    deferNextGet = inFlightHolder
+    const hideRepliedBtn = Array.from(root.querySelectorAll('.wb-command-bar button')).find((b) =>
+      b.textContent.includes('隐藏已回')
+    )
+    assert.ok(hideRepliedBtn)
+    hideRepliedBtn.click()
+    await Vue.nextTick()
+    assert.equal(root.querySelector('.wb-feed-stage')?.getAttribute('aria-busy'), 'true')
+    assert.equal(inFlightHolder.signal?.aborted, false)
+
+    // Broadcast while non-quiet load is active must NOT abort the in-flight load
+    api.notifyCommentWatchUpdated()
+    await Vue.nextTick()
+    assert.equal(inFlightHolder.signal?.aborted, false)
+
+    // Dismiss failure triggers a quiet load(current, true) that aborts the non-quiet load and then fails itself;
+    // loading must STILL unlock back to false so subsequent polls & actions work cleanly.
+    failDismissSingle = true
     failQuiet = true
+    const rowIgnoreBtn = Array.from(root.querySelectorAll('.comment-row .reply-inline-bar button')).find((b) =>
+      b.textContent.trim() === '忽略'
+    )
+    assert.ok(rowIgnoreBtn)
+    rowIgnoreBtn.click()
+    await flushUi()
+    assert.equal(inFlightHolder.signal?.aborted, true, 'quiet recovery load must supersede in-flight non-quiet load')
+    assert.equal(root.querySelector('.wb-feed-stage')?.getAttribute('aria-busy'), 'false', 'failing quiet load must still unlock loading=false')
+    assert.match(root.querySelector('.wb-error-banner[role="alert"]')?.textContent || '', /该评论已被处理/)
+
+    // Because loading is unlocked, a subsequent quiet poll recovers and renders updated server content
+    failQuiet = false
+    manualRowContent = '前排打卡已同步刷新'
     api.notifyCommentWatchUpdated()
     await flushUi()
-    assert.equal(root.querySelector('.comment-row')?.textContent.includes('前排打卡'), true)
+    assert.equal(root.querySelector('.comment-row')?.textContent.includes('前排打卡已同步刷新'), true)
 
     // Drag-out backdrop guard: pointerdown inside card + overlay click must NOT close modal
     const clearBtn = Array.from(root.querySelectorAll('.wb-command-bar button')).find((b) => b.textContent.includes('清闲聊'))
@@ -3961,7 +4054,7 @@ test('PR3 deep expansion 8: CommentWatchSettingsPage previewStale, nested Esc fo
       autoEnableSince: null,
       builtinPraiseWords: ['讲得真好', '收藏了'],
       defaultReplyPool: ['谢谢支持！', '感谢肯定～', '收到啦！'],
-      riskPacks: [{ code: 'CONTACT_LINK', label: '引流与联系方式', description: '导流词', words: ['加微', '加V'] }],
+      riskPacks: [{ code: 'CONTACT_LINK', label: '引流与联系方式', description: '导流词', words: ['加微', '微信号', '私聊领'] }],
       promptCharsCount: 15,
       promptCharsLimit: 200,
       previewRemainingToday: 10,
@@ -4103,7 +4196,6 @@ test('PR3 deep expansion 9: PlatformManage AbortError & impactError retention, C
                 videoId: '8001',
                 title: '待编辑发布视频',
                 status: 2,
-                statusLabel: '已发布',
                 watchState: 'ACTIVE',
                 watchEndsAt: new Date(Date.now() + 3600000).toISOString(),
                 watchPendingCount: 2,
@@ -4112,7 +4204,6 @@ test('PR3 deep expansion 9: PlatformManage AbortError & impactError retention, C
                 videoId: '8002',
                 title: '未开启值守视频',
                 status: 2,
-                statusLabel: '已发布',
                 watchState: 'NONE',
                 watchPendingCount: 0,
               },
@@ -4128,7 +4219,7 @@ test('PR3 deep expansion 9: PlatformManage AbortError & impactError retention, C
         return Promise.resolve({ code: 200, data: { activePendingCount: 3 } })
       }
       if (cfg.url === '/creator/videos/8001/status' && cfg.method === 'PUT' && failMode === 'force-fail') {
-        return Promise.reject({ response: { data: { message: '状态冲突请刷新' } } })
+        return Promise.reject('状态冲突请刷新')
       }
       return Promise.resolve({ code: 200, data: true })
     }
@@ -4211,11 +4302,11 @@ test('PR3 deep expansion 9: PlatformManage AbortError & impactError retention, C
         feedbackCalls += 1
         return Promise.resolve({
           code: 200,
-          data: { items: [{ itemId: 'c1', videoId: 'v1', title: '作品一', content: '厉害了', nickname: '观众' }], hasMore: false },
+          data: { items: [{ itemId: '1800000000000000101', videoId: '1800000000000000201', title: '作品一', content: '厉害了', nickname: '观众', createdAt: '2026-12-18T10:00:00Z' }], hasMore: false },
         })
       }
       if (cfg.url === '/creator/comment-watch/videos') {
-        return Promise.resolve({ code: 200, data: { summary: { activeVideoCount: 0, totalPendingCount: 0 }, items: [] } })
+        return Promise.resolve({ code: 200, data: { available: true, admin: false, summary: { activeVideoCount: 0, totalPendingCount: 0 }, items: [] } })
       }
       if (cfg.url === '/creator/videos') {
         return Promise.resolve({ code: 200, data: { items: [], hasMore: false } })
@@ -4390,22 +4481,24 @@ test('PR3 round 4 full-chain regressions: BroadcastChannel dedup, portal route/a
           data: {
             items: [
               {
-                itemId: 'r1',
-                videoId: 'v10',
+                itemId: '1800000000000000301',
+                videoId: '1800000000000000410',
                 title: '作品十',
                 content: '观众问问题',
                 nickname: '小明',
+                createdAt: '2026-12-18T09:00:00Z',
                 authorReplyText: '我在播放页回了',
                 watchState: 'ACTIVE',
                 watchItemState: 'FAILED',
                 watchCategory: 'SUGGESTED',
               },
               {
-                itemId: 'r2',
-                videoId: 'v11',
+                itemId: '1800000000000000302',
+                videoId: '1800000000000000411',
                 title: '作品十一',
                 content: '观众评论二',
                 nickname: '小红',
+                createdAt: '2026-12-18T09:05:00Z',
                 watchState: 'NONE',
               },
             ],
@@ -4418,6 +4511,7 @@ test('PR3 round 4 full-chain regressions: BroadcastChannel dedup, portal route/a
           code: 200,
           data: {
             available: portalAvailable,
+            admin: false,
             summary: { activeVideoCount: 0, totalPendingCount: 0, totalFailedCount: 0, totalManualCount: 0, totalDraftCount: 0 },
             items: [],
           },
@@ -4465,7 +4559,7 @@ test('PR3 round 4 full-chain regressions: BroadcastChannel dedup, portal route/a
     assert.ok(firstRow.querySelector('.tag-green')?.textContent.includes('已回复'))
     Array.from(firstRow.querySelectorAll('button')).find((b) => b.textContent.includes('查看记录')).click()
     await flushUi()
-    assert.deepEqual(navLogs[navLogs.length - 1], { name: 'CommentWatch', params: { videoId: 'v10' }, query: { tab: 'failed' } })
+    assert.deepEqual(navLogs[navLogs.length - 1], { name: 'CommentWatch', params: { videoId: '1800000000000000410' }, query: { tab: 'failed' } })
 
     // Navigate back & toggle ?tab=watch <-> /platform/comment while mounted
     await origPPush('/platform/comment?tab=watch')
@@ -4534,19 +4628,19 @@ test('PR3 round 4 full-chain regressions: BroadcastChannel dedup, portal route/a
             state: 'ACTIVE',
             endsAt: new Date(Date.now() + 3600000).toISOString(),
             activeBatches: [],
-            counts: { failed: 0, manual: 1, draft: 0, history: 0, pending: 1, chat: 0 },
+            counts: { failed: 0, manual: 1, draft: 0, history: 0, pending: 0, chat: 0 },
             items: [
               {
-                commentId: 'c901',
+                commentId: '1800000000000000901',
                 content: '这期不错',
                 state: 'REVIEW',
                 category: 'MANUAL',
                 primaryReason: 'QUESTION',
                 authorNickname: '阿明',
-                createdAt: '2026-12-18 11:00:00',
+                createdAt: '2026-12-18T11:00:00Z',
                 playerReplied: true,
                 playerReplyText: '谢谢已回',
-                playerReplyAt: '2026-12-18 11:05:00',
+                playerReplyAt: '2026-12-18T11:05:00Z',
               },
             ],
           },
@@ -4572,8 +4666,8 @@ test('PR3 round 4 full-chain regressions: BroadcastChannel dedup, portal route/a
           },
         })
       }
-      if (cfg.url === '/creator/videos/9010/comment-watch/c901/dismiss' && cfg.method === 'POST') {
-        return Promise.resolve({ code: 200, data: {} })
+      if (cfg.url === '/creator/videos/9010/comment-watch/1800000000000000901/dismiss' && cfg.method === 'POST') {
+        return Promise.resolve({ code: 200, data: true })
       }
       return Promise.resolve({ code: 200, data: {} })
     })
@@ -4611,7 +4705,7 @@ test('PR3 round 4 full-chain regressions: BroadcastChannel dedup, portal route/a
     archiveBtn.click()
     await flushUi()
     assert.ok(
-      wbCalls.some((c) => c.url === '/creator/videos/9010/comment-watch/c901/dismiss' && c.method === 'POST'),
+      wbCalls.some((c) => c.url === '/creator/videos/9010/comment-watch/1800000000000000901/dismiss' && c.method === 'POST'),
       'archive button must call single dismiss endpoint for playerReplied item'
     )
 
@@ -4756,6 +4850,1298 @@ test('PR3 round 4 full-chain regressions: BroadcastChannel dedup, portal route/a
     globalThis.BroadcastChannel = savedBC
     if (savedLS === undefined) delete globalThis.localStorage
     else Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: savedLS })
+    env.restore()
+  }
+})
+
+test('PR3 interceptor contract: request.js handles null response.data, business-code string rejection, HTTP 401 expireSession & authUserId cancellation', async () => {
+  const api = loadApiModule(() => Promise.resolve({ code: 200, data: {} }))
+  const reqSrc = fs
+    .readFileSync(new URL('../src/lib/request.js', import.meta.url), 'utf8')
+    .replace(/^import[^\n]*\r?\n/gm, '')
+    .replace(/export default request\s*;?/, '')
+
+  const expireCalls = []
+  let expireReturn = true
+  const storeState = {
+    user: { userId: '1888888888888888001', token: 'tok-live-1' },
+    expireSession(token) {
+      expireCalls.push(token)
+      return expireReturn
+    },
+  }
+  const request = new Function('axios', 'useUserStore', `${reqSrc}\nreturn request`)(
+    axios,
+    () => storeState
+  )
+
+  // 1. response.data === null (empty 200/204 body) does NOT throw TypeError on response.data?.code
+  const nullBody = await request({
+    url: '/creator/comment-watch/empty',
+    method: 'GET',
+    adapter: async (config) => ({
+      data: null,
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      config,
+    }),
+  })
+  assert.equal(nullBody, null)
+
+  // 2. code=200 & code=60000 resolve directly to response.data, and Authorization header is attached
+  let seenAuthHeader = null
+  const okBody = await request({
+    url: '/creator/comment-watch/config',
+    method: 'GET',
+    authUserId: '1888888888888888001',
+    adapter: async (config) => {
+      seenAuthHeader = config.headers?.Authorization
+      return { data: { code: 200, data: { ok: true } }, status: 200, statusText: 'OK', headers: {}, config }
+    },
+  })
+  assert.equal(seenAuthHeader, 'tok-live-1')
+  assert.deepEqual(okBody, { code: 200, data: { ok: true } })
+
+  const code60000 = await request({
+    url: '/video/check',
+    method: 'GET',
+    adapter: async (config) => ({
+      data: { code: 60000, message: '视频未上传过' },
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      config,
+    }),
+  })
+  assert.equal(code60000.code, 60000)
+
+  // 3. Non-200 business error rejects with plain string response.data.message (matches production contract)
+  await assert.rejects(
+    () =>
+      request({
+        url: '/creator/comment-watch/preview',
+        method: 'POST',
+        adapter: async (config) => ({
+          data: { code: 400, message: '今日试跑次数已达 10 次上限，明日自动恢复' },
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config,
+        }),
+      }),
+    (err) => {
+      assert.equal(typeof err, 'string')
+      assert.equal(err, '今日试跑次数已达 10 次上限，明日自动恢复')
+      return true
+    }
+  )
+
+  // 4. Business auth codes (401 / 40100 / 50005 / 50004) call expireSession(token)
+  for (const authCode of [401, 40100, 50005, 50004]) {
+    expireReturn = true
+    await assert.rejects(
+      () =>
+        request({
+          url: '/creator/comment-watch/videos',
+          method: 'GET',
+          adapter: async (config) => ({
+            data: { code: authCode, message: `鉴权失效-${authCode}` },
+            status: 200,
+            statusText: 'OK',
+            headers: {},
+            config,
+          }),
+        }),
+      (err) => err === `鉴权失效-${authCode}`
+    )
+  }
+  assert.equal(expireCalls.length, 4)
+  assert.ok(expireCalls.every((t) => t === 'tok-live-1'))
+
+  // When token already rotated (expireSession returns false), returns retry prompt string
+  expireReturn = false
+  await assert.rejects(
+    () =>
+      request({
+        url: '/creator/comment-watch/videos',
+        method: 'GET',
+        adapter: async (config) => ({
+          data: { code: 40100, message: '旧登录已过期' },
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config,
+        }),
+      }),
+    (err) => err === '登录信息已更新，请重试本次操作'
+  )
+
+  // 5. HTTP 401 invokes expireSession and returns Error when rotated or original error when expired
+  expireReturn = true
+  await assert.rejects(
+    () =>
+      request({
+        url: '/admin/comment-watch/monitor',
+        method: 'GET',
+        adapter: async (config) => {
+          const err = new Error('Unauthorized')
+          err.config = config
+          err.response = { status: 401, data: { message: '未登录' } }
+          throw err
+        },
+      }),
+    (err) => err instanceof Error && err.response?.status === 401
+  )
+  expireReturn = false
+  await assert.rejects(
+    () =>
+      request({
+        url: '/admin/comment-watch/monitor',
+        method: 'GET',
+        adapter: async (config) => {
+          const err = new Error('Unauthorized')
+          err.config = config
+          err.response = { status: 401, data: { message: '未登录' } }
+          throw err
+        },
+      }),
+    (err) => err instanceof Error && err.message === '登录信息已更新，请重试本次操作'
+  )
+
+  // 6. authUserId mismatch throws axios.CanceledError recognized by isAbortError
+  await assert.rejects(
+    () =>
+      request({
+        url: '/creator/comment-watch/config',
+        method: 'GET',
+        authUserId: '1888888888888888999',
+        adapter: async () => {
+          throw new Error('adapter must not be called on authUserId mismatch')
+        },
+      }),
+    (err) => {
+      assert.equal(api.isAbortError(err), true)
+      assert.equal(err.name, 'CanceledError')
+      return true
+    }
+  )
+})
+
+test('PR3 safety & helper parity: invisible/C1 chars, false-positive exclusions, obfuscated blocks & localStorage same-ms monotonic fallback', () => {
+  const savedBC = globalThis.BroadcastChannel
+  const savedLS = globalThis.localStorage
+  const savedDateNow = Date.now
+  try {
+    const api = loadApiModule(() => Promise.resolve({ code: 200, data: {} }))
+
+    // C0 + C1 control chars & invisible Unicode chars
+    assert.equal(api.hasControlChars('正常文本\u0085换行控制'), true)
+    assert.equal(api.hasControlChars('正常文本\u009f结尾'), true)
+    assert.equal(api.stripControlChars('甲\u0080乙\u009f丙'), '甲乙丙')
+    assert.equal(api.hasInvisibleChars('微\u200b信'), true)
+    assert.equal(api.hasInvisibleChars('空\u3164白'), true)
+    assert.equal(api.hasInvisibleChars('盲\u2800点'), true)
+    assert.equal(api.hasInvisibleChars('变体\ufe0f符'), true)
+    assert.equal(api.stripInvisibleChars('微\u200b信\u3164\u2800\ufe0f\u0080'), '微信')
+
+    // Zero false positives on legitimate tech/creator phrasing (aligned with backend CommentWatchGuard & CommentWatchPersona)
+    const benignSamples = [
+      'AVX2 指令集加速对比',
+      '欢迎大家参加我们的直播答疑',
+      '追加V2固件实测数据',
+      'Great instructions! Really helpful',
+      '1. VIP 会员专享画质体验',
+      '1.VIP 会员推荐',
+      '摄影机加V口电池实测续航',
+      '出门拍加VLOG随手记录',
+      '对比 V、X 两款机型',
+      '支持 V，X 轴双防抖',
+      '金额 138.00，138000 元',
+      '多加，我也支持',
+      '哈哈 w w w .',
+    ]
+    for (const text of benignSamples) {
+      assert.equal(api.findUnsafeDraftMatch(text), null, `findUnsafeDraftMatch must not false-positive on: ${text}`)
+      assert.equal(api.findGuideInquiryMatch(text), null, `findGuideInquiryMatch must not false-positive on: ${text}`)
+    }
+
+    // Real threats & obfuscated evasion must be caught
+    const unsafeSamples = [
+      '详情看 t.me/demo_channel',
+      '领取地址 bit.ly/abc123',
+      '完整版见 youtu.be/xyz987',
+      '地址 www . example . com',
+      '短链 b23 · tv/demo',
+      '联系 QQ号：123456',
+      '合作电话 +86 138-0013-8000',
+      '可以加 wx123 沟通',
+      '微*信聊聊细节',
+      '微\u200b信发你资料',
+      '私聊_领资料',
+      '支持全额退款放心买',
+    ]
+    for (const text of unsafeSamples) {
+      assert.ok(api.findUnsafeDraftMatch(text), `findUnsafeDraftMatch must block: ${text}`)
+    }
+
+    // containsBanWord catches spaced, punctuated, invisible-char, and NFKC obfuscation
+    assert.equal(api.containsBanWord('支持代 拍服务', '代拍'), true)
+    assert.equal(api.containsBanWord('支持代-拍服务', '代拍'), true)
+    assert.equal(api.containsBanWord('支持代\u200b拍服务', '代拍'), true)
+    assert.equal(api.containsBanWord('联系ＶＸ账号', 'vx'), true)
+    assert.equal(api.containsBanWord('普通评测内容', '代拍'), false)
+
+    // isPreviewThrottleError matches exact backend messages
+    assert.equal(api.isPreviewThrottleError('今日试跑次数已达 10 次上限，明日自动恢复'), true)
+    assert.equal(api.isPreviewThrottleError('操作过快，请 7 秒后再试'), true)
+    assert.equal(api.isPreviewThrottleError('网络连接超时'), false)
+
+    // localStorage fallback produces distinct monotonic values even within the exact same millisecond
+    const written = []
+    globalThis.BroadcastChannel = undefined
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        setItem(_k, v) { written.push(v) },
+        getItem() { return null },
+        removeItem() {},
+      },
+    })
+    Date.now = () => 1766000000000
+    const syncApi = loadApiModule(() => Promise.resolve({ code: 200, data: {} }))
+    syncApi.notifyCommentWatchUpdated()
+    syncApi.notifyCommentWatchUpdated()
+    assert.equal(written.length, 2)
+    assert.notEqual(written[0], written[1], 'same-ms localStorage fallback notifications must carry distinct monotonic values')
+  } finally {
+    Date.now = savedDateNow
+    globalThis.BroadcastChannel = savedBC
+    if (savedLS === undefined) delete globalThis.localStorage
+    else Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: savedLS })
+  }
+})
+
+test('PR3 Stage 2 SettingsPage regressions: throttle/cooldown silent resync without clobbering edits, Conflict 2/3 parity (selfCall/audienceCall), unconfirmed ban auto-commit, single-line Enter guard & unauth alert', async () => {
+  const env = installDomEnv()
+  let app = null
+  try {
+    let configGetCount = 0
+    let serverRemaining = 10
+    let serverCooldown = 0
+    let previewBehavior = 'ok'
+    const previewPayloads = []
+    const putPayloads = []
+
+    const baseConfig = () => ({
+      domainTemplate: '',
+      toneStyle: 'WARM',
+      selfCall: '',
+      audienceCall: '',
+      styleFlags: [],
+      extraHabit: '先谢后答',
+      riskPackFlags: ['CONTACT_LINK'],
+      customBanWords: ['代拍'],
+      fastPraiseMode: 'PHRASE_POOL',
+      fastPraiseWhitelistDisabled: [],
+      fastPraiseCustomWords: [],
+      fastPraiseReplyPool: ['谢谢支持！', '感谢肯定～', '收到啦！'],
+      autoFilterAtChat: false,
+      autoEnableNewVideo: false,
+      autoEnableSince: null,
+      builtinPraiseWords: ['讲得真好', '支持'],
+      defaultReplyPool: ['谢谢支持！', '感谢肯定～', '收到啦！'],
+      riskPacks: [
+        { code: 'CONTACT_LINK', label: '引流与联系方式', description: '导流词', words: ['加微', '微信号', '私聊领'] },
+      ],
+      promptCharsCount: 16,
+      promptCharsLimit: 200,
+      previewRemainingToday: serverRemaining,
+      previewCooldownSeconds: serverCooldown,
+      conflicts: [],
+    })
+
+    const api = loadApiModule((cfg) => {
+      if (cfg.url === '/creator/comment-watch/config' && cfg.method === 'GET') {
+        configGetCount += 1
+        return Promise.resolve({ code: 200, data: baseConfig() })
+      }
+      if (cfg.url === '/creator/comment-watch/preview' && cfg.method === 'POST') {
+        previewPayloads.push(cfg.data)
+        if (previewBehavior === 'cooldown') {
+          serverCooldown = 7
+          return Promise.reject('操作过快，请 7 秒后再试')
+        }
+        if (previewBehavior === 'daily_limit') {
+          serverRemaining = 0
+          serverCooldown = 0
+          return Promise.reject('今日试跑次数已达 10 次上限，明日自动恢复')
+        }
+        return Promise.resolve({
+          code: 200,
+          data: {
+            mode: 'RULE_DEMO',
+            notice: '演示模式',
+            remainingToday: 9,
+            cooldownSeconds: 0,
+            samples: [{ label: '好评', commentText: '很实用', outcomeType: 'REPLY', draft: '谢谢支持！' }],
+          },
+        })
+      }
+      if (cfg.url === '/creator/comment-watch/config' && cfg.method === 'PUT') {
+        putPayloads.push(cfg.data)
+        return Promise.resolve({ code: 200, data: { ...baseConfig(), ...cfg.data } })
+      }
+      return Promise.resolve({ code: 200, data: {} })
+    })
+
+    const userState = Vue.reactive({ isLogin: false, user: {} })
+    const CommentWatchSettingsPage = loadVueSfc('../src/views/platform/children/CommentWatchSettingsPage.vue', {
+      vue: Vue,
+      'vue-router': VueRouter,
+      '@/store/user': { useUserStore: () => userState },
+      '@/api/commentWatch': api,
+    })
+    const router = VueRouter.createRouter({
+      history: VueRouter.createMemoryHistory(),
+      routes: [
+        { path: '/', component: { render: () => Vue.h('div', 'home') } },
+        { path: '/platform/comment', component: { render: () => Vue.h('div', 'portal') } },
+        { path: '/platform/comment-watch/settings', component: CommentWatchSettingsPage },
+      ],
+    })
+    await router.push('/platform/comment-watch/settings')
+    await router.isReady()
+
+    app = Vue.createApp({ render: () => Vue.h(VueRouter.RouterView) })
+    app.use(router)
+    const root = document.getElementById('root')
+    app.mount(root)
+    await flushUi()
+
+    // 1. Unauthenticated state renders role="alert" with 返回首页 link
+    const authBox = root.querySelector('.ws-auth-box[role="alert"]')
+    assert.ok(authBox, 'unauthenticated SettingsPage must render role="alert" box')
+    assert.match(authBox.textContent, /返回首页/)
+
+    // Sign in and load config
+    userState.isLogin = true
+    userState.user = { userId: '1888888888888888001' }
+    await flushUi()
+
+    // 2. Single-line Enter guard prevents accidental form submit on selfCall / audienceCall / extraHabit
+    const selfCallInput = root.querySelector('input[placeholder*="留空默认"]')
+    const audienceCallInput = root.querySelector('input[placeholder*="大家"]')
+    const extraHabitInput = root.querySelector('input[placeholder*="25 字内"]')
+    assert.ok(selfCallInput && audienceCallInput && extraHabitInput)
+    for (const el of [selfCallInput, audienceCallInput, extraHabitInput]) {
+      const ev = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+      el.dispatchEvent(ev)
+      assert.equal(ev.defaultPrevented, true, 'non-IME Enter on single-line settings input must call preventDefault()')
+    }
+    await flushUi()
+    assert.equal(putPayloads.length, 0)
+
+    // 3. Conflict 3 scans selfCall & audienceCall displaying exact field name, and ignores benign terms like AVX2 / 加V口电池
+    selfCallInput.value = 'AVX2测'
+    selfCallInput.dispatchEvent(new Event('input'))
+    extraHabitInput.value = '摄影机加V口电池实测'
+    extraHabitInput.dispatchEvent(new Event('input'))
+    await flushUi()
+    assert.equal(root.querySelector('.conflict-box.soft-amber'), null, 'benign AVX2 / 加V口电池 must not trigger Conflict 3')
+
+    selfCallInput.value = '联系私信'
+    selfCallInput.dispatchEvent(new Event('input'))
+    await flushUi()
+    assert.match(root.querySelector('.conflict-box.soft-amber')?.textContent || '', /自称.*私信/)
+
+    selfCallInput.value = ''
+    selfCallInput.dispatchEvent(new Event('input'))
+    audienceCallInput.value = '加微好友'
+    audienceCallInput.dispatchEvent(new Event('input'))
+    await flushUi()
+    assert.match(root.querySelector('.conflict-box.soft-amber')?.textContent || '', /观众称呼.*加微/)
+
+    audienceCallInput.value = '大家'
+    audienceCallInput.dispatchEvent(new Event('input'))
+    extraHabitInput.value = '先谢后答'
+    extraHabitInput.dispatchEvent(new Event('input'))
+    await flushUi()
+    assert.equal(root.querySelector('.conflict-box.soft-amber'), null)
+
+    // 4. Reply pool modal: allows 摄影机加V口电池, blocks t.me/ link, and Conflict 2 catches obfuscated ban word 代-拍
+    root.querySelectorAll('.rule-link-btn')[1].click()
+    await flushUi()
+    assert.equal(document.body.style.overflow, 'hidden', 'opening phrase pool modal must lock body scroll')
+    const poolInputs = root.querySelectorAll('.phrase-edit-row input')
+    poolInputs[0].value = '点击 t.me/demo 看详情'
+    poolInputs[0].dispatchEvent(new Event('input'))
+    await flushUi()
+    Array.from(root.querySelectorAll('.dialog-footer-actions button')).find((b) => b.textContent.includes('保存短语池')).click()
+    await flushUi()
+    assert.match(root.textContent, /存在包含网址、联系方式或越权承诺的短语/)
+
+    poolInputs[0].value = '摄影机加V口电池续航真棒！'
+    poolInputs[0].dispatchEvent(new Event('input'))
+    poolInputs[1].value = '欢迎咨询代-拍服务～'
+    poolInputs[1].dispatchEvent(new Event('input'))
+    await flushUi()
+    Array.from(root.querySelectorAll('.dialog-footer-actions button')).find((b) => b.textContent.includes('保存短语池')).click()
+    await flushUi()
+    assert.equal(root.querySelector('[aria-labelledby="pool-modal-title"]'), null)
+    assert.equal(document.body.style.overflow, '', 'closing phrase pool modal must unlock body scroll')
+    assert.match(root.querySelector('.conflict-box.hard-red')?.textContent || '', /代拍/, 'Conflict 2 must detect obfuscated 代-拍 against custom ban word 代拍')
+
+    // Fix phrase 2 back to clean phrase so save/preview can proceed
+    root.querySelectorAll('.rule-link-btn')[1].click()
+    await flushUi()
+    const poolInputsFix = root.querySelectorAll('.phrase-edit-row input')
+    poolInputsFix[1].value = '感谢支持与肯定～'
+    poolInputsFix[1].dispatchEvent(new Event('input'))
+    await flushUi()
+    Array.from(root.querySelectorAll('.dialog-footer-actions button')).find((b) => b.textContent.includes('保存短语池')).click()
+    await flushUi()
+    assert.equal(root.querySelector('.conflict-box.hard-red'), null)
+
+    // 5. Trigger word modal focuses .wl-custom-input directly on open
+    root.querySelectorAll('.rule-link-btn')[0].click()
+    await flushUi()
+    assert.equal(document.activeElement, root.querySelector('.wl-custom-input'), 'trigger word modal must focus .wl-custom-input')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushUi()
+
+    // 6. Unconfirmed ban word auto-commits on 试跑 3 样例; invalid unconfirmed ban blocks 保存配置; valid unconfirmed commits on 保存配置
+    root.querySelector('.tag-add-inline').click()
+    await flushUi()
+    let banInput = root.querySelector('.tag-inline-input')
+    banInput.value = '内部报价'
+    banInput.dispatchEvent(new Event('input'))
+    await flushUi()
+    Array.from(root.querySelectorAll('button')).find((b) => b.textContent.includes('试跑 3 样例')).click()
+    await flushUi()
+    assert.equal(previewPayloads.length, 1)
+    assert.ok(previewPayloads[0].customBanWords.includes('内部报价'), 'preview must auto-commit pending ban word input')
+
+    // Invalid 1-char unconfirmed ban word blocks 保存配置
+    root.querySelector('.tag-add-inline').click()
+    await flushUi()
+    banInput = root.querySelector('.tag-inline-input')
+    banInput.value = '甲'
+    banInput.dispatchEvent(new Event('input'))
+    await flushUi()
+    Array.from(root.querySelectorAll('button')).find((b) => b.textContent.includes('保存配置')).click()
+    await flushUi()
+    assert.equal(putPayloads.length, 0, 'invalid unconfirmed ban word must block Save')
+    assert.match(root.textContent, /自定义禁答词需为 2～20 个字/)
+
+    // Valid unconfirmed ban word auto-commits on 保存配置
+    banInput.value = '渠道底价'
+    banInput.dispatchEvent(new Event('input'))
+    await flushUi()
+    Array.from(root.querySelectorAll('button')).find((b) => b.textContent.includes('保存配置')).click()
+    await flushUi()
+    assert.equal(putPayloads.length, 1)
+    assert.ok(putPayloads[0].customBanWords.includes('渠道底价'), 'Save must auto-commit valid pending ban word')
+
+    // 7. Preview cooldown & daily-limit throttle errors silently resync /config metadata without overwriting unsaved edits
+    extraHabitInput.value = '保留我的未保存草稿习惯'
+    extraHabitInput.dispatchEvent(new Event('input'))
+    await flushUi()
+
+    const getsBeforeCooldown = configGetCount
+    previewBehavior = 'cooldown'
+    Array.from(root.querySelectorAll('button')).find((b) => b.textContent.includes('试跑 3 样例')).click()
+    await flushUi()
+    assert.equal(configGetCount, getsBeforeCooldown + 1, 'cooldown error must silently resync GET /config')
+    assert.match(root.textContent, /冷却中 \(\d+s\)/)
+    assert.equal(extraHabitInput.value, '保留我的未保存草稿习惯', 'silent metadata resync must never clobber unsaved form edits')
+
+    // Reset cooldown by reloading fresh config (simulate cooldown elapsed) then trigger daily limit
+    serverCooldown = 0
+    serverRemaining = 1
+    userState.user = { userId: '1888888888888888002' }
+    await flushUi()
+    const habitAfterSwitch = root.querySelector('input[placeholder*="25 字内"]')
+    habitAfterSwitch.value = '新号未保存习惯'
+    habitAfterSwitch.dispatchEvent(new Event('input'))
+    await flushUi()
+    const getsBeforeLimit = configGetCount
+    previewBehavior = 'daily_limit'
+    Array.from(root.querySelectorAll('button')).find((b) => b.textContent.includes('试跑 3 样例')).click()
+    await flushUi()
+    assert.equal(configGetCount, getsBeforeLimit + 1, 'daily limit error must silently resync GET /config')
+    assert.match(root.textContent, /剩余 0 \/ 10/)
+    assert.match(root.textContent, /今日次数已用完 \(0\/10\)/)
+    assert.equal(habitAfterSwitch.value, '新号未保存习惯', 'daily-limit metadata resync must preserve unsaved form edits')
+  } finally {
+    if (app) app.unmount()
+    document.body.style.overflow = ''
+    env.restore()
+  }
+})
+
+test('PR3 Stage 2 CommentWatchPage regressions: unauth/unavailable actions, ?tab= mid-load, failed playerReplied expand/archive, error resync, zero cross-tab echo, skip labels, undoingKeys guard & drawer preview stale/throttle resync', async () => {
+  const env = installDomEnv()
+  let app = null
+  let watchUpdatedEvents = 0
+  const onWatchUpdated = () => { watchUpdatedEvents += 1 }
+  try {
+    let availableFlag = true
+    let deferInitialGet = null
+    let pendingCountState = 3
+    let failSendSingle = false
+    let failDismissSingle = false
+    let undoDeferred = null
+    let drawerPreviewDeferred = null
+    let drawerPreviewBehavior = 'ok'
+    let drawerSaveDeferred = null
+    let drawerConfigGets = 0
+    let drawerServerRemaining = 5
+    let drawerServerCooldown = 0
+    const drawerPreviewPayloads = []
+    const getCalls = []
+    const dismissCalls = []
+    window.addEventListener('echoframe:watch-updated', onWatchUpdated)
+
+    const longReply = '这是作者在播放页直接写的一段超过八十字的详细回复，用于验证失败队列中播放页已回复记录同样支持展开与收起完整回复正文并且保留归档按钮以及禁用底部编辑发送栏的能力验证内容。'
+    const batchGraceIso = new Date(Date.now() + 9500).toISOString()
+
+    const makePageData = (tab) => ({
+      available: availableFlag,
+      videoTitle: '工作台 Stage 2 回归视频',
+      published: true,
+      state: 'ACTIVE',
+      endsAt: new Date(Date.now() + 24 * 3600000).toISOString(),
+      activeTab: tab === 'auto' ? 'failed' : tab,
+      counts: { failed: 1, manual: 1, draft: 2, history: 0, pending: 0, chat: 0 },
+      activeBatches:
+        tab === 'draft'
+          ? [{ batchKey: batchGraceIso, graceEndsAt: batchGraceIso, commentIds: ['1800000000000009001'], count: 1 }]
+          : [],
+      hasMore: false,
+      page: 1,
+      items:
+        tab === 'failed' || tab === 'auto'
+          ? [
+              {
+                commentId: '1800000000000008001',
+                content: '这台设备续航怎么样？',
+                state: 'FAILED',
+                category: 'SUGGESTED',
+                draft: '续航大约八小时',
+                failReason: '上游超时',
+                authorNickname: '测试粉A',
+                createdAt: '2026-12-18T10:00:00Z',
+                playerReplied: true,
+                playerReplyText: longReply,
+                playerReplyAt: '2026-12-18T10:02:00Z',
+              },
+            ]
+          : tab === 'manual'
+          ? [
+              {
+                commentId: '1800000000000008002',
+                content: '请问镜头口径是多少？',
+                state: 'REVIEW',
+                category: 'MANUAL',
+                primaryReason: 'QUESTION',
+                authorNickname: '测试粉B',
+                createdAt: '2026-12-18T10:05:00Z',
+                playerReplied: false,
+              },
+            ]
+          : [
+              {
+                commentId: '1800000000000008003',
+                content: '剪辑节奏很舒服！',
+                state: 'REVIEW',
+                category: 'SUGGESTED',
+                draft: '谢谢喜欢！',
+                authorNickname: '测试粉C',
+                createdAt: '2026-12-18T10:06:00Z',
+                playerReplied: false,
+              },
+              {
+                commentId: '1800000000000008004',
+                content: '学到了很多！',
+                state: 'REVIEW',
+                category: 'SUGGESTED',
+                draft: '感谢支持！',
+                authorNickname: '测试粉D',
+                createdAt: '2026-12-18T10:07:00Z',
+                playerReplied: false,
+              },
+            ],
+    })
+
+    const api = loadApiModule((cfg) => {
+      if (cfg.url === '/creator/videos/9020/comment-watch' && cfg.method === 'GET') {
+        getCalls.push({ tab: cfg.params?.tab, pendingCountState })
+        if (deferInitialGet) {
+          const holder = deferInitialGet
+          deferInitialGet = null
+          return new Promise((resolve, reject) => {
+            holder.resolve = resolve
+            holder.reject = reject
+            cfg.signal?.addEventListener('abort', () => {
+              reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+            })
+          })
+        }
+        const pageData = makePageData(cfg.params?.tab || 'auto')
+        pageData.counts.manual = pendingCountState
+        return Promise.resolve({ code: 200, data: pageData })
+      }
+      if (cfg.url.endsWith('/approve') && cfg.method === 'POST') {
+        if (failSendSingle) {
+          failSendSingle = false
+          return Promise.reject('并发冲突：该评论状态已变化')
+        }
+        return Promise.resolve({ code: 200, data: true })
+      }
+      if (cfg.url.endsWith('/dismiss') && cfg.method === 'POST') {
+        dismissCalls.push(cfg.url)
+        if (failDismissSingle) {
+          failDismissSingle = false
+          return Promise.reject('忽略冲突：评论已归档')
+        }
+        return Promise.resolve({ code: 200, data: true })
+      }
+      if (cfg.url === '/creator/videos/9020/comment-watch/batch-approve' && cfg.method === 'POST') {
+        return Promise.resolve({
+          code: 200,
+          data: {
+            queuedCount: 0,
+            queuedIds: [],
+            graceEndsAt: batchGraceIso,
+            skippedItems: [
+              { commentId: '1800000000000008003', reason: 'ALREADY_QUEUED' },
+              { commentId: '1800000000000008004', reason: 'STATE_CHANGED' },
+            ],
+          },
+        })
+      }
+      if (cfg.url === '/creator/videos/9020/comment-watch/batch-undo' && cfg.method === 'POST') {
+        return new Promise((resolve) => {
+          undoDeferred = { resolve }
+        })
+      }
+      if (cfg.url === '/creator/videos/9020/comment-watch/config' && cfg.method === 'GET') {
+        drawerConfigGets += 1
+        return Promise.resolve({
+          code: 200,
+          data: {
+            videoId: '9020',
+            hasPlan: true,
+            videoStance: 'COLLAB',
+            videoContextNote: '',
+            videoBanWords: [],
+            accountPromptChars: 20,
+            videoPromptChars: 6,
+            mergedPromptChars: 26,
+            promptCharsLimit: 200,
+            accountHasBizPromo: false,
+            conflicts: [
+              { code: 'CONFLICT_3_GUIDE_INQUIRY', severity: 'WARNING', message: '服务端提示：含引导询价风险' },
+            ],
+            previewRemainingToday: drawerServerRemaining,
+            previewCooldownSeconds: drawerServerCooldown,
+          },
+        })
+      }
+      if (cfg.url === '/creator/videos/9020/comment-watch/config' && cfg.method === 'PUT') {
+        return new Promise((resolve) => {
+          drawerSaveDeferred = { resolve, data: cfg.data }
+        })
+      }
+      if (cfg.url === '/creator/comment-watch/preview' && cfg.method === 'POST') {
+        drawerPreviewPayloads.push(cfg.data)
+        if (drawerPreviewBehavior === 'deferred') {
+          return new Promise((resolve) => {
+            drawerPreviewDeferred = { resolve }
+          })
+        }
+        if (drawerPreviewBehavior === 'throttle') {
+          drawerServerRemaining = 0
+          drawerServerCooldown = 7
+          return Promise.reject('操作过快，请 7 秒后再试')
+        }
+        return Promise.resolve({
+          code: 200,
+          data: {
+            mode: 'RULE_DEMO',
+            notice: '抽屉试跑完成',
+            remainingToday: 4,
+            cooldownSeconds: 0,
+            samples: [{ label: '好评', commentText: '很清晰', outcomeType: 'REPLY', draft: '谢谢认可！' }],
+          },
+        })
+      }
+      return Promise.resolve({ code: 200, data: {} })
+    })
+
+    const wbUser = Vue.reactive({ isLogin: false, user: {} })
+    const CommentWatchPage = loadVueSfc('../src/views/platform/children/CommentWatchPage.vue', {
+      vue: Vue,
+      'vue-router': VueRouter,
+      '@/store/user': { useUserStore: () => wbUser },
+      '@/api/commentWatch': api,
+    })
+    const router = VueRouter.createRouter({
+      history: VueRouter.createMemoryHistory(),
+      routes: [
+        { path: '/', component: { render: () => Vue.h('div', 'home') } },
+        { path: '/platform/comment', name: 'CommentManage', component: { render: () => Vue.h('div', 'portal') } },
+        { path: '/platform/comment-watch/settings', name: 'CommentWatchSettings', component: { render: () => Vue.h('div', 'settings') } },
+        { path: '/platform/comment-watch/:videoId', name: 'CommentWatch', component: CommentWatchPage, props: true },
+      ],
+    })
+    await router.push('/platform/comment-watch/9020')
+    await router.isReady()
+    const root = document.getElementById('root')
+    app = Vue.createApp({ render: () => Vue.h(VueRouter.RouterView) })
+    app.use(router)
+    app.mount(root)
+    await flushUi()
+
+    // 1. Unauthenticated renders role="alert" + 返回首页
+    assert.ok(root.querySelector('.wb-state-box[role="alert"]'))
+    assert.match(root.querySelector('.wb-state-box[role="alert"]').textContent, /返回首页/)
+
+    // 2. Unavailable renders 返回评论管理 button navigating to /platform/comment
+    availableFlag = false
+    wbUser.isLogin = true
+    wbUser.user = { userId: '1888888888888888001' }
+    await flushUi()
+    const backPortalBtn = Array.from(root.querySelectorAll('.wb-unavailable-box button')).find((b) =>
+      b.textContent.includes('返回评论管理')
+    )
+    assert.ok(backPortalBtn, 'unavailable workbench must offer 返回评论管理 button')
+    backPortalBtn.click()
+    await flushUi()
+    assert.equal(router.currentRoute.value.path, '/platform/comment')
+
+    // 3. ?tab= route change during initial in-flight load (before data arrives) takes effect immediately
+    availableFlag = true
+    const initHolder = {}
+    deferInitialGet = initHolder
+    await router.push('/platform/comment-watch/9020')
+    await Vue.nextTick()
+    assert.equal(getCalls.at(-1)?.tab, 'auto')
+    await router.push('/platform/comment-watch/9020?tab=draft')
+    await flushUi()
+    assert.equal(getCalls.at(-1)?.tab, 'draft', '?tab= query update during initial load must switch requestedTab without waiting for data.available')
+    assert.equal(root.querySelector('.queue-btn[aria-pressed="true"]')?.textContent.includes('待确认'), true)
+
+    // 4. Failed queue playerReplied row: .reply-inline-bar buttons stay disabled, .expand-reply-btn expands text, .archive-replied-btn dismisses
+    root.querySelectorAll('.queue-btn')[0].click()
+    await flushUi()
+    const failedRow = root.querySelector('.comment-row')
+    assert.ok(failedRow)
+    for (const btn of failedRow.querySelectorAll('.reply-inline-bar button')) {
+      assert.equal(btn.disabled, true, 'failed queue playerReplied row must keep .reply-inline-bar buttons disabled')
+    }
+    const expandBtn = failedRow.querySelector('.player-reply-box .expand-reply-btn')
+    assert.ok(expandBtn, 'failed queue playerReplied >80-char row must render .expand-reply-btn')
+    assert.equal(expandBtn.getAttribute('aria-expanded'), 'false')
+    expandBtn.click()
+    await flushUi()
+    assert.equal(expandBtn.getAttribute('aria-expanded'), 'true')
+    assert.ok(failedRow.querySelector('.player-reply-box').textContent.includes('能力验证内容'))
+
+    const failedArchiveBtn = failedRow.querySelector('.player-reply-box .archive-replied-btn')
+    assert.ok(failedArchiveBtn && !failedArchiveBtn.disabled)
+    failedArchiveBtn.click()
+    await flushUi()
+    assert.ok(dismissCalls.some((u) => u.endsWith('/1800000000000008001/dismiss')))
+
+    // 5. sendSingleItem & dismissSingleItem failures both emit watch-updated AND trigger quiet reload
+    root.querySelectorAll('.queue-btn')[1].click()
+    await flushUi()
+    const replyInput = root.querySelector('.comment-row .reply-input')
+    replyInput.value = '58mm 滤镜口径'
+    replyInput.dispatchEvent(new Event('input'))
+    await flushUi()
+    assert.equal(root.querySelector('.comment-row .char-counter-inline')?.textContent.trim(), '9/500', 'manual reply char counter must update reactively on input')
+    const getsBeforeSendFail = getCalls.length
+    const eventsBeforeSendFail = watchUpdatedEvents
+    failSendSingle = true
+    const sendBtn = Array.from(root.querySelectorAll('.comment-row .reply-inline-bar button')).find((b) => b.textContent.trim() === '发送')
+    assert.ok(sendBtn, 'manual row must render 发送 button')
+    assert.equal(sendBtn.disabled, false, '发送 button must be enabled after input')
+    sendBtn.click()
+    await flushUi()
+    assert.equal(failSendSingle, false, 'approve endpoint must have been invoked by sendSingleItem')
+    assert.equal(getCalls.length, getsBeforeSendFail + 1, 'sendSingleItem failure must trigger quiet reload')
+    assert.ok(watchUpdatedEvents > eventsBeforeSendFail, 'sendSingleItem failure must emit watch-updated')
+
+    const getsBeforeDismissFail = getCalls.length
+    const eventsBeforeDismissFail = watchUpdatedEvents
+    failDismissSingle = true
+    Array.from(root.querySelectorAll('.comment-row .reply-inline-bar button')).find((b) => b.textContent.trim() === '忽略').click()
+    await flushUi()
+    assert.equal(getCalls.length, getsBeforeDismissFail + 1, 'dismissSingleItem failure must trigger quiet reload')
+    assert.ok(watchUpdatedEvents > eventsBeforeDismissFail, 'dismissSingleItem failure must emit watch-updated')
+
+    // 6. Cross-tab broadcast triggers quiet load with notifyOnPollChange=false -> NO echo event even when pending count changed!
+    pendingCountState = 1
+    const getsBeforeBroadcast = getCalls.length
+    const eventsBeforeBroadcast = watchUpdatedEvents
+    window.dispatchEvent(new CustomEvent('echoframe:watch-updated'))
+    await flushUi()
+    assert.equal(getCalls.length, getsBeforeBroadcast + 1, 'external broadcast must trigger quiet reload')
+    assert.equal(
+      watchUpdatedEvents,
+      eventsBeforeBroadcast + 1,
+      'quiet reload triggered by cross-tab broadcast must NOT re-emit an echo watch-updated event'
+    )
+
+    // 7. batchApprove skip receipt renders ALREADY_QUEUED & STATE_CHANGED, and undoingKeys guards write actions
+    root.querySelectorAll('.queue-btn')[2].click()
+    await flushUi()
+    const selectAllCb = root.querySelector('.wb-command-bar input[type="checkbox"]')
+    selectAllCb.checked = true
+    selectAllCb.dispatchEvent(new Event('change'))
+    await flushUi()
+    Array.from(root.querySelectorAll('.wb-command-bar button')).find((b) => b.textContent.includes('批量发送')).click()
+    await flushUi()
+    Array.from(root.querySelectorAll('.confirm-popover button')).find((b) => b.textContent.includes('确认发送')).click()
+    await flushUi()
+    const toastText = root.querySelector('.wb-toast-stack')?.textContent || ''
+    assert.match(toastText, /已在排队中 1/)
+    assert.match(toastText, /状态已变更 1/)
+
+    // Trigger in-flight undo on active batch toast -> undoingKeys.size > 0 both visually disables AND blocks write actions
+    const undoBtn = Array.from(root.querySelectorAll('.wb-toast-stack .toast-undo button')).find((b) => b.textContent.trim() === '撤销')
+    assert.ok(undoBtn)
+    undoBtn.click()
+    await Vue.nextTick()
+    assert.ok(undoDeferred)
+    const stopBtnDuringUndo = Array.from(root.querySelectorAll('.wb-top-actions button')).find((b) => b.textContent.includes('停止值守'))
+    assert.equal(stopBtnDuringUndo.disabled, true, 'undoingKeys.size > 0 must visually disable 停止值守 button')
+    const draftInlineBtnsDuringUndo = Array.from(root.querySelectorAll('.comment-row .reply-inline-bar button'))
+    assert.ok(draftInlineBtnsDuringUndo.length > 0)
+    for (const btn of draftInlineBtnsDuringUndo) {
+      assert.equal(btn.disabled, true, 'undoingKeys.size > 0 must visually disable draft row inline write buttons')
+    }
+    stopBtnDuringUndo.click()
+    await flushUi()
+    assert.equal(root.querySelector('[aria-labelledby="stop-watch-modal-title"]'), null, 'undoingKeys.size > 0 must block opening stop modal')
+    undoDeferred.resolve({ code: 200, data: { revertedCount: 1, alreadySentCount: 0 } })
+    await flushUi()
+    assert.equal(
+      Array.from(root.querySelectorAll('.wb-top-actions button')).find((b) => b.textContent.includes('停止值守'))?.disabled,
+      false,
+      '停止值守 button must re-enable after undo completes'
+    )
+
+    // 8. Fine-tune drawer: server Conflict 3, benign AVX2 exclusion, unconfirmed ban auto-commit, stale & stance snapshot, throttle resync, and disabled 账号默认设置 during save
+    Array.from(root.querySelectorAll('.wb-top-actions button')).find((b) => b.textContent.includes('微调')).click()
+    await flushUi()
+    assert.match(root.querySelector('.drawer-panel .conflict-box.soft-amber')?.textContent || '', /服务端提示：含引导询价风险/)
+
+    // Editing context note to benign AVX2 clears Conflict 3 (no false positive!)
+    const noteEl = root.querySelector('#drawer-context-note')
+    noteEl.value = '本期对比 AVX2 与加V口电池实测'
+    noteEl.dispatchEvent(new Event('input'))
+    await flushUi()
+    assert.equal(root.querySelector('.drawer-panel .conflict-box.soft-amber'), null)
+
+    // Unconfirmed ban word auto-commits before runDrawerPreview
+    root.querySelector('.drawer-panel .tag-add-inline').click()
+    await flushUi()
+    const drawerBanInput = root.querySelector('.drawer-panel .tag-inline-input')
+    drawerBanInput.value = '临时禁词'
+    drawerBanInput.dispatchEvent(new Event('input'))
+    await flushUi()
+    Array.from(root.querySelectorAll('.drawer-panel button')).find((b) => b.textContent.includes('试跑 3 样例')).click()
+    await flushUi()
+    assert.equal(drawerPreviewPayloads.length, 1)
+    assert.ok(drawerPreviewPayloads[0].videoBanWords.includes('临时禁词'), 'drawer preview must auto-commit pending ban word')
+    assert.match(root.querySelector('.drawer-preview-tags')?.textContent || '', /品牌合作/)
+
+    // Switching stance AFTER preview completes preserves snapshot stance label 品牌合作 and shows stale tag
+    const tutorialRadio = root.querySelector('input[name="videoStance"][value="TUTORIAL"]')
+    tutorialRadio.checked = true
+    tutorialRadio.dispatchEvent(new Event('change'))
+    await flushUi()
+    const tagsAfterEdit = root.querySelector('.drawer-preview-tags')?.textContent || ''
+    assert.match(tagsAfterEdit, /品牌合作/, 'old drawer preview must retain snapshotted stance label')
+    assert.match(tagsAfterEdit, /配置已修改，可重新试跑/, 'editing drawer after preview must show stale indicator')
+
+    // Editing stance DURING an in-flight drawer preview marks stale toast instead of displaying stale result as fresh
+    drawerPreviewBehavior = 'deferred'
+    Array.from(root.querySelectorAll('.drawer-panel button')).find((b) => b.textContent.includes('试跑 3 样例')).click()
+    await Vue.nextTick()
+    assert.ok(drawerPreviewDeferred)
+    const defaultRadio = root.querySelector('input[name="videoStance"][value="DEFAULT"]')
+    defaultRadio.checked = true
+    defaultRadio.dispatchEvent(new Event('change'))
+    await Vue.nextTick()
+    drawerPreviewDeferred.resolve({
+      code: 200,
+      data: {
+        mode: 'RULE_DEMO',
+        notice: '过时结果',
+        remainingToday: 3,
+        cooldownSeconds: 0,
+        samples: [{ label: '好评', commentText: '旧立场样本', outcomeType: 'REPLY', draft: '旧立场草稿' }],
+      },
+    })
+    await flushUi()
+    assert.match(root.querySelector('.wb-toast-stack')?.textContent || '', /微调配置在试跑途中已改动/)
+    assert.equal(root.querySelector('.drawer-preview-box')?.textContent.includes('旧立场草稿'), false)
+
+    // Drawer preview throttle error silently resyncs video /config metadata without overwriting unsaved videoContextNote
+    noteEl.value = '保留抽屉未保存背景说明'
+    noteEl.dispatchEvent(new Event('input'))
+    await flushUi()
+    const drawerGetsBeforeThrottle = drawerConfigGets
+    drawerPreviewBehavior = 'throttle'
+    Array.from(root.querySelectorAll('.drawer-panel button')).find((b) => b.textContent.includes('试跑 3 样例')).click()
+    await flushUi()
+    assert.equal(drawerConfigGets, drawerGetsBeforeThrottle + 1, 'drawer preview throttle error must silently resync video /config')
+    assert.match(root.querySelector('.drawer-panel')?.textContent || '', /剩余 0 \/ 10/)
+    assert.equal(noteEl.value, '保留抽屉未保存背景说明', 'drawer silent metadata resync must preserve unsaved videoContextNote')
+
+    // While drawerSaving is in-flight, 账号默认设置 button is disabled
+    Array.from(root.querySelectorAll('.drawer-panel button')).find((b) => b.textContent.includes('保存微调')).click()
+    await Vue.nextTick()
+    assert.ok(drawerSaveDeferred)
+    assert.equal(root.querySelector('.drawer-settings-link')?.disabled, true, '.drawer-settings-link must be disabled while drawerSaving')
+    drawerSaveDeferred.resolve({ code: 200, data: { videoId: '9020', videoStance: 'DEFAULT', videoContextNote: '保留抽屉未保存背景说明', videoBanWords: ['临时禁词'], mergedPromptChars: 30, promptCharsLimit: 200, previewRemainingToday: 0, previewCooldownSeconds: 0, conflicts: [] } })
+    await flushUi()
+  } finally {
+    window.removeEventListener('echoframe:watch-updated', onWatchUpdated)
+    if (app) app.unmount()
+    document.body.style.overflow = ''
+    env.restore()
+  }
+})
+
+test('PR3 Stage 2 PlatformManage, CommentManagePortal, PlatformView & CommentTree regressions', async () => {
+  const env = installDomEnv()
+  let app = null
+  const root = document.getElementById('root')
+  try {
+    // Part A: PlatformManage page-2 empty fallback after delete + edit dialog hides while impact modal is open and restores on cancel
+    let page2Items = [
+      { videoId: '1800000000000005002', title: '第二页唯一稿件', description: '简介2', status: 0, watchState: 'NONE', watchPendingCount: 0 },
+    ]
+    const page1Items = [
+      { videoId: '1800000000000005001', title: '第一页已发布稿件', description: '简介1', status: 2, watchState: 'ACTIVE', watchEndsAt: new Date(Date.now() + 3600000).toISOString(), watchPendingCount: 2 },
+    ]
+    const pmPagesRequested = []
+    const pmReq = (cfg) => {
+      if (cfg.url === '/creator/videos' && (!cfg.method || cfg.method === 'GET')) {
+        pmPagesRequested.push(cfg.params?.page)
+        if (cfg.params?.page === 2) {
+          return Promise.resolve({ code: 200, data: { items: page2Items, hasMore: false } })
+        }
+        return Promise.resolve({ code: 200, data: { items: page1Items, hasMore: page2Items.length > 0 } })
+      }
+      if (cfg.url === '/creator/videos/1800000000000005002' && cfg.method === 'DELETE') {
+        page2Items = []
+        return Promise.resolve({ code: 200, data: true })
+      }
+      if (cfg.url === '/creator/videos/1800000000000005001/comment-watch/pending-impact') {
+        return Promise.resolve({ code: 200, data: { activePendingCount: 2 } })
+      }
+      return Promise.resolve({ code: 200, data: true })
+    }
+    const pmUser = Vue.reactive({ isLogin: true, user: { userId: '1888888888888888001' } })
+    const PlatformManage = loadVueSfc('../src/views/platform/children/PlatformManage.vue', {
+      vue: Vue,
+      'vue-router': VueRouter,
+      '@element-plus/icons-vue': ICON_STUBS,
+      'element-plus': { ElMessage: { success() {}, error() {}, warning() {} }, ElMessageBox: { confirm: () => Promise.resolve() } },
+      '@/lib/request': pmReq,
+      '@/store/user': { useUserStore: () => pmUser },
+      '@/lib/media': { mediaUrl: (v) => v },
+      '@/api/commentWatch': loadApiModule(pmReq),
+    })
+    const pmRouter = VueRouter.createRouter({
+      history: VueRouter.createMemoryHistory(),
+      routes: [
+        { path: '/platform/manuscripts', component: PlatformManage, props: { kind: 'videos' } },
+        { path: '/platform/upload/video', component: { render: () => Vue.h('div') } },
+        { path: '/video/:videoId', component: { render: () => Vue.h('div') } },
+        { path: '/platform/comment-watch/:videoId', name: 'CommentWatch', component: { render: () => Vue.h('div') } },
+      ],
+    })
+    await pmRouter.push('/platform/manuscripts')
+    await pmRouter.isReady()
+    app = Vue.createApp({ render: () => Vue.h(VueRouter.RouterView) })
+    app.use(pmRouter)
+    app.component('ElDialog', {
+      props: ['modelValue', 'title'],
+      template: '<div v-if="modelValue" class="stub-edit-dialog"><slot /></div>',
+    })
+    app.mount(root)
+    await flushUi()
+
+    // Navigate to page 2 and delete last item -> falls back to page 1 automatically
+    Array.from(root.querySelectorAll('.manage-pagination button')).find((b) => b.textContent.includes('下一页')).click()
+    await flushUi()
+    assert.match(root.textContent, /第二页唯一稿件/)
+    root.querySelector('.delete-action').click()
+    await flushUi()
+    assert.equal(pmPagesRequested.at(-1), 1, 'deleting last item on page 2 must fall back to page 1')
+    assert.match(root.textContent, /第一页已发布稿件/)
+
+    // Edit published video with pending watch items -> edit dialog hides when impact modal opens & restores on cancel
+    root.querySelector('.edit-action').click()
+    await flushUi()
+    assert.ok(root.querySelector('.stub-edit-dialog'))
+    const titleInput = root.querySelector('#creator-edit-title')
+    titleInput.value = '修改后的标题草稿'
+    titleInput.dispatchEvent(new Event('input'))
+    await flushUi()
+    root.querySelector('.creator-edit-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await flushUi()
+    assert.ok(root.querySelector('.impact-modal-overlay'), 'impact warning modal must open for published video with pending items')
+    assert.equal(root.querySelector('.stub-edit-dialog'), null, 'edit ElDialog must hide while impact warning modal is open')
+    Array.from(root.querySelectorAll('.impact-modal-actions button')).find((b) => b.textContent.trim() === '取消').click()
+    await flushUi()
+    assert.equal(root.querySelector('.impact-modal-overlay'), null)
+    assert.ok(root.querySelector('.stub-edit-dialog'), 'cancelling impact modal must restore edit dialog')
+    assert.equal(root.querySelector('#creator-edit-title').value, '修改后的标题草稿')
+    app.unmount()
+    app = null
+
+    // Part B: CommentManagePortal watchAvailable=false UI, route-leave no redundant fetches & delete modal inline error
+    const portalCalls = []
+    let portalWatchAvailable = false
+    const portalApi = loadApiModule((cfg) => {
+      portalCalls.push({ url: cfg.url, method: cfg.method })
+      if (cfg.url === '/creator/comment-watch/videos') {
+        return Promise.resolve({
+          code: 200,
+          data: {
+            available: portalWatchAvailable,
+            admin: false,
+            summary: { activeVideoCount: 0, totalPendingCount: 0, totalFailedCount: 0, totalManualCount: 0, totalDraftCount: 0 },
+            items: [],
+          },
+        })
+      }
+      if (cfg.url === '/creator/feedback' && cfg.method === 'GET') {
+        return Promise.resolve({
+          code: 200,
+          data: {
+            items: [
+              { itemId: '1800000000000006001', videoId: '1800000000000005001', title: '作品A', content: '评论内容', nickname: '观众甲', createdAt: '2026-12-18T10:00:00Z', watchState: 'NONE' },
+            ],
+            hasMore: false,
+          },
+        })
+      }
+      if (cfg.url === '/creator/feedback/COMMENT/1800000000000006001' && cfg.method === 'DELETE') {
+        return Promise.reject('评论已被删除，请刷新列表')
+      }
+      return Promise.resolve({ code: 200, data: { items: [], hasMore: false } })
+    })
+    const portalUser = Vue.reactive({ isLogin: true, user: { userId: '1888888888888888001' } })
+    const CommentManagePortal = loadVueSfc('../src/views/platform/children/CommentManagePortal.vue', {
+      vue: Vue,
+      'vue-router': VueRouter,
+      'element-plus': { ElMessage: { success() {}, error() {} } },
+      '@/store/user': { useUserStore: () => portalUser },
+      '@/lib/media': { mediaUrl: (v) => v },
+      '@/api/commentWatch': portalApi,
+    })
+    const portalRouter = VueRouter.createRouter({
+      history: VueRouter.createMemoryHistory(),
+      routes: [
+        { path: '/platform/comment', name: 'CommentManage', component: CommentManagePortal },
+        { path: '/platform/manuscripts', component: { render: () => Vue.h('div', 'manuscripts') } },
+        { path: '/platform/comment-watch/:videoId', name: 'CommentWatch', component: { render: () => Vue.h('div', 'wb') } },
+      ],
+    })
+    await portalRouter.push('/platform/comment')
+    await portalRouter.isReady()
+    app = Vue.createApp({ render: () => Vue.h(VueRouter.RouterView) })
+    app.use(portalRouter)
+    app.mount(root)
+    await flushUi()
+
+    assert.equal(root.querySelector('.portal-settings-btn'), null, 'watchAvailable=false must hide 值守设置 button')
+    assert.equal(root.querySelector('.watch-reminder-bar'), null, 'watchAvailable=false must hide reminder bar')
+
+    // Delete modal failure keeps modal open and shows inline role="alert" error
+    root.querySelector('button[aria-label="删除评论"]').click()
+    await flushUi()
+    Array.from(root.querySelectorAll('.modal-overlay button')).find((b) => b.textContent.trim() === '确认删除').click()
+    await flushUi()
+    assert.ok(root.querySelector('.modal-overlay'), 'delete failure must keep confirm modal open')
+    assert.match(root.querySelector('.dialog-inline-error[role="alert"]')?.textContent || '', /评论已被删除，请刷新列表/)
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushUi()
+
+    // Watch tab with watchAvailable=false renders unavailable notice + 返回全部评论
+    root.querySelector('#portal-tab-watch').click()
+    await flushUi()
+    assert.match(root.textContent, /此站点尚未启用评论值守/)
+    assert.ok(Array.from(root.querySelectorAll('button')).some((b) => b.textContent.includes('返回全部评论')))
+
+    // Leaving /platform/comment?tab=watch to /platform/manuscripts must NOT trigger redundant portal API calls
+    const callsBeforeLeave = portalCalls.length
+    await portalRouter.push('/platform/manuscripts')
+    await flushUi()
+    assert.equal(portalCalls.length, callsBeforeLeave, 'leaving /platform/comment?tab=watch must not fire redundant portal requests')
+    app.unmount()
+    app = null
+
+    // Part C: PlatformView Escape stopImmediatePropagation & handleLogout double-click lock
+    let logoutCalls = 0
+    let resolveLogout = null
+    const pvApi = loadApiModule(() =>
+      Promise.resolve({ code: 200, data: { available: true, admin: false, summary: { totalPendingCount: 0 }, items: [] } })
+    )
+    const pvUser = Vue.reactive({ isLogin: true, user: { userId: '1888888888888888001', nickname: '作者乙', avatar: '' } })
+    const PlatformView = loadVueSfc('../src/views/platform/PlatformView.vue', {
+      '@element-plus/icons-vue': ICON_STUBS,
+      'element-plus': { ElMessage: { success() {}, error() {} } },
+      '@/store/user': { useUserStore: () => pvUser },
+      pinia: {
+        mapState: (_s, keys) => Object.fromEntries(keys.map((k) => [k, function () { return pvUser[k] }])),
+        mapActions: () => ({ logout: () => { pvUser.isLogin = false; pvUser.user = {} } }),
+      },
+      '@/api/user.js': {
+        fetchLogout: () => {
+          logoutCalls += 1
+          return new Promise((resolve) => { resolveLogout = resolve })
+        },
+      },
+      '@/api/commentWatch': pvApi,
+      '@/lib/media': { mediaUrl: (v) => v },
+      '@/assets/img/default-avatar.svg': '/default-avatar.svg',
+    })
+    const pvRouter = VueRouter.createRouter({
+      history: VueRouter.createMemoryHistory(),
+      routes: [
+        { path: '/', component: { render: () => Vue.h('div', 'home') } },
+        { path: '/history', component: { render: () => Vue.h('div') } },
+        {
+          path: '/platform',
+          component: PlatformView,
+          children: [
+            { path: '/platform/manuscripts', component: { render: () => Vue.h('div', 'ms') } },
+            { path: '/platform/upload/video', component: { render: () => Vue.h('div', 'up') } },
+            { path: '/platform/comment', component: { render: () => Vue.h('div', 'cm') } },
+            { path: '/platform/danmu', component: { render: () => Vue.h('div', 'dm') } },
+          ],
+        },
+      ],
+    })
+    await pvRouter.push('/platform/comment')
+    await pvRouter.isReady()
+    app = Vue.createApp({ render: () => Vue.h(VueRouter.RouterView) })
+    app.use(pvRouter)
+    app.mount(root)
+    await flushUi()
+
+    let downstreamEscReceived = 0
+    const downstreamEscListener = (e) => {
+      if (e.key === 'Escape') downstreamEscReceived += 1
+    }
+    document.addEventListener('keydown', downstreamEscListener)
+    try {
+      root.querySelector('.avatar-btn').click()
+      await flushUi()
+      assert.ok(root.querySelector('.account-menu-pop'))
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+      await flushUi()
+      assert.equal(root.querySelector('.account-menu-pop'), null)
+      assert.equal(downstreamEscReceived, 0, 'PlatformView Escape closing account menu must stopImmediatePropagation()')
+
+      // Double-click logout guard
+      root.querySelector('.avatar-btn').click()
+      await flushUi()
+      const logoutBtn = root.querySelector('.logout')
+      logoutBtn.click()
+      await Vue.nextTick()
+      assert.equal(logoutBtn.disabled, true)
+      assert.match(logoutBtn.textContent, /退出中/)
+      logoutBtn.click()
+      assert.equal(logoutCalls, 1, 'concurrent logout clicks must only call fetchLogout once')
+      resolveLogout({ code: 200 })
+      await flushUi()
+    } finally {
+      document.removeEventListener('keydown', downstreamEscListener)
+    }
+    app.unmount()
+    app = null
+
+    // Part D: CommentTree handleReply treats parentCommentId="0" as root without TypeError, attaches child to root, and computes delCount with children
+    const ctDeletedCounts = []
+    const CommentTree = loadVueSfc('../src/components/Comment/CommentTree.vue', {
+      '@/components/avatar/VAvatar.vue': { render: () => Vue.h('div') },
+      '@/components/Comment/SubComment.vue': { render: () => Vue.h('div') },
+      '@/components/Comment/FeedbackLikeButton.vue': { render: () => Vue.h('div') },
+      '@/components/Comment/ReplyTextarea.vue': { render: () => Vue.h('div') },
+      'element-plus': {
+        ElMessage: { success() {}, error() {}, warning() {} },
+        ElMessageBox: { confirm: () => Promise.resolve() },
+      },
+      '@/api/video.js': {
+        fetchCommentList: () => Promise.resolve({ code: 200, data: [] }),
+        fetchDeleteComment: () => Promise.resolve({ code: 200 }),
+      },
+      '@/lib/utils.js': {
+        handleNum: (n) => String(n),
+        formatStandardDateTime: (d) => String(d),
+      },
+      '@/store/user': { useUserStore: () => ({ isLogin: true, user: { userId: '1888888888888888001' } }) },
+      pinia: {
+        mapState: () => ({}),
+        mapActions: () => ({}),
+      },
+    })
+    const rootCmt = {
+      commentId: '1800000000000007001',
+      parentCommentId: '0',
+      nickname: '新根评作者',
+      content: '根评论',
+      children: [
+        { commentId: '1800000000000007002', parentCommentId: '1800000000000007001', nickname: '子评A', content: '子评1' },
+        { commentId: '1800000000000007003', parentCommentId: '1800000000000007001', nickname: '子评B', content: '子评2' },
+      ],
+    }
+    let nextTickRan = false
+    const ctVm = {
+      isLogin: true,
+      lastClickCmtId: '',
+      replyPlaceHolder: '',
+      commentInfo: { content: '', userId: '', videoId: '', parentCommentId: '', rootCommentId: '' },
+      commentList: [rootCmt],
+      $refs: {},
+      $route: { params: { videoId: '501' } },
+      $nextTick(cb) {
+        nextTickRan = true
+        cb()
+      },
+      delOneComment: (cnt) => { ctDeletedCounts.push(cnt) },
+      getRootComment: CommentTree.methods.getRootComment,
+    }
+    CommentTree.methods.handleReply.call(ctVm, rootCmt)
+    assert.equal(nextTickRan, true)
+    assert.equal(ctVm.commentInfo.rootCommentId, '1800000000000007001', 'parentCommentId="0" must be treated as root comment')
+    assert.equal(ctVm.commentInfo.parentCommentId, '1800000000000007001')
+    assert.equal(ctVm.replyPlaceHolder, '回复 @新根评作者：')
+
+    // Replying to child comment sets rootCommentId to root and parentCommentId to child
+    CommentTree.methods.handleReply.call(ctVm, rootCmt.children[0])
+    assert.equal(ctVm.commentInfo.rootCommentId, '1800000000000007001')
+    assert.equal(ctVm.commentInfo.parentCommentId, '1800000000000007002')
+
+    // Deleting root with 2 children passes delCount=3
+    CommentTree.methods.deleteComment.call(ctVm, '1800000000000007001')
+    await flushUi()
+    assert.deepEqual(ctDeletedCounts, [3], 'deleting root comment with 2 children must pass delCount=3')
+  } finally {
+    if (app) app.unmount()
+    document.body.style.overflow = ''
     env.restore()
   }
 })

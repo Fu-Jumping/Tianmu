@@ -49,9 +49,10 @@
                 class="logout"
                 type="button"
                 role="menuitem"
+                :disabled="loggingOut"
                 @click="handleLogout"
               >
-                退出登录
+                {{ loggingOut ? "退出中…" : "退出登录" }}
               </button>
             </div>
           </div>
@@ -139,6 +140,7 @@ import {
   extractRequestError,
   fetchCommentWatchVideos,
   isAbortError,
+  isImeComposing,
   subscribeCommentWatchUpdates,
 } from "@/api/commentWatch";
 import { mediaUrl } from "@/lib/media";
@@ -158,6 +160,7 @@ export default {
     return {
       platformAvatarFailed: false,
       accountMenuOpen: false,
+      loggingOut: false,
       totalPendingCount: 0,
       isAdmin: false,
       badgeLoaded: false,
@@ -288,8 +291,10 @@ export default {
     },
 
     handleDocumentKeydown(event) {
+      if (isImeComposing(event)) return;
       if (this.accountMenuOpen && event.key === "Escape") {
         event.preventDefault();
+        event.stopImmediatePropagation();
         this.closeAccountMenu({ restoreFocus: true });
       }
     },
@@ -324,6 +329,8 @@ export default {
 
     // 退出登录
     async handleLogout() {
+      if (this.loggingOut) return;
+      this.loggingOut = true;
       try {
         const res = await fetchLogout(this.user?.userId);
         if (res.code === 200) {
@@ -339,6 +346,8 @@ export default {
         }
       } catch (error) {
         ElMessage.error(extractRequestError(error, "退出失败，请重试"));
+      } finally {
+        this.loggingOut = false;
       }
     },
   },
@@ -502,10 +511,14 @@ export default {
   cursor: pointer;
   white-space: nowrap;
 }
-.logout:hover {
+.logout:hover:not(:disabled) {
   color: #b45538;
   border-color: #f0cfc3;
   background: #fdf2ee;
+}
+.logout:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 .not-login-text {
   font-size: 12px;
