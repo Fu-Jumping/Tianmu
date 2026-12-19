@@ -2,6 +2,7 @@ package com.tianmu.agent.application;
 
 import com.tianmu.agent.core.AgentTypes.ToolResult;
 import com.tianmu.agent.core.AgentTypes.ModelContext;
+import com.tianmu.agent.core.ModelInstructions;
 import com.tianmu.agent.core.TaskTypes.Specification;
 import com.tianmu.agent.query.VideoSearchPort.Candidate;
 import java.time.LocalDate;
@@ -10,6 +11,14 @@ import java.util.regex.Pattern;
 
 /** A discovery turn cannot complete an analysis while its target is still unresolved. */
 public final class ResourceSelection {
+    private static final ModelInstructions ACTIVATE_DISCOVERY = ModelInstructions.requireNamed("read_skill",
+            "本轮先读取 resource-discovery Skill，以开放已有报告读取工具。");
+    private static final ModelInstructions READ_REPORT = ModelInstructions.requireNamed("read_report",
+            "已有报告链接已在当前问题或历史工具结果中给出，不要再搜索历史。提取该链接的 run_id 与 artifact_id，读取报告；回答选题与结论时读取 topics。");
+    private static final ModelInstructions CLARIFY_REFERENCE = ModelInstructions.requireNamed("ask_clarification",
+            "当前可读历史已检索结束，没有找到可验证的报告引用。请用户提供报告链接，不猜测报告编号。");
+    private static final java.util.regex.Pattern REPORT_LINK = java.util.regex.Pattern.compile("/api/agent/runs/[0-9a-f-]{36}/reports/rp_[0-9a-f-]{36}");
+
     private ResourceSelection(){}
     private static final String CANDIDATE_HEADER="找到了多条视频，请选一条：";
     private static final String RECENT_HEADER="尚未找到可确定的目标视频。可以从以下作品里选：";
@@ -181,27 +190,75 @@ public final class ResourceSelection {
         boolean report=Boolean.TRUE.equals(task.conditions().get("report_reference_required"));
         return observations.stream().noneMatch(r->r.evidenceId()!=null && (!report || "read_report".equals(r.tool())));
     }
-    public static String requiredTool(ModelContext context){
+    /** Stop at the settlement boundary, after the native call/result pair is recorded. */
+    static Optional<String> exhausted(com.tianmu.agent.core.TaskTypes.PreparedTask prepared,
+                                      List<com.tianmu.agent.core.AgentTypes.ToolExchange> exchanges) {
+        if(prepared==null || exchanges.isEmpty() || !"resource.lookup".equals(prepared.specification().type()))
+            return Optional.empty();
+        var task=prepared.specification();
+        var observations=exchanges.stream().map(e->e.result()).toList();
+        if(!requiresEvidence(task,observations))return Optional.empty();
+        var last=observations.get(observations.size()-1);
+        if(!"read_history".equals(last.tool()) || last.data().containsKey("error_code"))return Optional.empty();
+        // Report lookup already has a distinct read_report / ask_clarification policy which can use memory links.
+        if(Boolean.TRUE.equals(task.conditions().get("report_reference_required")))return Optional.empty();
+        if(REPORT_LINK.matcher(prepared.originalQuery()).find() ||
+                observations.stream().anyMatch(r->REPORT_LINK.matcher(r.data().toString()).find()))return Optional.empty();
+        var pages=observations.stream().filter(r->"read_history".equals(r.tool()) && !r.data().containsKey("error_code")).toList();
+        boolean stalled=pages.size()>1 && Objects.equals(last.data().get("messages"),pages.get(pages.size()-2).data().get("messages"))
+                && Objects.equals(last.data().get("next_before"),pages.get(pages.size()-2).data().get("next_before"));
+        if(!stalled && !Boolean.FALSE.equals(last.data().get("more_available")))return Optional.empty();
+        return Optional.of("当前历史中没有可核验的目标。请提供视频编号、准确标题或报告链接。");
+    }
+    private static ModelInstructions selectAction(ModelContext context, String requiredTool) {
+        boolean semantic=context.task()!=null && semanticLookup(context.task().specification());
+        String action = semantic?switch (Objects.toString(requiredTool,"")) {
+            case "read_skill" -> "先读取 resource-discovery Skill，以获得本人视频查找工具。";
+            case "search_my_videos" -> hasEmptyFilteredVideoSearch(context.observations())
+                    ? "上次按关键词或日期筛选查得 0 条视频（原标题未必包含用户口语说法）。请立刻再次调用 search_my_videos，严禁传入 query、start_date、end_date，只传 {\"limit\": 20} 列出作者全部近期视频，再从中按含义挑出候选。"
+                    : "原标题查找没有结果。直接调用 search_my_videos 列出最近的本人视频：只传 {\"limit\": 20}，不要传 query、start_date 或 end_date。";
+            default -> "依据已获得的本人视频标题，挑出所有合理候选并用 ask_clarification 请用户确认。候选写明“视频”加真实 ID，不能猜 ID，也不能声称见过片内情节。没有合理候选时只询问更准确的片名。";
+        }:switch (Objects.toString(requiredTool,"")) {
+            case "read_skill" -> "本轮先读取 resource-discovery Skill，以开放已有报告读取工具。";
+            case "read_report" -> "已有报告链接已在当前问题或历史工具结果中给出，不要再搜索历史。提取该链接的 run_id 与 artifact_id，读取报告；找原话时用报告证据调用 search_feedback，回答选题与结论时读取 topics。";
+            case "search_feedback" -> "用 read_report 返回的 evidence_id 调用 search_feedback。query 填用户正在找的一个原话关键词，不加引号、不写成一句问题。系统直接向用户展示命中的原话、可证实的回复上文和时间字段。";
+            case "ask_clarification" -> "当前可读历史已检索结束，没有找到可验证的报告引用。请用户提供报告链接，不猜测报告编号。";
+            default -> "";
+        };
+        return "required".equals(requiredTool)
+                ? new ModelInstructions(ModelInstructions.ToolChoice.REQUIRE_ANY,null,action,false)
+                : ModelInstructions.requireNamed(requiredTool,action);
+    }
+    public static String requiredTool(ModelContext context) {
+        var choice = modelInstructions(context);
+        return switch (choice.toolChoice()) {
+            case AUTO -> null;
+            case REQUIRE_ANY -> "required";
+            case REQUIRE_NAMED -> choice.toolName();
+        };
+    }
+
+    static ModelInstructions modelInstructions(ModelContext context){
         var task=context.task()==null?null:context.task().specification();
         if(historicalQuotes(task) && context.observations().stream().anyMatch(r->"read_report".equals(r.tool())
                 && r.evidenceId()!=null && r.data().containsKey("request"))
-                && context.availableTools().stream().anyMatch(t->"search_feedback".equals(t.name())))return "search_feedback";
-        if(!requiresEvidence(task,context.observations()))return null;
+                && context.availableTools().stream().anyMatch(t->"search_feedback".equals(t.name())))return selectAction(context,"search_feedback");
+        if(!requiresEvidence(task,context.observations()))return ModelInstructions.automatic();
         if(semanticLookup(task)){
-            if(context.availableTools().stream().anyMatch(tool->tool.name().equals("search_my_videos")))return "search_my_videos";
+            if(context.availableTools().stream().anyMatch(tool->tool.name().equals("search_my_videos")))return selectAction(context,"search_my_videos");
             if(!context.activeSkills().contains("resource-discovery")
-                    && context.availableTools().stream().anyMatch(tool->tool.name().equals("read_skill")))return "read_skill";
+                    && context.availableTools().stream().anyMatch(tool->tool.name().equals("read_skill")))return selectAction(context,"read_skill");
         }
-        if(!Boolean.TRUE.equals(task.conditions().get("report_reference_required")))return "required";
+        if(!Boolean.TRUE.equals(task.conditions().get("report_reference_required")))return semanticLookup(task)?selectAction(context,"required"):ModelInstructions.requireAny();
         var names=context.availableTools().stream().map(t->t.name()).collect(java.util.stream.Collectors.toSet());
-        if(!names.contains("read_report"))return names.contains("read_skill")?"read_skill":"required";
+        if(!names.contains("read_report"))return names.contains("read_skill")?ACTIVATE_DISCOVERY:ModelInstructions.requireAny();
         String references=context.task().originalQuery()+"\n"+context.memory().recent().stream().map(m->m.text()).collect(java.util.stream.Collectors.joining("\n"))
                 +"\n"+context.observations().stream().map(r->r.data().toString()).collect(java.util.stream.Collectors.joining("\n"));
-        if(java.util.regex.Pattern.compile("/api/agent/runs/[0-9a-f-]{36}/reports/rp_[0-9a-f-]{36}").matcher(references).find())return "read_report";
+        if(REPORT_LINK.matcher(references).find())return READ_REPORT;
         boolean exhausted=context.observations().stream().anyMatch(r->"read_history".equals(r.tool()) && Boolean.FALSE.equals(r.data().get("more_available")));
-        if(!exhausted && names.contains("read_history"))return "read_history";
-        if(!exhausted && names.contains("read_skill") && !context.activeSkills().contains("resource-discovery"))return "read_skill";
-        return names.contains("ask_clarification")?"ask_clarification":"required";
+        if(!exhausted && names.contains("read_history"))return ModelInstructions.requireNamed("read_history", "");
+        if(!exhausted && names.contains("read_skill") && !context.activeSkills().contains("resource-discovery"))return ACTIVATE_DISCOVERY;
+        return names.contains("ask_clarification")?CLARIFY_REFERENCE:ModelInstructions.requireAny();
     }
     public static boolean semanticLookup(Specification task){
         return task!=null && "resource.lookup".equals(task.type()) && Boolean.TRUE.equals(task.conditions().get("semantic_video_lookup"));

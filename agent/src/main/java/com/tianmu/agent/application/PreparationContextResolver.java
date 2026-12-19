@@ -136,6 +136,23 @@ public final class PreparationContextResolver {
                 || requested.length()>=4 && current.contains(requested)
                 || VideoDiscovery.confirmedPageTitle(title, page.videoTitle());
     }
+    public static TurnScope scope(String text,long turn,MemoryTypes.View memory,RequestContext page,boolean lookup) {
+        var prior=memory.focus();
+        var ids=DanmakuTarget.matcher(text).results().map(m->m.group(1)).distinct().toList();
+        boolean reset=ConversationTopics.switchesTopic(text);
+        boolean continuation=ConversationFocus.continuation(text);
+        boolean history=text.matches("(?s).*(?:历史对话|聊天记录|找回|历史报告|上次的报告|之前的报告).*");
+        String target=ids.size()==1?ids.get(0):page==null?null:page.videoId();
+        boolean changed=target!=null && prior!=null && prior.referenceVideoId()!=null && !target.equals(prior.referenceVideoId());
+        var resource=lookup?TurnScope.Resource.LOOKUP:changed?TurnScope.Resource.CONFLICT:
+                !ids.isEmpty()?TurnScope.Resource.EXPLICIT:page!=null?TurnScope.Resource.PAGE:
+                continuation && prior!=null?TurnScope.Resource.INHERITED:TurnScope.Resource.NONE;
+        var topic=reset?TurnScope.Topic.RESET:!continuation?TurnScope.Topic.NEW:
+                prior==null || changed?TurnScope.Topic.UNCERTAIN:TurnScope.Topic.CONTINUE;
+        long floor=reset || changed?TurnScope.sequence(turn):memory.historyFloor();
+        return new TurnScope(topic,resource,floor,memory.version(),prior==null || reset || changed?null:prior.sourceRunId(),history);
+    }
+
     public Resolved resolve(Request input,Supplier<CallControl> controls,Stages stages) {
         controls.get().checkpoint();var page=input.page();Long videoDurationMs=null;
         if(page!=null) {
