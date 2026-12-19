@@ -47,16 +47,20 @@ class CommentWatchTest {
     private String mysqlSchema;
 
     @BeforeEach
-    void setup() {
+    void setup() throws Exception {
         var source = testDataSource();
-        new ResourceDatabasePopulator(
-            new FileSystemResource("deploy/site/migrations/20261203_comment_watch.sql"),
-            new FileSystemResource("deploy/site/migrations/20261218_comment_watch_p1.sql")).execute(source);
         db = new JdbcTemplate(source);
         db.execute("CREATE TABLE `user`(user_id BIGINT PRIMARY KEY,nickname VARCHAR(255) NOT NULL DEFAULT '',role VARCHAR(32) NOT NULL DEFAULT 'user',is_delete INT NOT NULL DEFAULT 0)");
         db.execute("CREATE TABLE video(video_id BIGINT PRIMARY KEY,user_id BIGINT,title VARCHAR(64),description VARCHAR(500) DEFAULT '',cover_url VARCHAR(255) NOT NULL DEFAULT '',duration DOUBLE NOT NULL DEFAULT 0,status INT,is_delete INT,create_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3))");
-        db.execute("CREATE TABLE comment(comment_id BIGINT PRIMARY KEY,video_id BIGINT,user_id BIGINT,parent_comment_id BIGINT,content VARCHAR(2000),create_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3))");
+        db.execute("CREATE TABLE comment(comment_id BIGINT PRIMARY KEY,video_id BIGINT,user_id BIGINT,parent_comment_id BIGINT,content VARCHAR(2000),create_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),INDEX idx_comment_video_parent_user (video_id, parent_comment_id, user_id))");
         db.execute("CREATE TABLE video_stats(video_id BIGINT PRIMARY KEY,comment_count INT)");
+        if (mysqlSchema == null) {
+            loadCommentWatchTablesFromSchema(db);
+        } else {
+            executeMysqlScript(db, java.nio.file.Path.of("deploy/site/migrations/20261203_comment_watch.sql"));
+            executeMysqlScript(db, java.nio.file.Path.of("deploy/site/migrations/20261218_comment_watch_p1.sql"));
+            executeMysqlScript(db, java.nio.file.Path.of("deploy/site/migrations/20261218_comment_watch_p1.sql"));
+        }
         db.update("INSERT INTO `user`(user_id,nickname) VALUES (1,'creator'),(2,'viewer')");
         db.update("INSERT INTO video(video_id,user_id,title,description,cover_url,duration,status,is_delete) VALUES (10,1,'Published','Video brief','/cover/10.jpg',120,2,0),(20,2,'Private','','',60,1,0)");
         db.update("INSERT INTO video_stats VALUES (10,0)");
@@ -2434,6 +2438,100 @@ class CommentWatchTest {
         doThrow(new RuntimeException("retry boom")).when(workerWatch).retryLater(d1);
         new CommentWatchWorker(workerWatch, workerModel).deliver();
         verify(workerWatch).deliver(d2);
+    }
+
+    @Test
+    void p1MigrationGuardsAllSchemaAdditionsAndMatchesBusinessSchema() throws Exception {
+        String schema = java.nio.file.Files.readString(java.nio.file.Path.of("deploy/site/business-schema.sql"));
+        int commentStart = schema.indexOf("CREATE TABLE IF NOT EXISTS `comment`");
+        assertTrue(commentStart >= 0, "business-schema.sql must define comment table");
+        String commentDdl = schema.substring(commentStart, schema.indexOf(") ENGINE", commentStart)) + ")";
+        assertTrue(commentDdl.contains("INDEX idx_comment_video_parent_user (`video_id`, `parent_comment_id`, `user_id`)"));
+
+        // Verify comment DDL loads cleanly into a fresh H2 schema and creates the composite index
+        var verifySource = new DriverManagerDataSource("jdbc:h2:mem:" + UUID.randomUUID()
+            + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
+        var verifyDb = new JdbcTemplate(verifySource);
+        verifyDb.execute(commentDdl);
+        List<String> idxCols = verifyDb.queryForList(
+            "SELECT LOWER(COLUMN_NAME) FROM INFORMATION_SCHEMA.INDEX_COLUMNS WHERE LOWER(TABLE_NAME)='comment' AND LOWER(INDEX_NAME)='idx_comment_video_parent_user' ORDER BY ORDINAL_POSITION",
+            String.class);
+        assertEquals(List.of("video_id", "parent_comment_id", "user_id"), idxCols,
+            "composite index must cover (video_id, parent_comment_id, user_id) in exact order");
+
+        // Verify P1 migration guards every ALTER TABLE / CREATE INDEX inside migrate_comment_watch_p1()
+        String mig = java.nio.file.Files.readString(java.nio.file.Path.of("deploy/site/migrations/20261218_comment_watch_p1.sql"));
+        assertTrue(mig.contains("DELIMITER $$"));
+        assertTrue(mig.contains("DROP PROCEDURE IF EXISTS migrate_comment_watch_p1$$"));
+        assertTrue(mig.contains("CREATE PROCEDURE migrate_comment_watch_p1()"));
+        assertTrue(mig.contains("CALL migrate_comment_watch_p1()$$"));
+        assertTrue(mig.contains("DROP PROCEDURE migrate_comment_watch_p1$$"));
+        assertTrue(mig.contains("DELIMITER ;"));
+        for (String col : List.of("primary_reason", "secondary_reason", "video_stance", "video_context_note", "video_ban_words")) {
+            assertTrue(mig.contains("column_name = '" + col + "'"), "Missing information_schema.columns guard for " + col);
+        }
+        assertTrue(mig.contains("index_name = 'idx_comment_watch_reason'"));
+        assertTrue(mig.contains("table_name = 'comment'"));
+        assertTrue(mig.contains("index_name = 'idx_comment_video_parent_user'"));
+        assertTrue(mig.contains("CREATE TABLE IF NOT EXISTS comment_watch_creator_config"));
+        assertTrue(mig.contains("CREATE TABLE IF NOT EXISTS comment_watch_usage_log"));
+
+        int procBegin = mig.indexOf("BEGIN");
+        int procEnd = mig.indexOf("END$$");
+        assertTrue(procBegin > 0 && procEnd > procBegin);
+        String outsideProc = mig.substring(0, procBegin) + mig.substring(procEnd + 5);
+        assertFalse(outsideProc.toUpperCase(java.util.Locale.ROOT).contains("ALTER TABLE"),
+            "No unguarded ALTER TABLE allowed outside migrate_comment_watch_p1()");
+        assertFalse(outsideProc.toUpperCase(java.util.Locale.ROOT).contains("CREATE INDEX"),
+            "No unguarded CREATE INDEX allowed outside migrate_comment_watch_p1()");
+
+        // Verify README mentions both migrations
+        String readme = java.nio.file.Files.readString(java.nio.file.Path.of("deploy/site/README.md"));
+        assertTrue(readme.contains("20261203_comment_watch.sql"));
+        assertTrue(readme.contains("20261218_comment_watch_p1.sql"));
+        assertTrue(readme.contains("idx_comment_video_parent_user"));
+    }
+
+    private static void loadCommentWatchTablesFromSchema(JdbcTemplate targetDb) throws Exception {
+        String schema = java.nio.file.Files.readString(java.nio.file.Path.of("deploy/site/business-schema.sql"));
+        for (String table : List.of(
+                "comment_watch_plan",
+                "comment_watch_item",
+                "comment_watch_creator_config",
+                "comment_watch_usage_log")) {
+            String marker = "CREATE TABLE IF NOT EXISTS " + table + " (";
+            int start = schema.indexOf(marker);
+            assertTrue(start >= 0, "Missing table in business-schema.sql: " + table);
+            targetDb.execute(schema.substring(start, schema.indexOf(") ENGINE", start)) + ")");
+        }
+    }
+
+    private static void executeMysqlScript(JdbcTemplate targetDb, java.nio.file.Path path) throws Exception {
+        String delimiter = ";";
+        StringBuilder current = new StringBuilder();
+        for (String line : java.nio.file.Files.readAllLines(path, StandardCharsets.UTF_8)) {
+            String trimmed = line.strip();
+            if (trimmed.isEmpty() || trimmed.startsWith("--")) {
+                continue;
+            }
+            if (trimmed.toUpperCase(java.util.Locale.ROOT).startsWith("DELIMITER ")) {
+                delimiter = trimmed.substring("DELIMITER ".length()).strip();
+                continue;
+            }
+            current.append(line).append('\n');
+            if (trimmed.endsWith(delimiter)) {
+                String buf = current.toString().stripTrailing();
+                String stmt = buf.substring(0, buf.length() - delimiter.length()).strip();
+                current.setLength(0);
+                if (!stmt.isEmpty()) {
+                    targetDb.execute(stmt);
+                }
+            }
+        }
+        String leftover = current.toString().strip();
+        if (!leftover.isEmpty()) {
+            targetDb.execute(leftover);
+        }
     }
 
     @Test

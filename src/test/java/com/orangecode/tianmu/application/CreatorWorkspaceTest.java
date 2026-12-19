@@ -337,14 +337,16 @@ class CreatorWorkspaceTest {
     }
 
     private void loadWatchMigrations() throws Exception {
-        for (String migration : List.of(
-                "deploy/site/migrations/20261203_comment_watch.sql",
-                "deploy/site/migrations/20261218_comment_watch_p1.sql")) {
-            var watchSql = Files.readString(Path.of(migration));
-            for (String stmt : watchSql.split(";")) {
-                String trimmed = stmt.strip();
-                if (!trimmed.isEmpty()) db.execute(trimmed);
-            }
+        String schema = Files.readString(Path.of("deploy/site/business-schema.sql"));
+        for (String table : List.of(
+                "comment_watch_plan",
+                "comment_watch_item",
+                "comment_watch_creator_config",
+                "comment_watch_usage_log")) {
+            String marker = "CREATE TABLE IF NOT EXISTS " + table + " (";
+            int start = schema.indexOf(marker);
+            assertTrue(start >= 0, "Missing table in business-schema.sql: " + table);
+            db.execute(schema.substring(start, schema.indexOf(") ENGINE", start)) + ")");
         }
     }
 }

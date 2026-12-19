@@ -1,10 +1,80 @@
-ALTER TABLE comment_watch_item ADD COLUMN primary_reason VARCHAR(24) NULL;
-ALTER TABLE comment_watch_item ADD COLUMN secondary_reason VARCHAR(24) NULL;
-CREATE INDEX idx_comment_watch_reason ON comment_watch_item (video_id, state, category, primary_reason);
+-- MySQL 8 additive upgrade migration for Comment Watch P1-B.
+-- Run after 20261203_comment_watch.sql; safe to re-run after partial failure.
+-- Fresh installs use deploy/site/business-schema.sql, which already includes all columns, tables, and indexes.
+DELIMITER $$
+DROP PROCEDURE IF EXISTS migrate_comment_watch_p1$$
+CREATE PROCEDURE migrate_comment_watch_p1()
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = DATABASE()
+      AND table_name = 'comment_watch_item'
+      AND column_name = 'primary_reason'
+  ) THEN
+    ALTER TABLE comment_watch_item ADD COLUMN primary_reason VARCHAR(24) NULL;
+  END IF;
 
-ALTER TABLE comment_watch_plan ADD COLUMN video_stance VARCHAR(24) NULL;
-ALTER TABLE comment_watch_plan ADD COLUMN video_context_note VARCHAR(160) NULL;
-ALTER TABLE comment_watch_plan ADD COLUMN video_ban_words VARCHAR(300) NULL;
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = DATABASE()
+      AND table_name = 'comment_watch_item'
+      AND column_name = 'secondary_reason'
+  ) THEN
+    ALTER TABLE comment_watch_item ADD COLUMN secondary_reason VARCHAR(24) NULL;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.statistics
+    WHERE table_schema = DATABASE()
+      AND table_name = 'comment_watch_item'
+      AND index_name = 'idx_comment_watch_reason'
+  ) THEN
+    CREATE INDEX idx_comment_watch_reason ON comment_watch_item (video_id, state, category, primary_reason);
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = DATABASE()
+      AND table_name = 'comment_watch_plan'
+      AND column_name = 'video_stance'
+  ) THEN
+    ALTER TABLE comment_watch_plan ADD COLUMN video_stance VARCHAR(24) NULL;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = DATABASE()
+      AND table_name = 'comment_watch_plan'
+      AND column_name = 'video_context_note'
+  ) THEN
+    ALTER TABLE comment_watch_plan ADD COLUMN video_context_note VARCHAR(160) NULL;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = DATABASE()
+      AND table_name = 'comment_watch_plan'
+      AND column_name = 'video_ban_words'
+  ) THEN
+    ALTER TABLE comment_watch_plan ADD COLUMN video_ban_words VARCHAR(300) NULL;
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM information_schema.tables
+    WHERE table_schema = DATABASE()
+      AND table_name = 'comment'
+  ) AND NOT EXISTS (
+    SELECT 1 FROM information_schema.statistics
+    WHERE table_schema = DATABASE()
+      AND table_name = 'comment'
+      AND index_name = 'idx_comment_video_parent_user'
+  ) THEN
+    CREATE INDEX idx_comment_video_parent_user ON `comment` (video_id, parent_comment_id, user_id);
+  END IF;
+END$$
+CALL migrate_comment_watch_p1()$$
+DROP PROCEDURE migrate_comment_watch_p1$$
+DELIMITER ;
 
 CREATE TABLE IF NOT EXISTS comment_watch_creator_config (
   user_id BIGINT PRIMARY KEY,

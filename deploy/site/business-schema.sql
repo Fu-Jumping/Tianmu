@@ -36,7 +36,8 @@ CREATE TABLE IF NOT EXISTS `comment` (
   `user_id` BIGINT NOT NULL DEFAULT 0,
   `parent_comment_id` BIGINT NOT NULL DEFAULT 0,
   `content` VARCHAR(4096) NOT NULL DEFAULT '',
-  `create_time` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+  `create_time` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  INDEX idx_comment_video_parent_user (`video_id`, `parent_comment_id`, `user_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE IF NOT EXISTS `favorite` (
