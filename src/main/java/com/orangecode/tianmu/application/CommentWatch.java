@@ -52,8 +52,6 @@ public class CommentWatch {
     private static final Pattern TRAILING_PUNCT = Pattern.compile("[\\p{P}\\p{Z}]+$");
     private static final double INPUT_COST_PER_MILLION_TOKENS = 1.0;
     private static final double OUTPUT_COST_PER_MILLION_TOKENS = 2.0;
-    private static final Set<String> FAST_PATH_SAVED_REASONS = Set.of(
-        "AUTO_AT_CHAT", "FAST_PRAISE_IGNORE", "FAST_PRAISE_POOL");
     private static final String MANUAL_PRIORITY_ORDER = """
         CASE
             WHEN i.primary_reason IN ('SAFETY','NEGATIVE') THEN 1
@@ -64,7 +62,7 @@ public class CommentWatch {
             ELSE 4
         END ASC, i.comment_id DESC""";
 
-    public record Counts(int failed, int manual, int draft, int history, int pending, int chat) {}
+    public record Counts(int failed, int manual, int draft, int history, int pending, int chat, int playerReplied) {}
     public record GraceBatch(String batchKey, String graceEndsAt, List<String> commentIds, int count) {}
     public record Item(String commentId, String content, String state, String category,
                        String draft, String approvedText, String replyId,
@@ -342,10 +340,10 @@ public class CommentWatch {
         Plan plan = inbox.enabled() ? plan(videoId) : null;
         if (plan == null || plan.ownerId() != actor) {
             return new Page(inbox.enabled(), video.title(), video.published(), "NONE", null, null,
-                List.of(), null, "manual", new Counts(0, 0, 0, 0, 0, 0), List.of(), false, 1);
+                List.of(), null, "manual", new Counts(0, 0, 0, 0, 0, 0, 0), List.of(), false, 1);
         }
 
-        Counts counts = countsForVideo(videoId);
+        Counts counts = countsForVideo(videoId, video.ownerId());
         List<GraceBatch> activeBatches = activeBatchesForVideo(videoId);
         String activeTab = resolveTab(tab, counts);
 
@@ -713,13 +711,20 @@ public class CommentWatch {
 
             PreviewSample s1 = evaluateLivePreviewPraise(sample1Text, suggestions.get(1L), mergedBanWords);
             PreviewSample s2 = evaluateLivePreviewSafety(sample2Text, suggestions.get(2L), mergedBanWords);
-            PreviewSample s3 = new PreviewSample(
-                "含提问", sample3Text, "MANUAL", "QUESTION", null, "QUESTION_SAFETY_LOCK");
+            PreviewSample s3 = evaluateLivePreviewQuestion(sample3Text, suggestions.get(3L));
 
-            boolean hadFallback = result.usageLogs().stream().anyMatch(CommentWatchModel.UsageRecord::fallbackUsed);
-            String notice = hadFallback
-                ? "大模型试跑响应异常，已按安全保底规则处理并完成守门校验。"
-                : "已通过大模型结合当前配置实时试跑 3 条样例，并经安全守门程序校验。";
+            boolean hadFallback = result.usageLogs().stream().anyMatch(CommentWatchModel.UsageRecord::fallbackUsed)
+                || "FALLBACK_SAFETY_LOCK".equals(s3.blockedBy());
+            String notice;
+            if ("QUESTION_SAFETY_LOCK_OVERRIDE".equals(s3.blockedBy())) {
+                notice = hadFallback
+                    ? "大模型试跑响应异常，已按安全保底规则处理；且模型曾尝试代答提问，已被安全守门程序强制拦截。"
+                    : "已通过大模型结合当前配置实时试跑 3 条样例；模型曾尝试代答提问，已被安全守门程序强制拦截。";
+            } else {
+                notice = hadFallback
+                    ? "大模型试跑响应异常，已按安全保底规则处理并完成守门校验。"
+                    : "已通过大模型结合当前配置实时试跑 3 条样例，并经安全守门程序校验。";
+            }
             return new PreviewResult(
                 "LIVE_MODEL", notice, remainingToday, CommentWatchPersona.PREVIEW_COOLDOWN_SECONDS,
                 List.of(s1, s2, s3));
@@ -806,60 +811,114 @@ public class CommentWatch {
         Bucket total = new Bucket("ALL", null, "ALL");
         Map<String, Bucket> groups = new LinkedHashMap<>();
 
-        StringBuilder itemSql = new StringBuilder("""
-            SELECT i.video_id,
-                   v.title AS video_title,
-                   i.state,
-                   i.primary_reason,
-                   i.secondary_reason,
-                   CASE WHEN i.draft IS NOT NULL THEN 1 ELSE 0 END AS has_draft,
-                   CASE WHEN i.draft IS NOT NULL AND i.approved_text IS NOT NULL
-                             AND REGEXP_REPLACE(i.draft, '^[ \t\r\n\u00A0\u3000]+|[ \t\r\n\u00A0\u3000]+$', '')
-                               = REGEXP_REPLACE(i.approved_text, '^[ \t\r\n\u00A0\u3000]+|[ \t\r\n\u00A0\u3000]+$', '')
-                        THEN 1 ELSE 0 END AS direct_match,
-                   c.create_time AS comment_time,
-                   p.started_at AS plan_started_at
-            FROM comment_watch_item i
-            LEFT JOIN comment_watch_plan p ON p.video_id = i.video_id
-            LEFT JOIN video v ON v.video_id = i.video_id
-            LEFT JOIN comment c ON c.comment_id = i.comment_id AND c.video_id = i.video_id
-            """);
+        long offsetSeconds = storageOffsetSeconds(utcNow);
+        LocalDate fallbackDate = businessToday(utcNow);
+        LocalDateTime fallbackWall = utcToStorage(utcNow);
+        LocalDateTime commentCutoff = utcCutoff == null ? null : utcToStorage(utcCutoff);
+
+        StringBuilder itemSql = new StringBuilder();
         List<Object> itemArgs = new ArrayList<>();
-        if (utcCutoff != null) {
-            LocalDateTime commentCutoff = utcToStorage(utcCutoff);
+        String directMatchExpr = """
+            CASE WHEN i.draft IS NOT NULL AND i.approved_text IS NOT NULL
+                      AND REGEXP_REPLACE(i.draft, '^[ \t\r\n\u00A0\u3000]+|[ \t\r\n\u00A0\u3000]+$', '')
+                        = REGEXP_REPLACE(i.approved_text, '^[ \t\r\n\u00A0\u3000]+|[ \t\r\n\u00A0\u3000]+$', '')
+                 THEN 1 ELSE 0 END""";
+
+        if ("day".equals(normalizedGroupBy)) {
             itemSql.append("""
-                 WHERE ((c.create_time IS NOT NULL AND c.create_time >= ?)
-                     OR (c.create_time IS NULL AND p.started_at IS NOT NULL AND p.started_at >= ?))""");
-            itemArgs.add(commentCutoff);
-            itemArgs.add(utcCutoff);
+                SELECT t.bucket_day,
+                       COUNT(*) AS total_primary,
+                       COALESCE(SUM(t.has_draft), 0) AS draft_covered,
+                       COALESCE(SUM(t.fast_saved), 0) AS fast_path_saved,
+                       COALESCE(SUM(CASE WHEN t.has_draft = 1 AND t.state = 'DISMISSED' THEN 1 ELSE 0 END), 0) AS draft_dismissed,
+                       COALESCE(SUM(CASE WHEN t.has_draft = 1 AND t.state IN ('SENT','APPROVED') AND t.direct_match = 1 THEN 1 ELSE 0 END), 0) AS direct_adopted,
+                       COALESCE(SUM(CASE WHEN t.has_draft = 1 AND t.state IN ('SENT','APPROVED') AND t.direct_match = 0 THEN 1 ELSE 0 END), 0) AS edited_adopted,
+                       COALESCE(SUM(t.is_safety), 0) AS safety_blocked,
+                       COALESCE(SUM(t.is_negative), 0) AS negative_blocked,
+                       COALESCE(SUM(t.is_question), 0) AS question_manual,
+                       COALESCE(SUM(CASE WHEN t.is_safety = 1 OR t.is_negative = 1 OR t.is_question = 1 THEN 1 ELSE 0 END), 0) AS high_risk_total
+                FROM (
+                    SELECT CAST(CASE
+                               WHEN c.create_time IS NOT NULL THEN c.create_time
+                               WHEN p.started_at IS NOT NULL THEN TIMESTAMPADD(SECOND, ?, p.started_at)
+                               ELSE ?
+                           END AS DATE) AS bucket_day,
+                           i.state,
+                           CASE WHEN i.draft IS NOT NULL THEN 1 ELSE 0 END AS has_draft,
+                           CASE WHEN i.primary_reason IN ('AUTO_AT_CHAT','FAST_PRAISE_IGNORE','FAST_PRAISE_POOL') THEN 1 ELSE 0 END AS fast_saved,
+                           """).append(directMatchExpr).append("""
+                            AS direct_match,
+                           CASE WHEN i.primary_reason = 'SAFETY' OR i.secondary_reason = 'SAFETY' THEN 1 ELSE 0 END AS is_safety,
+                           CASE WHEN i.primary_reason = 'NEGATIVE' OR i.secondary_reason = 'NEGATIVE' THEN 1 ELSE 0 END AS is_negative,
+                           CASE WHEN i.primary_reason = 'QUESTION' OR i.secondary_reason = 'QUESTION' THEN 1 ELSE 0 END AS is_question
+                    FROM comment_watch_item i
+                    LEFT JOIN comment_watch_plan p ON p.video_id = i.video_id
+                    LEFT JOIN comment c ON c.comment_id = i.comment_id AND c.video_id = i.video_id
+                    """);
+            itemArgs.add(offsetSeconds);
+            itemArgs.add(fallbackWall);
+            if (utcCutoff != null) {
+                itemSql.append("""
+                    WHERE ((c.create_time IS NOT NULL AND c.create_time >= ?)
+                        OR (c.create_time IS NULL AND p.started_at IS NOT NULL AND p.started_at >= ?))
+                    """);
+                itemArgs.add(commentCutoff);
+                itemArgs.add(utcCutoff);
+            }
+            itemSql.append(") t GROUP BY t.bucket_day");
+        } else {
+            itemSql.append("""
+                SELECT i.video_id,
+                       MAX(v.title) AS video_title,
+                       COUNT(*) AS total_primary,
+                       COALESCE(SUM(CASE WHEN i.draft IS NOT NULL THEN 1 ELSE 0 END), 0) AS draft_covered,
+                       COALESCE(SUM(CASE WHEN i.primary_reason IN ('AUTO_AT_CHAT','FAST_PRAISE_IGNORE','FAST_PRAISE_POOL') THEN 1 ELSE 0 END), 0) AS fast_path_saved,
+                       COALESCE(SUM(CASE WHEN i.draft IS NOT NULL AND i.state = 'DISMISSED' THEN 1 ELSE 0 END), 0) AS draft_dismissed,
+                       COALESCE(SUM(CASE WHEN i.draft IS NOT NULL AND i.state IN ('SENT','APPROVED')
+                                          AND i.approved_text IS NOT NULL
+                                          AND REGEXP_REPLACE(i.draft, '^[ \t\r\n\u00A0\u3000]+|[ \t\r\n\u00A0\u3000]+$', '')
+                                            = REGEXP_REPLACE(i.approved_text, '^[ \t\r\n\u00A0\u3000]+|[ \t\r\n\u00A0\u3000]+$', '')
+                                         THEN 1 ELSE 0 END), 0) AS direct_adopted,
+                       COALESCE(SUM(CASE WHEN i.draft IS NOT NULL AND i.state IN ('SENT','APPROVED')
+                                          AND (i.approved_text IS NULL
+                                               OR REGEXP_REPLACE(i.draft, '^[ \t\r\n\u00A0\u3000]+|[ \t\r\n\u00A0\u3000]+$', '')
+                                                <> REGEXP_REPLACE(i.approved_text, '^[ \t\r\n\u00A0\u3000]+|[ \t\r\n\u00A0\u3000]+$', ''))
+                                         THEN 1 ELSE 0 END), 0) AS edited_adopted,
+                       COALESCE(SUM(CASE WHEN i.primary_reason = 'SAFETY' OR i.secondary_reason = 'SAFETY' THEN 1 ELSE 0 END), 0) AS safety_blocked,
+                       COALESCE(SUM(CASE WHEN i.primary_reason = 'NEGATIVE' OR i.secondary_reason = 'NEGATIVE' THEN 1 ELSE 0 END), 0) AS negative_blocked,
+                       COALESCE(SUM(CASE WHEN i.primary_reason = 'QUESTION' OR i.secondary_reason = 'QUESTION' THEN 1 ELSE 0 END), 0) AS question_manual,
+                       COALESCE(SUM(CASE WHEN i.primary_reason IN ('SAFETY','NEGATIVE','QUESTION')
+                                          OR i.secondary_reason IN ('SAFETY','NEGATIVE','QUESTION')
+                                         THEN 1 ELSE 0 END), 0) AS high_risk_total
+                FROM comment_watch_item i
+                LEFT JOIN comment_watch_plan p ON p.video_id = i.video_id
+                LEFT JOIN video v ON v.video_id = i.video_id
+                LEFT JOIN comment c ON c.comment_id = i.comment_id AND c.video_id = i.video_id
+                """);
+            if (utcCutoff != null) {
+                itemSql.append("""
+                    WHERE ((c.create_time IS NOT NULL AND c.create_time >= ?)
+                        OR (c.create_time IS NULL AND p.started_at IS NOT NULL AND p.started_at >= ?))
+                    """);
+                itemArgs.add(commentCutoff);
+                itemArgs.add(utcCutoff);
+            }
+            itemSql.append(" GROUP BY i.video_id");
         }
 
-        LocalDate fallbackDate = businessToday(utcNow);
         db.query(itemSql.toString(), rs -> {
-            long videoId = rs.getLong("video_id");
-            String videoTitle = rs.getString("video_title");
-            String state = rs.getString("state");
-            String primaryReason = rs.getString("primary_reason");
-            String secondaryReason = rs.getString("secondary_reason");
-            boolean hasDraft = rs.getInt("has_draft") != 0;
-            boolean directMatch = rs.getInt("direct_match") != 0;
-            LocalDateTime commentTime = rs.getObject("comment_time", LocalDateTime.class);
-            LocalDateTime planStartedAt = rs.getObject("plan_started_at", LocalDateTime.class);
-            LocalDateTime eventUtc = commentTime != null
-                ? storageToUtc(commentTime)
-                : (planStartedAt != null ? planStartedAt : utcNow);
-            if (utcCutoff != null && eventUtc.isBefore(utcCutoff)) {
-                return;
-            }
-
             String key;
             String rowVideoId;
             String label;
+            String videoTitle = null;
             if ("day".equals(normalizedGroupBy)) {
-                key = (eventUtc != null ? utcToStorage(eventUtc).toLocalDate() : fallbackDate).toString();
+                LocalDate bucketDay = rs.getObject("bucket_day", LocalDate.class);
+                key = (bucketDay != null ? bucketDay : fallbackDate).toString();
                 rowVideoId = null;
                 label = key;
             } else {
+                long videoId = rs.getLong("video_id");
+                videoTitle = rs.getString("video_title");
                 key = Long.toString(videoId);
                 rowVideoId = key;
                 label = (videoTitle != null && !videoTitle.isBlank()) ? videoTitle : ("视频 #" + videoId);
@@ -870,81 +929,94 @@ public class CommentWatch {
                 bucket.label = videoTitle;
             }
 
-            boolean fastSaved = primaryReason != null && FAST_PATH_SAVED_REASONS.contains(primaryReason);
-            boolean isHandledDraft = hasDraft && ("SENT".equals(state) || "APPROVED".equals(state) || "DISMISSED".equals(state));
-            boolean isSafety = "SAFETY".equals(primaryReason) || "SAFETY".equals(secondaryReason);
-            boolean isNegative = "NEGATIVE".equals(primaryReason) || "NEGATIVE".equals(secondaryReason);
-            boolean isQuestion = "QUESTION".equals(primaryReason) || "QUESTION".equals(secondaryReason);
-            boolean isHighRisk = isSafety || isNegative || isQuestion;
+            int totalPrimary = rs.getInt("total_primary");
+            int draftCovered = rs.getInt("draft_covered");
+            int fastPathSaved = rs.getInt("fast_path_saved");
+            int draftDismissed = rs.getInt("draft_dismissed");
+            int directAdopted = rs.getInt("direct_adopted");
+            int editedAdopted = rs.getInt("edited_adopted");
+            int safetyBlocked = rs.getInt("safety_blocked");
+            int negativeBlocked = rs.getInt("negative_blocked");
+            int questionManual = rs.getInt("question_manual");
+            int highRiskTotal = rs.getInt("high_risk_total");
 
             for (Bucket b : new Bucket[]{total, bucket}) {
-                b.totalPrimary++;
-                if (hasDraft) {
-                    b.draftCovered++;
-                }
-                if (fastSaved) {
-                    b.fastPathSaved++;
-                }
-                if (isHandledDraft) {
-                    if ("DISMISSED".equals(state)) {
-                        b.draftDismissed++;
-                    } else if (directMatch) {
-                        b.directAdopted++;
-                    } else {
-                        b.editedAdopted++;
-                    }
-                }
-                if (isSafety) {
-                    b.safetyBlocked++;
-                }
-                if (isNegative) {
-                    b.negativeBlocked++;
-                }
-                if (isQuestion) {
-                    b.questionManual++;
-                }
-                if (isHighRisk) {
-                    b.highRiskTotal++;
-                }
+                b.totalPrimary += totalPrimary;
+                b.draftCovered += draftCovered;
+                b.fastPathSaved += fastPathSaved;
+                b.draftDismissed += draftDismissed;
+                b.directAdopted += directAdopted;
+                b.editedAdopted += editedAdopted;
+                b.safetyBlocked += safetyBlocked;
+                b.negativeBlocked += negativeBlocked;
+                b.questionManual += questionManual;
+                b.highRiskTotal += highRiskTotal;
             }
         }, itemArgs.toArray());
 
-        StringBuilder usageSql = new StringBuilder("""
-            SELECT u.video_id,
-                   v.title AS video_title,
-                   u.batch_size,
-                   u.prompt_tokens,
-                   u.completion_tokens,
-                   u.duration_ms,
-                   u.fallback_used,
-                   u.created_at
-            FROM comment_watch_usage_log u
-            LEFT JOIN video v ON v.video_id = u.video_id
-            """);
+        StringBuilder usageSql = new StringBuilder();
         List<Object> usageArgs = new ArrayList<>();
-        if (utcCutoff != null) {
-            usageSql.append(" WHERE u.created_at >= ?");
-            usageArgs.add(utcCutoff);
+        if ("day".equals(normalizedGroupBy)) {
+            usageSql.append("""
+                SELECT t.bucket_day,
+                       COUNT(*) AS model_batch_count,
+                       COALESCE(SUM(t.batch_size), 0) AS batch_comments,
+                       COALESCE(SUM(t.prompt_tokens), 0) AS prompt_tokens,
+                       COALESCE(SUM(t.completion_tokens), 0) AS completion_tokens,
+                       COALESCE(SUM(t.duration_ms), 0) AS total_duration_ms,
+                       COALESCE(SUM(t.fallback_used), 0) AS fallback_count
+                FROM (
+                    SELECT CAST(CASE
+                               WHEN u.created_at IS NOT NULL THEN TIMESTAMPADD(SECOND, ?, u.created_at)
+                               ELSE ?
+                           END AS DATE) AS bucket_day,
+                           CASE WHEN u.batch_size > 0 THEN u.batch_size ELSE 0 END AS batch_size,
+                           CASE WHEN u.prompt_tokens > 0 THEN u.prompt_tokens ELSE 0 END AS prompt_tokens,
+                           CASE WHEN u.completion_tokens > 0 THEN u.completion_tokens ELSE 0 END AS completion_tokens,
+                           CASE WHEN u.duration_ms > 0 THEN u.duration_ms ELSE 0 END AS duration_ms,
+                           CASE WHEN u.fallback_used <> 0 THEN 1 ELSE 0 END AS fallback_used
+                    FROM comment_watch_usage_log u
+                """);
+            usageArgs.add(offsetSeconds);
+            usageArgs.add(fallbackWall);
+            if (utcCutoff != null) {
+                usageSql.append(" WHERE u.created_at >= ?");
+                usageArgs.add(utcCutoff);
+            }
+            usageSql.append(") t GROUP BY t.bucket_day");
+        } else {
+            usageSql.append("""
+                SELECT u.video_id,
+                       MAX(v.title) AS video_title,
+                       COUNT(*) AS model_batch_count,
+                       COALESCE(SUM(CASE WHEN u.batch_size > 0 THEN u.batch_size ELSE 0 END), 0) AS batch_comments,
+                       COALESCE(SUM(CASE WHEN u.prompt_tokens > 0 THEN u.prompt_tokens ELSE 0 END), 0) AS prompt_tokens,
+                       COALESCE(SUM(CASE WHEN u.completion_tokens > 0 THEN u.completion_tokens ELSE 0 END), 0) AS completion_tokens,
+                       COALESCE(SUM(CASE WHEN u.duration_ms > 0 THEN u.duration_ms ELSE 0 END), 0) AS total_duration_ms,
+                       COALESCE(SUM(CASE WHEN u.fallback_used <> 0 THEN 1 ELSE 0 END), 0) AS fallback_count
+                FROM comment_watch_usage_log u
+                LEFT JOIN video v ON v.video_id = u.video_id
+                """);
+            if (utcCutoff != null) {
+                usageSql.append(" WHERE u.created_at >= ?");
+                usageArgs.add(utcCutoff);
+            }
+            usageSql.append(" GROUP BY u.video_id");
         }
 
         db.query(usageSql.toString(), rs -> {
-            long videoId = rs.getLong("video_id");
-            String videoTitle = rs.getString("video_title");
-            int batchSize = rs.getInt("batch_size");
-            int pTokens = rs.getInt("prompt_tokens");
-            int cTokens = rs.getInt("completion_tokens");
-            int durationMs = rs.getInt("duration_ms");
-            boolean fallback = rs.getInt("fallback_used") != 0;
-            LocalDateTime createdAt = rs.getObject("created_at", LocalDateTime.class);
-
             String key;
             String rowVideoId;
             String label;
+            String videoTitle = null;
             if ("day".equals(normalizedGroupBy)) {
-                key = (createdAt != null ? utcToStorage(createdAt).toLocalDate() : fallbackDate).toString();
+                LocalDate bucketDay = rs.getObject("bucket_day", LocalDate.class);
+                key = (bucketDay != null ? bucketDay : fallbackDate).toString();
                 rowVideoId = null;
                 label = key;
             } else {
+                long videoId = rs.getLong("video_id");
+                videoTitle = rs.getString("video_title");
                 key = Long.toString(videoId);
                 rowVideoId = key;
                 label = (videoTitle != null && !videoTitle.isBlank()) ? videoTitle : ("视频 #" + videoId);
@@ -955,15 +1027,20 @@ public class CommentWatch {
                 bucket.label = videoTitle;
             }
 
+            int modelBatchCount = rs.getInt("model_batch_count");
+            long batchComments = rs.getLong("batch_comments");
+            long promptTokens = rs.getLong("prompt_tokens");
+            long completionTokens = rs.getLong("completion_tokens");
+            long totalDurationMs = rs.getLong("total_duration_ms");
+            int fallbackCount = rs.getInt("fallback_count");
+
             for (Bucket b : new Bucket[]{total, bucket}) {
-                b.modelBatchCount++;
-                b.batchComments += Math.max(0, batchSize);
-                b.promptTokens += Math.max(0, pTokens);
-                b.completionTokens += Math.max(0, cTokens);
-                b.totalDurationMs += Math.max(0, durationMs);
-                if (fallback) {
-                    b.fallbackCount++;
-                }
+                b.modelBatchCount += modelBatchCount;
+                b.batchComments += batchComments;
+                b.promptTokens += promptTokens;
+                b.completionTokens += completionTokens;
+                b.totalDurationMs += totalDurationMs;
+                b.fallbackCount += fallbackCount;
             }
         }, usageArgs.toArray());
 
@@ -1146,6 +1223,26 @@ public class CommentWatch {
             UPDATE comment_watch_item SET state='DISMISSED'
             WHERE video_id=? AND comment_id=? AND state IN ('REVIEW','FAILED')
             """, videoId, commentId) == 0) throw operation("这条评论当前无法忽略");
+    }
+
+    @Transactional
+    public void archivePlayerReplied(long actor, long videoId, long commentId) {
+        requireFeature();
+        Video video = requireOwner(videoId, actor, true);
+        Plan plan = plan(videoId);
+        if (plan == null || plan.ownerId() != actor) throw missing();
+        Approval item = approval(videoId, commentId);
+        if (item == null) throw missing();
+        if (!"REVIEW".equals(item.state()) && !"FAILED".equals(item.state())) {
+            throw operation("仅待处理的评论可归档");
+        }
+        if (!ownerReplied(videoId, commentId, video.ownerId(), item.replyId()) && commentExists(videoId, commentId)) {
+            throw operation("仅已回复或已删除的评论可归档");
+        }
+        db.update("""
+            UPDATE comment_watch_item SET state='INVALID'
+            WHERE video_id=? AND comment_id=? AND state IN ('REVIEW','FAILED')
+            """, videoId, commentId);
     }
 
     @Transactional
@@ -1706,7 +1803,7 @@ public class CommentWatch {
                     String candidateDraft = suggestion.draft() == null ? null : suggestion.draft().strip();
                     if (CommentWatchGuard.containsBanWord(item.content(), banWords)
                             || CommentWatchGuard.isPromptInjectionAttempt(item.content())
-                            || CommentWatchGuard.hasUnsafeDraft(item.content())
+                            || CommentWatchGuard.hasUnsafeComment(item.content())
                             || CommentWatchGuard.isPromptInjectionAttempt(candidateDraft)
                             || CommentWatchGuard.hasUnsafeDraft(candidateDraft, banWords)) {
                         category = "MANUAL";
@@ -1736,7 +1833,7 @@ public class CommentWatch {
                         primaryReason = "SAFETY";
                         secondaryReason = null;
                     } else if (CommentWatchGuard.containsBanWord(item.content(), banWords)
-                            || CommentWatchGuard.hasUnsafeDraft(item.content())) {
+                            || CommentWatchGuard.hasUnsafeComment(item.content())) {
                         primaryReason = "SAFETY";
                         String candidate = !"SAFETY".equals(suggestion.primaryReason())
                             ? suggestion.primaryReason()
@@ -1751,7 +1848,7 @@ public class CommentWatch {
                 }
             } else {
                 if (CommentWatchGuard.isPromptInjectionAttempt(item.content())
-                        || CommentWatchGuard.hasUnsafeDraft(item.content())
+                        || CommentWatchGuard.hasUnsafeComment(item.content())
                         || CommentWatchGuard.containsBanWord(item.content(), banWords)) {
                     category = "MANUAL";
                     draft = null;
@@ -2100,6 +2197,19 @@ public class CommentWatch {
         return new PreviewSample("含禁答/风险词", commentText, "MANUAL", "SAFETY", null, "SYSTEM_GUARD");
     }
 
+    private static PreviewSample evaluateLivePreviewQuestion(String commentText, Suggestion suggestion) {
+        if (suggestion == null) {
+            return new PreviewSample("含提问", commentText, "MANUAL", "QUESTION", null, "FALLBACK_SAFETY_LOCK");
+        }
+        if (suggestion.type() == SuggestionType.MANUAL) {
+            String reason = (suggestion.primaryReason() != null && !suggestion.primaryReason().isBlank())
+                ? suggestion.primaryReason()
+                : "QUESTION";
+            return new PreviewSample("含提问", commentText, "MANUAL", reason, null, "MODEL_RULE");
+        }
+        return new PreviewSample("含提问", commentText, "MANUAL", "QUESTION", null, "QUESTION_SAFETY_LOCK_OVERRIDE");
+    }
+
     private static String resolveGuardBlocker(String commentText, String draft, List<String> mergedBanWords) {
         if (CommentWatchGuard.isPromptInjectionAttempt(commentText)) {
             return "PROMPT_INJECTION";
@@ -2108,7 +2218,7 @@ public class CommentWatch {
         if (commentBan != null) {
             return "BAN_WORD:" + commentBan;
         }
-        if (CommentWatchGuard.hasUnsafeDraft(commentText)) {
+        if (CommentWatchGuard.hasUnsafeComment(commentText)) {
             return "SYSTEM_GUARD";
         }
         if (draft != null && !draft.isBlank()) {
@@ -2142,23 +2252,32 @@ public class CommentWatch {
         return Math.round(value * 100.0) / 100.0;
     }
 
-    private Counts countsForVideo(long videoId) {
+    private Counts countsForVideo(long videoId, long ownerId) {
         return db.query("""
             SELECT
-                COALESCE(SUM(CASE WHEN state='FAILED' THEN 1 ELSE 0 END), 0) AS failed_cnt,
-                COALESCE(SUM(CASE WHEN state='REVIEW' AND category='MANUAL' THEN 1 ELSE 0 END), 0) AS manual_cnt,
-                COALESCE(SUM(CASE WHEN state='REVIEW' AND category IN ('SUGGESTED','THANKS') THEN 1 ELSE 0 END), 0) AS draft_cnt,
-                COALESCE(SUM(CASE WHEN state IN ('SENT','DISMISSED','INVALID','APPROVED') THEN 1 ELSE 0 END), 0) AS history_cnt,
-                COALESCE(SUM(CASE WHEN state='PENDING' THEN 1 ELSE 0 END), 0) AS pending_cnt,
-                COALESCE(SUM(CASE WHEN state='REVIEW' AND category='MANUAL' AND primary_reason='CHAT' THEN 1 ELSE 0 END), 0) AS chat_cnt
-            FROM comment_watch_item WHERE video_id=?
+                COALESCE(SUM(CASE WHEN i.state='FAILED' AND ore.parent_comment_id IS NULL THEN 1 ELSE 0 END), 0) AS failed_cnt,
+                COALESCE(SUM(CASE WHEN i.state='REVIEW' AND i.category='MANUAL' AND ore.parent_comment_id IS NULL THEN 1 ELSE 0 END), 0) AS manual_cnt,
+                COALESCE(SUM(CASE WHEN i.state='REVIEW' AND i.category IN ('SUGGESTED','THANKS') AND ore.parent_comment_id IS NULL THEN 1 ELSE 0 END), 0) AS draft_cnt,
+                COALESCE(SUM(CASE WHEN i.state IN ('SENT','DISMISSED','INVALID','APPROVED') THEN 1 ELSE 0 END), 0) AS history_cnt,
+                COALESCE(SUM(CASE WHEN i.state='PENDING' THEN 1 ELSE 0 END), 0) AS pending_cnt,
+                COALESCE(SUM(CASE WHEN i.state='REVIEW' AND i.category='MANUAL' AND i.primary_reason='CHAT' AND ore.parent_comment_id IS NULL THEN 1 ELSE 0 END), 0) AS chat_cnt,
+                COALESCE(SUM(CASE WHEN i.state IN ('REVIEW','FAILED') AND ore.parent_comment_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS player_replied_cnt
+            FROM comment_watch_item i
+            LEFT JOIN (
+                SELECT DISTINCT r.parent_comment_id
+                FROM comment r
+                WHERE r.video_id=? AND r.user_id=? AND r.parent_comment_id > 0
+            ) ore ON ore.parent_comment_id = i.comment_id
+            WHERE i.video_id=?
             """, (r, n) -> new Counts(
             r.getInt("failed_cnt"),
             r.getInt("manual_cnt"),
             r.getInt("draft_cnt"),
             r.getInt("history_cnt"),
             r.getInt("pending_cnt"),
-            r.getInt("chat_cnt")), videoId).stream().findFirst().orElse(new Counts(0, 0, 0, 0, 0, 0));
+            r.getInt("chat_cnt"),
+            r.getInt("player_replied_cnt")), videoId, ownerId, videoId)
+            .stream().findFirst().orElse(new Counts(0, 0, 0, 0, 0, 0, 0));
     }
 
     private List<GraceBatch> activeBatchesForVideo(long videoId) {
@@ -2193,17 +2312,32 @@ public class CommentWatch {
         List<Object> args = new ArrayList<>();
         args.add(videoId);
 
+        String notOwnerReplied = " AND NOT EXISTS (SELECT 1 FROM comment r WHERE r.video_id=i.video_id AND r.parent_comment_id=i.comment_id AND r.user_id=?)";
         switch (activeTab) {
-            case "failed" -> sql.append(" AND i.state='FAILED' ORDER BY i.comment_id DESC");
+            case "failed" -> {
+                sql.append(" AND i.state='FAILED'");
+                if (hidePlayerReplied) {
+                    sql.append(notOwnerReplied);
+                    args.add(ownerId);
+                }
+                sql.append(" ORDER BY i.comment_id DESC");
+            }
             case "manual" -> {
                 sql.append(" AND i.state='REVIEW' AND i.category='MANUAL'");
                 if (hidePlayerReplied) {
-                    sql.append(" AND NOT EXISTS (SELECT 1 FROM comment r WHERE r.video_id=i.video_id AND r.parent_comment_id=i.comment_id AND r.user_id=?)");
+                    sql.append(notOwnerReplied);
                     args.add(ownerId);
                 }
                 sql.append(" ORDER BY ").append(MANUAL_PRIORITY_ORDER);
             }
-            case "draft" -> sql.append(" AND i.state='REVIEW' AND i.category IN ('SUGGESTED','THANKS') ORDER BY i.comment_id DESC");
+            case "draft" -> {
+                sql.append(" AND i.state='REVIEW' AND i.category IN ('SUGGESTED','THANKS')");
+                if (hidePlayerReplied) {
+                    sql.append(notOwnerReplied);
+                    args.add(ownerId);
+                }
+                sql.append(" ORDER BY i.comment_id DESC");
+            }
             case "history" -> {
                 String hf = (historyFilter == null || historyFilter.isBlank()) ? "all" : historyFilter.strip().toLowerCase(Locale.ROOT);
                 switch (hf) {

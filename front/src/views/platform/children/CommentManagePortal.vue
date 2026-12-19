@@ -184,7 +184,21 @@ function watchCardStatusTag(video) {
   return { cls: "tag-gray", text: "未开启" };
 }
 
+function isVideoPublished(row) {
+  return (
+    row?.videoStatus === undefined ||
+    row?.videoStatus === null ||
+    Number(row.videoStatus) === 2
+  );
+}
+
 function commentWatchBadge(row) {
+  if (!isVideoPublished(row)) {
+    const status = Number(row.videoStatus);
+    if (status === 1) return { cls: "tag-gray", text: "审核中" };
+    if (status === 0) return { cls: "tag-gray", text: "已下架" };
+    return { cls: "tag-gray", text: "非公开稿件" };
+  }
   if (row.authorReplyText && (row.watchItemState === "REVIEW" || row.watchItemState === "FAILED")) {
     return { cls: "tag-green", text: "已回复" };
   }
@@ -238,7 +252,11 @@ function commentWatchBadge(row) {
 }
 
 function isWatchOff(row) {
-  return watchAvailable.value && (!row.watchState || row.watchState === "NONE" || row.watchState === "STOPPED");
+  return (
+    watchAvailable.value &&
+    isVideoPublished(row) &&
+    (!row.watchState || row.watchState === "NONE" || row.watchState === "STOPPED")
+  );
 }
 
 function rowWatchTargetTab(row) {
@@ -372,6 +390,14 @@ async function loadData() {
       creatorVideos.value = Array.isArray(videosRes?.data?.items) ? videosRes.data.items : [];
       comments.value = Array.isArray(feedbackRes?.data?.items) ? feedbackRes.data.items : [];
       hasMore.value = Boolean(feedbackRes?.data?.hasMore);
+      if (quickReplyId.value) {
+        const openRow = comments.value.find((r) => String(r.itemId) === quickReplyId.value);
+        if (openRow && !isVideoPublished(openRow)) {
+          quickReplyId.value = "";
+          quickReplyText.value = "";
+          quickReplyTriggerEl = null;
+        }
+      }
     }
   } catch (err) {
     if (isAbortError(err) || seq !== loadSeq || unmounted) return;
@@ -532,6 +558,7 @@ async function changePage(delta) {
 }
 
 function toggleQuickReply(row, event) {
+  if (!isVideoPublished(row)) return;
   const id = String(row.itemId);
   if (quickReplyId.value === id) {
     cancelQuickReply({ restoreFocus: true });
@@ -1159,7 +1186,7 @@ onBeforeUnmount(() => {
                     {{ formatReplyText(row.authorReplyText) }}
                   </div>
                   <div
-                    v-if="quickReplyId === String(row.itemId)"
+                    v-if="isVideoPublished(row) && quickReplyId === String(row.itemId)"
                     class="inline-quick-reply"
                   >
                     <input
@@ -1206,6 +1233,7 @@ onBeforeUnmount(() => {
                 <td>
                   <div class="row-actions">
                     <button
+                      v-if="isVideoPublished(row)"
                       type="button"
                       class="btn btn-sm"
                       :aria-expanded="quickReplyId === String(row.itemId)"
@@ -1224,7 +1252,7 @@ onBeforeUnmount(() => {
                       开启值守
                     </button>
                     <button
-                      v-else-if="watchAvailable && isRowHandled(row)"
+                      v-else-if="watchAvailable && isVideoPublished(row) && isRowHandled(row)"
                       type="button"
                       class="btn btn-sm"
                       @click="goWatchWorkbench(row.videoId, rowWatchTargetTab(row))"
@@ -1232,13 +1260,27 @@ onBeforeUnmount(() => {
                       <span>查看记录</span>
                     </button>
                     <button
-                      v-else-if="watchAvailable"
+                      v-else-if="watchAvailable && isVideoPublished(row)"
                       type="button"
                       class="btn btn-soft-brand btn-sm"
                       @click="goWatchWorkbench(row.videoId)"
                     >
                       <span>去值守</span>
                     </button>
+                    <button
+                      v-else-if="watchAvailable && !isVideoPublished(row) && row.watchItemState"
+                      type="button"
+                      class="btn btn-sm"
+                      @click="goWatchWorkbench(row.videoId, rowWatchTargetTab(row))"
+                    >
+                      <span>查看记录</span>
+                    </button>
+                    <span
+                      v-else-if="!isVideoPublished(row)"
+                      class="tag tag-gray"
+                    >
+                      不可操作
+                    </span>
                     <button
                       type="button"
                       class="btn btn-danger-outline btn-icon"

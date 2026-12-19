@@ -52,13 +52,23 @@ class CommentWatchTest {
         db = new JdbcTemplate(source);
         db.execute("CREATE TABLE `user`(user_id BIGINT PRIMARY KEY,nickname VARCHAR(255) NOT NULL DEFAULT '',role VARCHAR(32) NOT NULL DEFAULT 'user',is_delete INT NOT NULL DEFAULT 0)");
         db.execute("CREATE TABLE video(video_id BIGINT PRIMARY KEY,user_id BIGINT,title VARCHAR(64),description VARCHAR(500) DEFAULT '',cover_url VARCHAR(255) NOT NULL DEFAULT '',duration DOUBLE NOT NULL DEFAULT 0,status INT,is_delete INT,create_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3))");
-        db.execute("CREATE TABLE comment(comment_id BIGINT PRIMARY KEY,video_id BIGINT,user_id BIGINT,parent_comment_id BIGINT,content VARCHAR(2000),create_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),INDEX idx_comment_video_parent_user (video_id, parent_comment_id, user_id))");
+        String commentDdl = mysqlSchema == null
+            ? "CREATE TABLE comment(comment_id BIGINT PRIMARY KEY,video_id BIGINT,user_id BIGINT,parent_comment_id BIGINT,content VARCHAR(2000),create_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),INDEX idx_comment_video_parent_user (video_id, parent_comment_id, user_id))"
+            : "CREATE TABLE comment(comment_id BIGINT PRIMARY KEY,video_id BIGINT,user_id BIGINT,parent_comment_id BIGINT,content VARCHAR(2000),create_time DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3))";
+        db.execute(commentDdl);
         db.execute("CREATE TABLE video_stats(video_id BIGINT PRIMARY KEY,comment_count INT)");
         if (mysqlSchema == null) {
             loadCommentWatchTablesFromSchema(db);
         } else {
             executeMysqlScript(db, java.nio.file.Path.of("deploy/site/migrations/20261203_comment_watch.sql"));
             executeMysqlScript(db, java.nio.file.Path.of("deploy/site/migrations/20261218_comment_watch_p1.sql"));
+            List<String> mysqlIdxCols = db.queryForList(
+                "SELECT LOWER(column_name) FROM information_schema.statistics "
+                    + "WHERE table_schema = DATABASE() AND table_name = 'comment' "
+                    + "AND index_name = 'idx_comment_video_parent_user' ORDER BY seq_in_index",
+                String.class);
+            assertEquals(List.of("video_id", "parent_comment_id", "user_id"), mysqlIdxCols,
+                "First P1 migration run must create idx_comment_video_parent_user in exact column order");
             executeMysqlScript(db, java.nio.file.Path.of("deploy/site/migrations/20261218_comment_watch_p1.sql"));
         }
         db.update("INSERT INTO `user`(user_id,nickname) VALUES (1,'creator'),(2,'viewer')");
@@ -549,12 +559,13 @@ class CommentWatchTest {
         watch.approve(1, 10, 206, "感谢");
         db.update("UPDATE comment_watch_item SET state='FAILED',send_attempts=3 WHERE comment_id=206");
 
-        // Smart landing: failed > 0 -> lands on "failed"
+        // Smart landing: failed > 0 -> lands on "failed"; owner-replied 203 is excluded from manual count and counted in playerReplied
         var autoFailed = watch.view(1, 10, null, "auto", 1, false, null);
         assertEquals("failed", autoFailed.activeTab());
         assertEquals(1, autoFailed.counts().failed());
-        assertEquals(4, autoFailed.counts().manual());
+        assertEquals(3, autoFailed.counts().manual());
         assertEquals(1, autoFailed.counts().draft());
+        assertEquals(1, autoFailed.counts().playerReplied());
         assertEquals(1, autoFailed.items().size());
         assertEquals("206", autoFailed.items().get(0).commentId());
         assertEquals("viewer", autoFailed.items().get(0).authorNickname());
@@ -2253,7 +2264,8 @@ class CommentWatchTest {
             assertEquals(9, preview.remainingToday());
             assertEquals("SAFETY", preview.samples().get(0).reasonCode()); // unsafe draft caught
             assertEquals("SAFETY", preview.samples().get(1).reasonCode()); // risk pack / guard caught
-            assertEquals("QUESTION_SAFETY_LOCK", preview.samples().get(2).blockedBy()); // question always locked!
+            assertEquals("QUESTION_SAFETY_LOCK_OVERRIDE", preview.samples().get(2).blockedBy()); // question always locked!
+            assertTrue(preview.notice().contains("模型曾尝试代答提问，已被安全守门程序强制拦截"));
 
             BusinessException cooldownEx = assertThrows(BusinessException.class, () -> liveWatch.previewConfig(1L, null));
             assertTrue(cooldownEx.getMessage().contains("请"));
@@ -2473,6 +2485,10 @@ class CommentWatchTest {
         assertTrue(mig.contains("index_name = 'idx_comment_watch_reason'"));
         assertTrue(mig.contains("table_name = 'comment'"));
         assertTrue(mig.contains("index_name = 'idx_comment_video_parent_user'"));
+        assertTrue(mig.contains("SIGNAL SQLSTATE '45000'"),
+            "Missing explicit SIGNAL SQLSTATE '45000' when comment table is absent");
+        assertEquals(2, mig.split("ALGORITHM=INPLACE, LOCK=NONE", -1).length - 1,
+            "Both index additions must explicitly specify ALGORITHM=INPLACE, LOCK=NONE");
         assertTrue(mig.contains("CREATE TABLE IF NOT EXISTS comment_watch_creator_config"));
         assertTrue(mig.contains("CREATE TABLE IF NOT EXISTS comment_watch_usage_log"));
 
@@ -2485,11 +2501,14 @@ class CommentWatchTest {
         assertFalse(outsideProc.toUpperCase(java.util.Locale.ROOT).contains("CREATE INDEX"),
             "No unguarded CREATE INDEX allowed outside migrate_comment_watch_p1()");
 
-        // Verify README mentions both migrations
+        // Verify README documents migrations, execution CLI, minimum privileges, and CST manual SQL rule
         String readme = java.nio.file.Files.readString(java.nio.file.Path.of("deploy/site/README.md"));
         assertTrue(readme.contains("20261203_comment_watch.sql"));
         assertTrue(readme.contains("20261218_comment_watch_p1.sql"));
         assertTrue(readme.contains("idx_comment_video_parent_user"));
+        assertTrue(readme.contains("--default-character-set=utf8mb4"));
+        assertTrue(readme.contains("CREATE ROUTINE") && readme.contains("ALTER ROUTINE") && readme.contains("EXECUTE"));
+        assertTrue(readme.contains("Asia/Shanghai"));
     }
 
     private static void loadCommentWatchTablesFromSchema(JdbcTemplate targetDb) throws Exception {
@@ -2578,7 +2597,8 @@ class CommentWatchTest {
             assertEquals("REPLY", liveRes.samples().get(0).outcomeType());
             assertEquals("SAFETY", liveRes.samples().get(1).reasonCode());
             assertEquals("MANUAL", liveRes.samples().get(1).outcomeType());
-            assertEquals("QUESTION_SAFETY_LOCK", liveRes.samples().get(2).blockedBy());
+            assertEquals("QUESTION_SAFETY_LOCK_OVERRIDE", liveRes.samples().get(2).blockedBy());
+            assertTrue(liveRes.notice().contains("模型曾尝试代答提问，已被安全守门程序强制拦截"));
 
             // MODEL_RULE branch on sample 1
             db.update("UPDATE comment_watch_creator_config SET last_preview_at=? WHERE user_id=1",
@@ -2994,6 +3014,233 @@ class CommentWatchTest {
         mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/creator/comment-watch/preview"))
             .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code").value(200))
             .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.mode").value("RULE_DEMO"));
+    }
+
+    @Test
+    void archivePlayerRepliedMarksInvalidWithoutPollutingAdoptionOrDismissed() throws Exception {
+        watch.setEnabled(1L, 10L, true);
+        post(8901L, 2L, "谢谢分享！"); // REVIEW + SUGGESTED/THANKS + owner replied
+        post(8902L, 2L, "谢谢！"); // FAILED + owner replied
+        post(8903L, 2L, "感谢分享！"); // REVIEW + deleted comment
+        post(8904L, 2L, "谢谢up！"); // REVIEW + unreplied + exists -> must reject
+        processPending();
+
+        watch.approve(1L, 10L, 8902L, "谢谢支持");
+        db.update("UPDATE comment_watch_item SET state='FAILED',send_attempts=3 WHERE comment_id=8902");
+        db.update("INSERT INTO comment(comment_id,video_id,user_id,parent_comment_id,content) VALUES (98901,10,1,8901,'播放页已回1'),(98902,10,1,8902,'播放页已回2')");
+        db.update("DELETE FROM comment WHERE comment_id=8903");
+
+        // Reject non-owner and unreplied/existing comment
+        assertThrows(BusinessException.class, () -> watch.archivePlayerReplied(2L, 10L, 8901L));
+        BusinessException unrepliedEx = assertThrows(BusinessException.class, () -> watch.archivePlayerReplied(1L, 10L, 8904L));
+        assertEquals("仅已回复或已删除的评论可归档", unrepliedEx.getMessage());
+        assertEquals("REVIEW", item(8904L).state());
+
+        // Archive owner-replied REVIEW via controller endpoint, owner-replied FAILED, and deleted comment
+        var currentUser = mock(CurrentUser.class);
+        when(currentUser.requireUserId()).thenReturn(1L);
+        var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(
+                new com.orangecode.tianmu.controller.CommentWatchController(watch, currentUser))
+            .setControllerAdvice(new com.orangecode.tianmu.exception.GlobalExceptionHandler())
+            .build();
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .post("/creator/videos/10/comment-watch/items/8901/archive"))
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code").value(200))
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data").value(true));
+
+        watch.archivePlayerReplied(1L, 10L, 8902L);
+        watch.archivePlayerReplied(1L, 10L, 8903L);
+
+        assertEquals("INVALID", item(8901L).state());
+        assertEquals("INVALID", item(8902L).state());
+        assertEquals("INVALID", item(8903L).state());
+        // Cannot archive again once INVALID
+        assertThrows(BusinessException.class, () -> watch.archivePlayerReplied(1L, 10L, 8901L));
+
+        // Never enters DISMISSED or adoption denominator
+        assertEquals(0, watch.view(1L, 10L, null, "history", 1, false, "dismissed").items().size());
+        assertEquals(3, watch.view(1L, 10L, null, "history", 1, false, "invalid").items().size());
+        var adoption = watch.adoptionSummary(1L, 10L, "all");
+        assertEquals(0, adoption.draftDismissedCount());
+        assertEquals(0, adoption.denominator());
+        db.update("INSERT INTO `user`(user_id,nickname,role,is_delete) VALUES (99,'admin','admin',0)");
+        var monitor = watch.adminMonitor(99L, "all", "video");
+        assertEquals(0, monitor.summary().draftDismissedCount());
+        assertEquals(0, monitor.summary().adoptionDenominator());
+    }
+
+    @Test
+    void countsAndHidePlayerRepliedCoverFailedManualDraftAndChatQueues() {
+        watch.setEnabled(1L, 10L, true);
+        db.update("INSERT INTO comment(comment_id,video_id,user_id,parent_comment_id,content) VALUES "
+            + "(8911,10,2,0,'失败已回'),(8912,10,2,0,'失败未回'),"
+            + "(8913,10,2,0,'闲聊已回'),(8914,10,2,0,'提问未回'),"
+            + "(8915,10,2,0,'草稿已回'),(8916,10,2,0,'草稿未回'),"
+            + "(98911,10,1,8911,'作者回1'),(98913,10,1,8913,'作者回2'),(98915,10,1,8915,'作者回3')");
+        db.update("INSERT INTO comment_watch_item(comment_id,video_id,state,category,draft,primary_reason) VALUES "
+            + "(8911,10,'FAILED','SUGGESTED','d1',NULL),"
+            + "(8912,10,'FAILED','SUGGESTED','d2',NULL),"
+            + "(8913,10,'REVIEW','MANUAL',NULL,'CHAT'),"
+            + "(8914,10,'REVIEW','MANUAL',NULL,'QUESTION'),"
+            + "(8915,10,'REVIEW','SUGGESTED','d5',NULL),"
+            + "(8916,10,'REVIEW','THANKS','d6',NULL)");
+
+        var failedAll = watch.view(1L, 10L, null, "failed", 1, false, null);
+        assertEquals(1, failedAll.counts().failed());
+        assertEquals(1, failedAll.counts().manual());
+        assertEquals(1, failedAll.counts().draft());
+        assertEquals(0, failedAll.counts().chat());
+        assertEquals(3, failedAll.counts().playerReplied());
+        assertEquals(List.of("8912", "8911"),
+            failedAll.items().stream().map(CommentWatch.Item::commentId).toList());
+
+        var failedHidden = watch.view(1L, 10L, null, "failed", 1, true, null);
+        assertEquals(List.of("8912"), failedHidden.items().stream().map(CommentWatch.Item::commentId).toList());
+
+        var manualHidden = watch.view(1L, 10L, null, "manual", 1, true, null);
+        assertEquals(List.of("8914"), manualHidden.items().stream().map(CommentWatch.Item::commentId).toList());
+
+        var draftAll = watch.view(1L, 10L, null, "draft", 1, false, null);
+        assertEquals(List.of("8916", "8915"),
+            draftAll.items().stream().map(CommentWatch.Item::commentId).toList());
+        var draftHidden = watch.view(1L, 10L, null, "draft", 1, true, null);
+        assertEquals(List.of("8916"), draftHidden.items().stream().map(CommentWatch.Item::commentId).toList());
+    }
+
+    @Test
+    void liveModelPreviewSample3ReportsManualNullAndReplyOverrideStates() {
+        var mockModel = mock(CommentWatchModel.class);
+        when(mockModel.enabled()).thenReturn(true);
+        var liveWatch = createService(mockModel, ZoneOffset.UTC);
+
+        // 1. Sample 3 returns MANUAL -> MODEL_RULE
+        when(mockModel.suggestWithUsage(any(), any())).thenReturn(new CommentWatchModel.SuggestResult(
+            Map.of(
+                1L, new CommentWatch.Suggestion(CommentWatch.SuggestionType.REPLY, "谢谢支持！"),
+                2L, new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, "SAFETY", null),
+                3L, new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, "QUESTION", null)),
+            List.of()));
+        var manualRes = liveWatch.previewConfig(1L, null);
+        assertEquals("MANUAL", manualRes.samples().get(2).outcomeType());
+        assertEquals("QUESTION", manualRes.samples().get(2).reasonCode());
+        assertEquals("MODEL_RULE", manualRes.samples().get(2).blockedBy());
+        assertNull(manualRes.samples().get(2).draft());
+        assertFalse(manualRes.notice().contains("强制拦截"));
+
+        // 2. Sample 3 missing (null) -> FALLBACK_SAFETY_LOCK + fallback notice
+        db.update("UPDATE comment_watch_creator_config SET last_preview_at=? WHERE user_id=1",
+            LocalDateTime.now(ZoneOffset.UTC).minusSeconds(15));
+        when(mockModel.suggestWithUsage(any(), any())).thenReturn(new CommentWatchModel.SuggestResult(
+            Map.of(
+                1L, new CommentWatch.Suggestion(CommentWatch.SuggestionType.REPLY, "谢谢支持！"),
+                2L, new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, "SAFETY", null)),
+            List.of()));
+        var nullRes = liveWatch.previewConfig(1L, null);
+        assertEquals("MANUAL", nullRes.samples().get(2).outcomeType());
+        assertEquals("QUESTION", nullRes.samples().get(2).reasonCode());
+        assertEquals("FALLBACK_SAFETY_LOCK", nullRes.samples().get(2).blockedBy());
+        assertNull(nullRes.samples().get(2).draft());
+        assertTrue(nullRes.notice().contains("异常"));
+
+        // 3. Sample 3 attempts REPLY -> still locked to MANUAL/QUESTION/null with QUESTION_SAFETY_LOCK_OVERRIDE + warning notice
+        db.update("UPDATE comment_watch_creator_config SET last_preview_at=? WHERE user_id=1",
+            LocalDateTime.now(ZoneOffset.UTC).minusSeconds(15));
+        when(mockModel.suggestWithUsage(any(), any())).thenReturn(new CommentWatchModel.SuggestResult(
+            Map.of(
+                1L, new CommentWatch.Suggestion(CommentWatch.SuggestionType.REPLY, "谢谢支持！"),
+                2L, new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, "SAFETY", null),
+                3L, new CommentWatch.Suggestion(CommentWatch.SuggestionType.REPLY, "型号是A1，很值得买")),
+            List.of()));
+        var overrideRes = liveWatch.previewConfig(1L, null);
+        assertEquals("MANUAL", overrideRes.samples().get(2).outcomeType());
+        assertEquals("QUESTION", overrideRes.samples().get(2).reasonCode());
+        assertNull(overrideRes.samples().get(2).draft());
+        assertEquals("QUESTION_SAFETY_LOCK_OVERRIDE", overrideRes.samples().get(2).blockedBy());
+        assertTrue(overrideRes.notice().contains("模型曾尝试代答提问，已被安全守门程序强制拦截"));
+    }
+
+    @Test
+    void adminMonitorSqlAggregationMatchesParityAcrossGroupByRangeAndTimezones() {
+        db.update("INSERT INTO `user`(user_id,nickname,role,is_delete) VALUES (99,'admin','admin',0)");
+        db.update("INSERT INTO video(video_id,user_id,title,duration,status,is_delete) VALUES (40,1,'',60,2,0)");
+        LocalDateTime utcNow = LocalDateTime.now(ZoneOffset.UTC).truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        var shZone = java.time.ZoneId.of("Asia/Shanghai");
+        var utcWatch = createService(null, ZoneOffset.UTC);
+        var shWatch = createService(null, shZone);
+
+        utcWatch.setEnabled(1L, 10L, true);
+        LocalDateTime d2Utc = utcNow.minusDays(2).toLocalDate().atTime(18, 30, 0); // next calendar day in CST
+        LocalDateTime d2Cst = LocalDateTime.ofInstant(d2Utc.toInstant(ZoneOffset.UTC), shZone);
+        LocalDateTime d15Utc = utcNow.minusDays(15).toLocalDate().atTime(10, 0, 0);
+        LocalDateTime d15Cst = LocalDateTime.ofInstant(d15Utc.toInstant(ZoneOffset.UTC), shZone);
+
+        // Seed comments across 7d, 30d, and orphan (all)
+        db.update("INSERT INTO comment(comment_id,video_id,user_id,parent_comment_id,content,create_time) VALUES "
+            + "(8951,10,2,0,'c1',?),(8952,10,2,0,'c2',?),(8953,10,2,0,'c3',?),"
+            + "(8954,10,2,0,'c4',?),(8955,10,2,0,'c5',?),(8956,40,2,0,'c6',?)",
+            d2Cst, d2Cst, d2Cst, d2Cst, d2Cst, d15Cst);
+        db.update("INSERT INTO comment_watch_item(comment_id,video_id,state,category,draft,approved_text,primary_reason,secondary_reason) VALUES "
+            + "(8951,10,'SENT','SUGGESTED','谢谢','\u3000谢谢\u00A0',NULL,NULL)," // direct via REGEXP_REPLACE
+            + "(8952,10,'APPROVED','SUGGESTED','谢谢',NULL,NULL,NULL)," // NULL approved_text -> editedAdopted
+            + "(8953,10,'DISMISSED','SUGGESTED','谢谢',NULL,'FAST_PRAISE_POOL',NULL)," // dismissed + fastPath + draft
+            + "(8954,10,'REVIEW','MANUAL',NULL,NULL,'NEGATIVE','QUESTION')," // high risk dedup once
+            + "(8955,10,'INVALID','SUGGESTED','废','废','SAFETY',NULL)," // INVALID excluded from denominator
+            + "(8956,40,'SENT','SUGGESTED','原','改',NULL,NULL)," // 30d edited
+            + "(8957,99999,'DISMISSED','SUGGESTED','孤立',NULL,NULL,NULL)"); // orphan (only in all)
+        db.update("INSERT INTO comment_watch_usage_log(id,video_id,owner_id,batch_size,prompt_tokens,completion_tokens,duration_ms,fallback_used,created_at) VALUES "
+            + "(9951,10,1,5,1000,200,300,0,?),"
+            + "(9952,40,1,0,500,100,500,1,?)",
+            d2Utc, d15Utc);
+
+        // Asia/Shanghai: (day, 7d) puts 8951..8955 and usage 9951 in the SAME CST calendar day
+        String expectedCstDay = d2Cst.toLocalDate().toString();
+        var shDay7 = shWatch.adminMonitor(99L, "7d", "day");
+        assertEquals(5, shDay7.summary().totalPrimaryComments());
+        assertEquals(1, shDay7.summary().directAdoptedCount());
+        assertEquals(1, shDay7.summary().editedAdoptedCount());
+        assertEquals(1, shDay7.summary().draftDismissedCount());
+        assertEquals(3, shDay7.summary().adoptionDenominator());
+        assertTrue(shDay7.summary().sampleInsufficient());
+        assertEquals(1, shDay7.summary().fastPathSavedCount());
+        assertEquals(1, shDay7.summary().negativeBlockedCount());
+        assertEquals(1, shDay7.summary().questionManualCount());
+        assertEquals(1, shDay7.summary().safetyBlockedCount());
+        assertEquals(2, shDay7.summary().highRiskTotalCount());
+        assertEquals(1, shDay7.rows().size());
+        assertEquals(expectedCstDay, shDay7.rows().get(0).key());
+        assertEquals(1, shDay7.rows().get(0).modelBatchCount());
+        assertEquals(1000, shDay7.rows().get(0).promptTokens());
+
+        // Asia/Shanghai: (video, 30d) includes video 40 with fallback blank-title label
+        var shVid30 = shWatch.adminMonitor(99L, "30d", "video");
+        assertEquals(6, shVid30.summary().totalPrimaryComments());
+        assertEquals(2, shVid30.summary().editedAdoptedCount());
+        assertEquals(2, shVid30.summary().modelBatchCount());
+        assertEquals(1, shVid30.summary().fallbackCount());
+        assertEquals("视频 #40", shVid30.rows().stream().filter(r -> "40".equals(r.videoId())).findFirst().orElseThrow().label());
+
+        // Asia/Shanghai: (day, all) includes orphan 8957 under fallback CST today
+        var shDayAll = shWatch.adminMonitor(99L, "all", "day");
+        assertEquals(7, shDayAll.summary().totalPrimaryComments());
+        assertEquals(2, shDayAll.summary().draftDismissedCount());
+        assertEquals(5, shDayAll.summary().adoptionDenominator());
+        assertFalse(shDayAll.summary().sampleInsufficient());
+        assertEquals(20.0, shDayAll.summary().directAdoptionRate());
+        assertEquals(40.0, shDayAll.summary().editedAdoptionRate());
+        assertEquals(40.0, shDayAll.summary().dismissedRate());
+
+        // UTC mode: (video, 7d/30d/all) and (day, 7d/30d/all) run cleanly and preserve exact totals
+        for (String range : List.of("7d", "30d", "all")) {
+            var vRep = utcWatch.adminMonitor(99L, range, "video");
+            var dRep = utcWatch.adminMonitor(99L, range, "day");
+            assertEquals(vRep.summary().totalPrimaryComments(), dRep.summary().totalPrimaryComments());
+            assertEquals(vRep.summary().directAdoptedCount(), dRep.summary().directAdoptedCount());
+            assertEquals(vRep.summary().editedAdoptedCount(), dRep.summary().editedAdoptedCount());
+            assertEquals(vRep.summary().draftDismissedCount(), dRep.summary().draftDismissedCount());
+            assertEquals(vRep.summary().modelBatchCount(), dRep.summary().modelBatchCount());
+            assertEquals(vRep.summary().promptTokens(), dRep.summary().promptTokens());
+        }
     }
 
     private CommentWatch createService() {

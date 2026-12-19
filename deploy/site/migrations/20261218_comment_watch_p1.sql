@@ -29,7 +29,9 @@ BEGIN
       AND table_name = 'comment_watch_item'
       AND index_name = 'idx_comment_watch_reason'
   ) THEN
-    CREATE INDEX idx_comment_watch_reason ON comment_watch_item (video_id, state, category, primary_reason);
+    ALTER TABLE comment_watch_item
+      ADD INDEX idx_comment_watch_reason (video_id, state, category, primary_reason),
+      ALGORITHM=INPLACE, LOCK=NONE;
   END IF;
 
   IF NOT EXISTS (
@@ -59,17 +61,23 @@ BEGIN
     ALTER TABLE comment_watch_plan ADD COLUMN video_ban_words VARCHAR(300) NULL;
   END IF;
 
-  IF EXISTS (
+  IF NOT EXISTS (
     SELECT 1 FROM information_schema.tables
     WHERE table_schema = DATABASE()
       AND table_name = 'comment'
-  ) AND NOT EXISTS (
+  ) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Missing table comment in target database';
+  END IF;
+
+  IF NOT EXISTS (
     SELECT 1 FROM information_schema.statistics
     WHERE table_schema = DATABASE()
       AND table_name = 'comment'
       AND index_name = 'idx_comment_video_parent_user'
   ) THEN
-    CREATE INDEX idx_comment_video_parent_user ON `comment` (video_id, parent_comment_id, user_id);
+    ALTER TABLE `comment`
+      ADD INDEX idx_comment_video_parent_user (video_id, parent_comment_id, user_id),
+      ALGORITHM=INPLACE, LOCK=NONE;
   END IF;
 END$$
 CALL migrate_comment_watch_p1()$$

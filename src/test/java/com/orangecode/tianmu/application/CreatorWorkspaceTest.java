@@ -336,6 +336,46 @@ class CreatorWorkspaceTest {
         assertEquals("INVALID", db.queryForObject("SELECT state FROM comment_watch_item WHERE comment_id=715", String.class));
     }
 
+    @Test void feedbackReturnsVideoStatusAndScopesAuthorRepliesByVideoId() {
+        db.update("INSERT INTO video(video_id,user_id,title,duration,status) VALUES (12,1,'reviewing',60,1),(13,1,'offline',60,0)");
+        db.update("INSERT INTO comment(comment_id,video_id,user_id,parent_comment_id,content,create_time) VALUES "
+            + "(801,11,2,0,'公开视频评论',TIMESTAMP '2026-12-18 10:00:00'),"
+            + "(802,12,2,0,'审核中视频评论',TIMESTAMP '2026-12-18 10:01:00'),"
+            + "(803,13,2,0,'已下架视频评论',TIMESTAMP '2026-12-18 10:02:00'),"
+            + "(804,11,1,801,'本片作者回复',TIMESTAMP '2026-12-18 10:05:00'),"
+            + "(805,22,1,801,'他片同父评论干扰回复',TIMESTAMP '2026-12-18 12:00:00')");
+        db.update("INSERT INTO bullet(bullet_id,video_id,user_id,content,playback_time) VALUES (901,11,2,'danmaku',8)");
+
+        JdbcTemplate spyDb = spy(db);
+        var capturedSql = new ArrayList<String>();
+        doAnswer(inv -> {
+            String sql = inv.getArgument(0, String.class);
+            capturedSql.add(sql);
+            return inv.callRealMethod();
+        }).when(spyDb).query(anyString(), any(org.springframework.jdbc.core.RowCallbackHandler.class), any(Object[].class));
+
+        var spiedCreator = new CreatorWorkspace(spyDb, redis, new CommentWatchInbox(db, false));
+        var commentItems = spiedCreator.feedback(1, "COMMENT", 1, null, "all", null).items();
+        Map<String, CreatorWorkspace.FeedbackItem> byId = new HashMap<>();
+        for (var it : commentItems) {
+            byId.put(it.itemId(), it);
+        }
+        assertEquals(2, byId.get("801").videoStatus());
+        assertEquals(1, byId.get("802").videoStatus());
+        assertEquals(0, byId.get("803").videoStatus());
+        assertEquals("本片作者回复", byId.get("801").authorReplyText());
+
+        // Verify authorReplies query includes video_id IN (...) before parent_comment_id IN (...) and user_id=?
+        assertTrue(capturedSql.stream().anyMatch(sql ->
+                sql.contains("FROM comment WHERE video_id IN (")
+                    && sql.contains(") AND parent_comment_id IN (")
+                    && sql.contains(") AND user_id=? ORDER BY create_time DESC,comment_id DESC")),
+            "authorReplies SQL must match idx_comment_video_parent_user leftmost prefix, got: " + capturedSql);
+
+        var danmakuItem = spiedCreator.feedback(1, "DANMAKU", 1).items().get(0);
+        assertEquals(2, danmakuItem.videoStatus());
+    }
+
     private void loadWatchMigrations() throws Exception {
         String schema = Files.readString(Path.of("deploy/site/business-schema.sql"));
         for (String table : List.of(

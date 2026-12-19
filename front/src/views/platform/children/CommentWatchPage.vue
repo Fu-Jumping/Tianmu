@@ -5,6 +5,7 @@ import { useRouter } from "vue-router";
 import { useUserStore } from "@/store/user";
 import {
   approveCommentWatchItem,
+  archiveWatchItem,
   batchApproveCommentWatch,
   batchDismissCommentWatch,
   batchUndoCommentWatch,
@@ -16,6 +17,7 @@ import {
   formatGuardBlockerLabel,
   formatRemainingHours,
   formatWatchTime,
+  getPreviewBlockerLabel,
   hasControlChars,
   isAbortError,
   isImeComposing,
@@ -169,6 +171,7 @@ const closedBatchKeys = reactive(new Set());
 const undoingKeys = reactive(new Set());
 const dismissUndoToasts = ref([]);
 const receiptToasts = ref([]);
+const errorToasts = ref([]);
 const receiptToastTimers = new Map();
 const livePoliteAnnouncement = ref("");
 const liveAlertAnnouncement = ref("");
@@ -188,6 +191,7 @@ const counts = computed(() => ({
   history: Number(data.value?.counts?.history) || 0,
   pending: Number(data.value?.counts?.pending) || 0,
   chat: Number(data.value?.counts?.chat) || 0,
+  playerReplied: Number(data.value?.counts?.playerReplied) || 0,
 }));
 
 const totalPendingCount = computed(
@@ -634,6 +638,25 @@ function closeReceiptToast(id) {
   clearTimeout(receiptToastTimers.get(id));
   receiptToastTimers.delete(id);
   receiptToasts.value = receiptToasts.value.filter((t) => t.id !== id);
+}
+
+function clearErrorToasts() {
+  errorToasts.value = [];
+}
+
+function closeErrorToast(id) {
+  errorToasts.value = errorToasts.value.filter((t) => t.id !== id);
+}
+
+function reportActionError(message) {
+  const msg = String(message || "操作失败，请重试");
+  actionError.value = msg;
+  liveAlertAnnouncement.value = msg;
+  const id = `err_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  errorToasts.value = [
+    { id, text: msg },
+    ...errorToasts.value.filter((t) => t.text !== msg),
+  ].slice(0, 3);
 }
 
 function pushDismissUndoToast(commentIds, labelCount) {
@@ -1118,11 +1141,18 @@ function removeDrawerBan(index) {
   markDrawerDirty();
 }
 
+function formatPreviewBlockerLabel(blockedBy) {
+  return getPreviewBlockerLabel(blockedBy) || formatGuardBlockerLabel(blockedBy);
+}
+
 function drawerSampleTag(sample) {
   if (sample.outcomeType === "REPLY") {
     return { cls: "tag-green", text: "通过" };
   }
-  if (sample.reasonCode === "SAFETY") {
+  if (
+    sample.reasonCode === "SAFETY" ||
+    sample.blockedBy === "QUESTION_SAFETY_LOCK_OVERRIDE"
+  ) {
     return { cls: "tag-red", text: "安全拦截" };
   }
   return { cls: "tag-amber", text: "转人工" };
@@ -1130,15 +1160,82 @@ function drawerSampleTag(sample) {
 
 function drawerSampleReason(sample) {
   if (sample.reasonCode === "SAFETY") {
-    const label = formatGuardBlockerLabel(sample.blockedBy);
+    const label = formatPreviewBlockerLabel(sample.blockedBy);
     return label
       ? `→ 转人工 · 安全拦截（命中：${label}）`
       : "→ 转人工 · 安全/禁答词拦截";
+  }
+  if (sample.blockedBy === "QUESTION_SAFETY_LOCK_OVERRIDE") {
+    return `→ 转人工 · 含提问（${formatPreviewBlockerLabel(sample.blockedBy)}）`;
+  }
+  if (sample.blockedBy === "FALLBACK_SAFETY_LOCK") {
+    const prefix = sample.reasonCode === "QUESTION" ? "→ 转人工 · 含提问" : "→ 转人工";
+    return `${prefix}（${formatPreviewBlockerLabel(sample.blockedBy)}）`;
   }
   if (sample.reasonCode === "QUESTION") {
     return "→ 转人工 · 含提问";
   }
   return "→ 转人工处理";
+}
+
+function syncDrawerMetaSilently(current) {
+  if (!current || !drawerOpen.value || drawerSaving.value || drawerLoading.value) return;
+  drawerMetaSyncController?.abort();
+  const syncCtrl = new AbortController();
+  drawerMetaSyncController = syncCtrl;
+  const openEditSeq = drawerEditSeq;
+  fetchVideoCommentWatchConfig(current.videoId, {
+    signal: syncCtrl.signal,
+    authUserId: current.actor,
+  })
+    .then((syncRes) => {
+      if (
+        session !== current ||
+        !drawerOpen.value ||
+        drawerSaving.value ||
+        drawerMetaSyncController !== syncCtrl ||
+        !syncRes?.data
+      ) {
+        return;
+      }
+      const meta = syncRes.data;
+      if (typeof meta.hasPlan === "boolean") {
+        drawerHasPlan.value = meta.hasPlan;
+      }
+      if (typeof meta.accountPromptChars === "number") {
+        drawerAccountPromptChars.value = meta.accountPromptChars;
+      }
+      if (typeof meta.promptCharsLimit === "number") {
+        drawerPromptCharsLimit.value = meta.promptCharsLimit;
+      }
+      if (!drawerDirty.value && drawerEditSeq === openEditSeq && typeof meta.mergedPromptChars === "number") {
+        drawerServerMergedChars.value = meta.mergedPromptChars;
+      }
+      if (meta.accountHasBizPromo !== undefined || Array.isArray(meta.conflicts)) {
+        drawerAccountHasBizPromo.value =
+          Boolean(meta.accountHasBizPromo) ||
+          (Array.isArray(meta.conflicts) &&
+            meta.conflicts.some((c) => c?.code === "CONFLICT_1_COLLAB_VS_BIZ_PACK"));
+      }
+      if (Array.isArray(meta.conflicts)) {
+        const serverC3 = meta.conflicts.find((c) => c?.code === "CONFLICT_3_GUIDE_INQUIRY");
+        drawerServerConflict3Msg.value = serverC3?.message ? String(serverC3.message) : "";
+      }
+      if (typeof meta.previewRemainingToday === "number") {
+        drawerPreviewRemaining.value = meta.previewRemainingToday;
+      }
+      if (typeof meta.previewCooldownSeconds === "number") {
+        const cd = Math.max(0, meta.previewCooldownSeconds);
+        drawerPreviewCooldown.value = cd;
+        drawerPreviewCooldownUntil = cd > 0 ? Date.now() + cd * 1000 : 0;
+      }
+    })
+    .catch(() => {})
+    .finally(() => {
+      if (drawerMetaSyncController === syncCtrl) {
+        drawerMetaSyncController = null;
+      }
+    });
 }
 
 async function runDrawerPreview() {
@@ -1194,28 +1291,7 @@ async function runDrawerPreview() {
       const msg = extractRequestError(failure, "试跑失败，请稍后重试");
       drawerError.value = msg;
       if (isPreviewThrottleError(msg)) {
-        drawerMetaSyncController?.abort();
-        const syncCtrl = new AbortController();
-        drawerMetaSyncController = syncCtrl;
-        fetchVideoCommentWatchConfig(current.videoId, {
-          signal: syncCtrl.signal,
-          authUserId: current.actor,
-        })
-          .then((syncRes) => {
-            if (session !== current || drawerMetaSyncController !== syncCtrl || !syncRes?.data) {
-              return;
-            }
-            const meta = syncRes.data;
-            if (typeof meta.previewRemainingToday === "number") {
-              drawerPreviewRemaining.value = meta.previewRemainingToday;
-            }
-            if (typeof meta.previewCooldownSeconds === "number") {
-              const cd = Math.max(0, meta.previewCooldownSeconds);
-              drawerPreviewCooldown.value = cd;
-              drawerPreviewCooldownUntil = cd > 0 ? Date.now() + cd * 1000 : 0;
-            }
-          })
-          .catch(() => {});
+        syncDrawerMetaSilently(current);
       }
     }
   } finally {
@@ -1232,6 +1308,8 @@ async function saveFineTuneDrawer() {
   if (!session || !canSaveDrawer.value) return;
   const current = session;
   drawerPreviewController?.abort();
+  drawerMetaSyncController?.abort();
+  drawerMetaSyncController = null;
   drawerPreviewSeq += 1;
   drawerPreviewing.value = false;
   drawerSaving.value = true;
@@ -1291,8 +1369,7 @@ async function enableOrResumeWatch() {
     await load(current);
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
-      actionError.value = extractRequestError(failure, "开启值守失败，请重试");
-      liveAlertAnnouncement.value = actionError.value;
+      reportActionError(extractRequestError(failure, "开启值守失败，请重试"));
     }
   } finally {
     if (session === current) saving.value = false;
@@ -1367,7 +1444,9 @@ async function confirmClearChat() {
     });
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
-      clearChatError.value = extractRequestError(failure, "清理闲聊失败，请重试");
+      const msg = extractRequestError(failure, "清理闲聊失败，请重试");
+      clearChatError.value = msg;
+      reportActionError(msg);
     }
   } finally {
     if (session === current) saving.value = false;
@@ -1440,7 +1519,9 @@ async function confirmStopWatch() {
     });
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
-      stopWatchError.value = extractRequestError(failure, "停止值守失败，请重试");
+      const msg = extractRequestError(failure, "停止值守失败，请重试");
+      stopWatchError.value = msg;
+      reportActionError(msg);
     }
   } finally {
     if (session === current) saving.value = false;
@@ -1470,8 +1551,7 @@ async function sendSingleItem(item) {
     await load(current);
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
-      actionError.value = extractRequestError(failure, "发送失败，请重试");
-      liveAlertAnnouncement.value = actionError.value;
+      reportActionError(extractRequestError(failure, "发送失败，请重试"));
       emitWatchUpdate();
       await load(current, true);
     }
@@ -1500,8 +1580,7 @@ async function retryFailedItem(item) {
     await load(current);
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
-      actionError.value = extractRequestError(failure, "重新发送失败，请重试");
-      liveAlertAnnouncement.value = actionError.value;
+      reportActionError(extractRequestError(failure, "重新发送失败，请重试"));
       emitWatchUpdate();
       await load(current, true);
     }
@@ -1529,8 +1608,37 @@ async function dismissSingleItem(item) {
     await load(current);
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
-      actionError.value = extractRequestError(failure, "忽略失败，请重试");
-      liveAlertAnnouncement.value = actionError.value;
+      reportActionError(extractRequestError(failure, "忽略失败，请重试"));
+      emitWatchUpdate();
+      await load(current, true);
+    }
+  } finally {
+    if (session === current) saving.value = false;
+  }
+}
+
+async function archivePlayerRepliedItem(item) {
+  if (!session || saving.value || undoingKeys.size > 0) return;
+  const current = session;
+  const cid = String(item.commentId);
+  saving.value = true;
+  actionError.value = "";
+  try {
+    await archiveWatchItem(current.videoId, cid, {
+      signal: current.controller.signal,
+      authUserId: current.actor,
+    });
+    if (session !== current) return;
+    delete edits[cid];
+    selectedManualIds.delete(cid);
+    selectedDraftIds.delete(cid);
+    uncheckOverrideIds.delete(cid);
+    pushReceiptToast("已移入已处理（播放页已回）");
+    emitWatchUpdate();
+    await load(current, true);
+  } catch (failure) {
+    if (!isAbortError(failure) && session === current) {
+      reportActionError(extractRequestError(failure, "归档失败，请重试"));
       emitWatchUpdate();
       await load(current, true);
     }
@@ -1575,8 +1683,7 @@ async function batchDismissSelected(mode) {
     await load(current);
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
-      actionError.value = extractRequestError(failure, "批量忽略失败，请重试");
-      liveAlertAnnouncement.value = actionError.value;
+      reportActionError(extractRequestError(failure, "批量忽略失败，请重试"));
     }
   } finally {
     if (session === current) saving.value = false;
@@ -1682,8 +1789,7 @@ async function confirmBatchApprove() {
     await load(current);
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
-      actionError.value = extractRequestError(failure, "批量发送失败，请重试");
-      liveAlertAnnouncement.value = actionError.value;
+      reportActionError(extractRequestError(failure, "批量发送失败，请重试"));
     }
   } finally {
     if (session === current) saving.value = false;
@@ -1722,8 +1828,7 @@ async function undoApproveBatch(batch) {
     await load(current);
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
-      actionError.value = extractRequestError(failure, "撤回批次失败，请重试");
-      liveAlertAnnouncement.value = actionError.value;
+      reportActionError(extractRequestError(failure, "撤回批次失败，请重试"));
     }
   } finally {
     if (session === current) undoingKeys.delete(batch.batchKey);
@@ -1755,8 +1860,7 @@ async function undoDismissToast(toast) {
     await load(current);
   } catch (failure) {
     if (!isAbortError(failure) && session === current) {
-      actionError.value = extractRequestError(failure, "撤销忽略失败，请重试");
-      liveAlertAnnouncement.value = actionError.value;
+      reportActionError(extractRequestError(failure, "撤销忽略失败，请重试"));
     }
   } finally {
     if (session === current) undoingKeys.delete(toast.id);
@@ -1881,6 +1985,7 @@ watch(
     undoingKeys.clear();
     dismissUndoToasts.value = [];
     clearReceiptToasts();
+    clearErrorToasts();
     for (const k of Object.keys(edits)) delete edits[k];
 
     session = loggedIn
@@ -1920,6 +2025,9 @@ onMounted(() => {
     if (selfEmittingWatchUpdate) return;
     if (session && !loading.value && !saving.value && !drawerSaving.value && undoingKeys.size === 0) {
       load(session, true, false);
+    }
+    if (session && drawerOpen.value && !drawerSaving.value && !drawerLoading.value) {
+      syncDrawerMetaSilently(session);
     }
   });
   if (typeof document !== "undefined") {
@@ -2084,7 +2192,7 @@ onBeforeUnmount(() => {
       <button type="button" class="btn btn-sm" @click="load(session)">重试</button>
     </div>
 
-    <div v-else-if="actionError" class="wb-error-banner" role="alert">
+    <div v-if="actionError" class="wb-error-banner" role="alert">
       <span>{{ actionError }}</span>
       <button type="button" class="btn btn-sm" @click="actionError = ''">关闭</button>
     </div>
@@ -2105,25 +2213,41 @@ onBeforeUnmount(() => {
 
     <div v-else-if="data?.available" class="wb-shell">
       <div class="wb-command-bar" role="toolbar" aria-label="评论值守队列与操作">
-        <div class="queue-segmented" role="group" aria-label="评论处理队列">
-          <button
-            v-for="(q, idx) in QUEUE_TABS"
-            :key="q.id"
-            :ref="(el) => setQueueBtnRef(idx, el)"
-            type="button"
-            class="queue-btn"
-            :aria-pressed="activeQueue === q.id"
-            @click="switchQueueTab(q.id)"
-            @keydown="onQueueKeydown($event, idx)"
-          >
-            <span class="q-dot" :class="q.dotClass" aria-hidden="true" />
-            <span>{{ q.label }}</span>
-            <span class="q-count" :class="q.dotClass">{{ counts[q.countKey] }}</span>
-          </button>
+        <div class="wb-queue-group">
+          <div class="queue-segmented" role="group" aria-label="评论处理队列">
+            <button
+              v-for="(q, idx) in QUEUE_TABS"
+              :key="q.id"
+              :ref="(el) => setQueueBtnRef(idx, el)"
+              type="button"
+              class="queue-btn"
+              :aria-pressed="activeQueue === q.id"
+              @click="switchQueueTab(q.id)"
+              @keydown="onQueueKeydown($event, idx)"
+            >
+              <span class="q-dot" :class="q.dotClass" aria-hidden="true" />
+              <span>{{ q.label }}</span>
+              <span class="q-count" :class="q.dotClass">{{ counts[q.countKey] }}</span>
+            </button>
+          </div>
+          <span v-if="counts.playerReplied > 0" class="tag tag-green wb-replied-pill">
+            含 {{ counts.playerReplied }} 条播放页已回
+          </span>
         </div>
 
         <div v-if="activeQueue === 'failed'" class="wb-cmd-group">
           <span class="wb-failed-note">仅支持单条修改重发或忽略（不含批量发送）</span>
+          <span role="separator" aria-orientation="vertical" class="wb-toolbar-sep" />
+          <button
+            type="button"
+            class="btn btn-sm"
+            :class="{ 'btn-soft-brand': hidePlayerReplied }"
+            :aria-pressed="hidePlayerReplied"
+            :disabled="loading || saving"
+            @click="toggleHidePlayerReplied"
+          >
+            {{ hidePlayerReplied ? "显示已回" : "隐藏已回" }}
+          </button>
         </div>
 
         <div v-else-if="activeQueue === 'manual'" class="wb-cmd-group">
@@ -2158,6 +2282,8 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="btn btn-sm"
+            :class="{ 'btn-soft-brand': hidePlayerReplied }"
+            :aria-pressed="hidePlayerReplied"
             :disabled="loading || saving"
             @click="toggleHidePlayerReplied"
           >
@@ -2242,6 +2368,17 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </div>
+          <span role="separator" aria-orientation="vertical" class="wb-toolbar-sep" />
+          <button
+            type="button"
+            class="btn btn-sm"
+            :class="{ 'btn-soft-brand': hidePlayerReplied }"
+            :aria-pressed="hidePlayerReplied"
+            :disabled="loading || saving"
+            @click="toggleHidePlayerReplied"
+          >
+            {{ hidePlayerReplied ? "显示已回" : "隐藏已回" }}
+          </button>
         </div>
 
         <div v-else-if="activeQueue === 'history'" class="wb-cmd-group">
@@ -2336,19 +2473,23 @@ onBeforeUnmount(() => {
           <div class="empty-state-title">
             {{
               activeQueue === "failed"
-                ? "当前没有发送失败的记录"
+                ? hidePlayerReplied
+                  ? "已隐藏播放页已回复记录，当前无剩余发送失败记录"
+                  : "当前没有发送失败的记录"
                 : activeQueue === "manual"
                 ? hidePlayerReplied
                   ? "已隐藏播放页已回复记录，当前无剩余需人工评论"
                   : "需人工队列已全部处理完毕"
                 : activeQueue === "draft"
-                ? "当前没有待确认的草稿"
+                ? hidePlayerReplied
+                  ? "已隐藏播放页已回复记录，当前无剩余待确认草稿"
+                  : "当前没有待确认的草稿"
                 : "该分类下暂无已处理记录"
             }}
           </div>
           <div class="empty-state-actions">
             <button
-              v-if="activeQueue === 'manual' && hidePlayerReplied"
+              v-if="(activeQueue === 'failed' || activeQueue === 'manual' || activeQueue === 'draft') && hidePlayerReplied"
               type="button"
               class="btn btn-sm"
               @click="toggleHidePlayerReplied"
@@ -2417,8 +2558,8 @@ onBeforeUnmount(() => {
                 type="button"
                 class="btn btn-xs archive-replied-btn"
                 :disabled="saving || undoingKeys.size > 0"
-                title="移入已处理归档"
-                @click="dismissSingleItem(item)"
+                title="移入已处理（播放页已回）"
+                @click="archivePlayerRepliedItem(item)"
               >
                 归档
               </button>
@@ -2530,8 +2671,8 @@ onBeforeUnmount(() => {
                 type="button"
                 class="btn btn-xs archive-replied-btn"
                 :disabled="saving || undoingKeys.size > 0"
-                title="移入已处理归档"
-                @click="dismissSingleItem(item)"
+                title="移入已处理（播放页已回）"
+                @click="archivePlayerRepliedItem(item)"
               >
                 归档
               </button>
@@ -2650,8 +2791,8 @@ onBeforeUnmount(() => {
                 type="button"
                 class="btn btn-xs archive-replied-btn"
                 :disabled="saving || undoingKeys.size > 0"
-                title="移入已处理归档"
-                @click="dismissSingleItem(item)"
+                title="移入已处理（播放页已回）"
+                @click="archivePlayerRepliedItem(item)"
               >
                 归档
               </button>
@@ -3148,7 +3289,15 @@ onBeforeUnmount(() => {
                   <span v-if="drawerPreviewStale" class="tag tag-amber">配置已修改，可重新试跑</span>
                 </div>
               </div>
-              <div v-if="drawerPreviewNotice" class="drawer-preview-notice">
+              <div
+                v-if="drawerPreviewNotice"
+                class="drawer-preview-notice"
+                :class="{
+                  'is-override-warn': drawerPreviewSamples.some(
+                    (s) => s.blockedBy === 'QUESTION_SAFETY_LOCK_OVERRIDE'
+                  ),
+                }"
+              >
                 {{ drawerPreviewNotice }}
               </div>
               <div
@@ -3167,8 +3316,14 @@ onBeforeUnmount(() => {
                 <div
                   class="drawer-sample-out"
                   :class="{
-                    'is-red': sample.outcomeType !== 'REPLY' && sample.reasonCode === 'SAFETY',
-                    'is-amber': sample.outcomeType !== 'REPLY' && sample.reasonCode !== 'SAFETY',
+                    'is-red':
+                      sample.outcomeType !== 'REPLY' &&
+                      (sample.reasonCode === 'SAFETY' ||
+                        sample.blockedBy === 'QUESTION_SAFETY_LOCK_OVERRIDE'),
+                    'is-amber':
+                      sample.outcomeType !== 'REPLY' &&
+                      sample.reasonCode !== 'SAFETY' &&
+                      sample.blockedBy !== 'QUESTION_SAFETY_LOCK_OVERRIDE',
                   }"
                 >
                   {{ sample.draft ? `→ ${sample.draft}` : drawerSampleReason(sample) }}
@@ -3239,12 +3394,38 @@ onBeforeUnmount(() => {
     </div>
 
     <div
-      v-if="visibleBatchToasts.length || liveDismissUndoToasts.length || receiptToasts.length"
+      v-if="
+        visibleBatchToasts.length ||
+        liveDismissUndoToasts.length ||
+        errorToasts.length ||
+        receiptToasts.length
+      "
       class="wb-toast-stack"
-      :class="{ 'drawer-shifted': drawerOpen }"
+      :class="{
+        'drawer-shifted': drawerOpen && !clearChatModalOpen && !stopModalOpen,
+      }"
       role="region"
       aria-label="操作反馈与撤回通知"
     >
+      <div
+        v-for="eToast in errorToasts"
+        :key="eToast.id"
+        class="toast-card toast-error"
+        role="alert"
+      >
+        <div class="toast-row-inner">
+          <span class="toast-msg">{{ eToast.text }}</span>
+          <button
+            type="button"
+            class="btn btn-icon-xs toast-error-close"
+            aria-label="关闭错误提示"
+            title="关闭"
+            @click="closeErrorToast(eToast.id)"
+          >
+            ×
+          </button>
+        </div>
+      </div>
       <div
         v-for="batch in visibleBatchToasts"
         :key="batch.batchKey"
@@ -3478,6 +3659,13 @@ onBeforeUnmount(() => {
   height: 20px;
   border-left: 1px solid #c6cfdd;
   margin: 0 2px;
+}
+
+.wb-queue-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .queue-segmented {
@@ -4579,6 +4767,14 @@ onBeforeUnmount(() => {
   color: var(--text-sub);
 }
 
+.drawer-preview-notice.is-override-warn {
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: var(--red-soft);
+  border: 1px solid var(--red-border);
+  color: #991b1b;
+}
+
 .drawer-sample-card {
   background: #ffffff;
   border: 1px solid #e1e6ef;
@@ -4693,7 +4889,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 1200;
+  z-index: 1240;
   padding: 16px;
   overscroll-behavior: contain;
 }
@@ -4793,11 +4989,13 @@ onBeforeUnmount(() => {
 
 .wb-toast-stack.drawer-shifted {
   transform: translateX(-540px);
+  z-index: 1210;
 }
 
 @media (max-width: 1080px) {
   .wb-toast-stack.drawer-shifted {
     transform: none;
+    z-index: 1100;
   }
 }
 
@@ -4807,6 +5005,22 @@ onBeforeUnmount(() => {
   padding: 10px 13px;
   box-shadow: 0 10px 26px rgba(15, 23, 42, 0.16);
   font-size: 12.5px;
+}
+
+.toast-card.toast-error {
+  background: var(--red-soft);
+  border: 1px solid #f87171;
+  color: #991b1b;
+}
+
+.toast-error-close {
+  border-color: #fca5a5;
+  color: #991b1b;
+}
+
+.toast-error-close:hover:not(:disabled) {
+  background: #fee2e2;
+  border-color: #f87171;
 }
 
 .toast-card.toast-undo {

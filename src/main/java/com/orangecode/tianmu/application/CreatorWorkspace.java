@@ -47,7 +47,7 @@ public class CreatorWorkspace {
     public record FeedbackItem(String itemId, String videoId, String title, String content, String nickname,
                                String createdAt, Double positionSeconds, String authorReplyText,
                                String watchState, String watchItemState, String watchCategory,
-                               String watchPrimaryReason) {}
+                               String watchPrimaryReason, int videoStatus) {}
     public record Edit(String title,String description,String expectedTitle,String expectedDescription) {}
     private record RawVideo(long videoId, String title, String description, int status, String coverUrl, String updatedAt) {}
     private record WatchPlanMeta(String state, String endsAt) {}
@@ -261,19 +261,23 @@ public class CreatorWorkspace {
         if (!source.equals("COMMENT") || slice.isEmpty()) {
             List<FeedbackItem> items = slice.stream()
                 .map(r -> new FeedbackItem(Long.toString(r.itemId()), Long.toString(r.videoId()), r.title(),
-                    r.content(), r.nickname(), r.createdAt(), r.positionSeconds(), null, null, null, null, null))
+                    r.content(), r.nickname(), r.createdAt(), r.positionSeconds(), null, null, null, null, null,
+                    r.videoStatus()))
                 .toList();
             return new Page<>(items, hasMore);
         }
 
+        List<Long> videoIds = slice.stream().map(RawFeedback::videoId).distinct().toList();
+        String videoIn = placeholders(videoIds.size());
         List<Long> commentIds = slice.stream().map(RawFeedback::itemId).distinct().toList();
         Map<Long, String> authorReplies = new HashMap<>();
         String commentIn = placeholders(commentIds.size());
         List<Object> replyArgs = new ArrayList<>();
-        replyArgs.add(actor);
+        replyArgs.addAll(videoIds);
         replyArgs.addAll(commentIds);
+        replyArgs.add(actor);
         db.query(
-            "SELECT parent_comment_id,content FROM comment WHERE user_id=? AND parent_comment_id IN (" + commentIn + ") ORDER BY create_time DESC,comment_id DESC",
+            "SELECT parent_comment_id,content FROM comment WHERE video_id IN (" + videoIn + ") AND parent_comment_id IN (" + commentIn + ") AND user_id=? ORDER BY create_time DESC,comment_id DESC",
             rs -> {
                 authorReplies.putIfAbsent(rs.getLong("parent_comment_id"), rs.getString("content"));
             },
@@ -282,8 +286,6 @@ public class CreatorWorkspace {
         Map<Long, String> watchPlanStates = new HashMap<>();
         Map<Long, WatchItemMeta> watchItems = new HashMap<>();
         if (watchInbox.enabled()) {
-            List<Long> videoIds = slice.stream().map(RawFeedback::videoId).distinct().toList();
-            String videoIn = placeholders(videoIds.size());
             List<Object> planArgs = new ArrayList<>();
             planArgs.add(actor);
             planArgs.addAll(videoIds);
@@ -320,7 +322,8 @@ public class CreatorWorkspace {
                 watchState,
                 meta == null ? null : meta.state(),
                 meta == null ? null : meta.category(),
-                meta == null ? null : meta.primaryReason()
+                meta == null ? null : meta.primaryReason(),
+                r.videoStatus()
             ));
         }
         return new Page<>(List.copyOf(items), hasMore);

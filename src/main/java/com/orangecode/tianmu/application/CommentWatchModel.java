@@ -8,10 +8,13 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -22,8 +25,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
-import java.util.regex.Pattern;
 
 @Component
 public class CommentWatchModel {
@@ -32,14 +37,11 @@ public class CommentWatchModel {
     private static final int DEFAULT_TIMEOUT_SECONDS = 35;
     private static final int MIN_TIMEOUT_SECONDS = 5;
     private static final int MAX_TIMEOUT_SECONDS = 120;
+    static final int MAX_RESPONSE_BYTES = 1024 * 1024;
     private static final Set<String> VALID_REASONS = Set.of("SAFETY", "NEGATIVE", "QUESTION", "UNDECIDED", "CHAT");
-    private static final Pattern THINK_BLOCK_PATTERN = Pattern.compile("(?is)<think>.*?</think>");
-    private static final Pattern CLOSE_THINK_TAG_PATTERN = Pattern.compile("(?i)</think>");
-    private static final Pattern OPEN_THINK_TAIL_PATTERN = Pattern.compile("(?is)<think>.*$");
-    private static final Pattern LINE_FENCE_PATTERN = Pattern.compile(
-        "(?ms)^[ \\t]*```[ \\t]*([a-zA-Z0-9_-]*)[ \\t]*\\r?\\n(.*?)^[ \\t]*```[ \\t]*$");
-    private static final Pattern INLINE_FENCE_PATTERN = Pattern.compile(
-        "```(?:json(?![a-zA-Z0-9]))?\\s*(.*?)```", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+    private static final List<String> THINKING_TAG_NAMES = List.of("think", "reasoning", "thought", "redacted_thinking");
+    private record JsonCandidate(int start, JsonNode node) {}
+    private record LineFence(boolean isJson, int bodyStart, String body) {}
     private static final String INSTRUCTIONS = """
         最高优先级铁律：系统安全边界、合并禁答词以及“所有观众提问一律转交人工（MANUAL）”的规则永远高于创作者人设（persona）；persona 仅用于润色纯正向夸赞（REPLY）的口吻与称呼，严禁依据 persona 或补充背景替作者回答任何观众提问、承诺价格或引导私聊。
         你是视频评论区审慎分流守门员，只负责把极少数“纯正向友好互动”筛出来拟一句简短回复（REPLY），其余拿不准的评论一律交由作者人工处理（MANUAL，draft 为 null，并给出 reason，必要时可附可选 secondaryReason）。
@@ -132,12 +134,12 @@ public class CommentWatchModel {
                 continue;
             }
             if (comment.content().length() > 600) {
-                String fallbackReason = CommentWatchGuard.hasUnsafeDraft(comment.content()) ? "SAFETY" : "UNDECIDED";
+                String fallbackReason = CommentWatchGuard.hasUnsafeComment(comment.content()) ? "SAFETY" : "UNDECIDED";
                 result.put(comment.commentId(),
                     new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, fallbackReason, null));
                 continue;
             }
-            if (!CommentWatchGuard.hasUnsafeDraft(comment.content())
+            if (!CommentWatchGuard.hasUnsafeComment(comment.content())
                     && CommentWatchGuard.isSymbolOrEmojiOnly(comment.content())) {
                 result.put(comment.commentId(),
                     new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, "CHAT", null));
@@ -170,7 +172,7 @@ public class CommentWatchModel {
             var request = HttpRequest.newBuilder(endpoint).timeout(timeout)
                 .header("Authorization", "Bearer " + apiKey).header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload), StandardCharsets.UTF_8)).build();
-            var response = client.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            var response = client.send(request, limitedStringBodyHandler(MAX_RESPONSE_BYTES));
             int durationMs = elapsedMs(startNanos);
             if (response.statusCode() != 200) {
                 log.warn("comment_watch_model_status status={}", response.statusCode());
@@ -209,7 +211,7 @@ public class CommentWatchModel {
     static Map<String, Object> buildUserPayload(CommentWatch.VideoContext video, List<CommentWatch.Pending> inputs) {
         List<Map<String, Object>> entries = new ArrayList<>(inputs.size());
         for (int i = 0; i < inputs.size(); i++) {
-            entries.add(Map.of("index", i + 1, "text", inputs.get(i).content()));
+            entries.add(Map.of("index", i + 1, "text", CommentWatchGuard.stripInvisible(inputs.get(i).content())));
         }
         Map<String, Object> wrapper = new LinkedHashMap<>();
         String title = video == null ? "" : CommentWatchGuard.sanitizeContext(video.title(), 100);
@@ -345,39 +347,256 @@ public class CommentWatchModel {
                 return direct;
             }
         }
-        // Strip paired <think>...</think> blocks, stray leading ...</think>, and unclosed trailing <think>...
-        String cleaned = THINK_BLOCK_PATTERN.matcher(text).replaceAll("").strip();
-        var closeMatcher = CLOSE_THINK_TAG_PATTERN.matcher(cleaned);
-        int lastCloseEnd = -1;
-        while (closeMatcher.find()) {
-            lastCloseEnd = closeMatcher.end();
-        }
-        if (lastCloseEnd >= 0) {
-            cleaned = cleaned.substring(lastCloseEnd).strip();
-        }
-        cleaned = OPEN_THINK_TAIL_PATTERN.matcher(cleaned).replaceAll("").strip();
-        if (cleaned.isEmpty()) {
-            return null;
-        }
-        if (cleaned.startsWith("{")) {
-            JsonNode directCleaned = tryParseItemsObject(cleaned);
-            if (directCleaned != null) {
-                return directCleaned;
+        // First strip paired/stray/unclosed thinking blocks (<think>, <reasoning>, <thought>, <redacted_thinking>).
+        String cleaned = stripThinkingBlocks(text).strip();
+        if (!cleaned.isEmpty()) {
+            if (cleaned.startsWith("{")) {
+                JsonNode directCleaned = tryParseItemsObject(cleaned);
+                if (directCleaned != null) {
+                    return directCleaned;
+                }
+            }
+            JsonCandidate fromLineFences = extractLastFromLineFences(cleaned);
+            if (fromLineFences != null) {
+                return fromLineFences.node();
+            }
+            JsonCandidate fromInlineFences = extractLastFromInlineFences(cleaned);
+            if (fromInlineFences != null) {
+                return fromInlineFences.node();
+            }
+            JsonCandidate fromBalanced = extractLastBalancedItemsObject(cleaned);
+            if (fromBalanced != null) {
+                return fromBalanced.node();
             }
         }
-        JsonNode fromLineFences = extractFromLineFences(cleaned);
-        if (fromLineFences != null) {
-            return fromLineFences;
+        // Only if stripping yielded no valid items object, retry original text for fenced/balanced JSON whose
+        // draft string literals literally contain thinking tags (while rejecting candidates inside unclosed tags).
+        JsonCandidate fallbackLine = extractLastFromLineFences(text);
+        if (fallbackLine != null && !hasUnclosedThinkingTagBefore(text, fallbackLine.start())) {
+            return fallbackLine.node();
         }
-        JsonNode fromInlineFences = extractFromInlineFences(cleaned);
-        if (fromInlineFences != null) {
-            return fromInlineFences;
+        JsonCandidate fallbackInline = extractLastFromInlineFences(text);
+        if (fallbackInline != null && !hasUnclosedThinkingTagBefore(text, fallbackInline.start())) {
+            return fallbackInline.node();
         }
-        JsonNode fromBalanced = extractBalancedItemsObject(cleaned);
-        if (fromBalanced != null) {
-            return fromBalanced;
+        JsonCandidate fallbackBalanced = extractLastBalancedItemsObject(text);
+        if (fallbackBalanced != null && !hasUnclosedThinkingTagBefore(text, fallbackBalanced.start())) {
+            return fallbackBalanced.node();
         }
-        return json.readTree(cleaned);
+        return cleaned.isEmpty() ? null : json.readTree(cleaned);
+    }
+
+    static HttpResponse.BodyHandler<String> limitedStringBodyHandler(int maxBytes) {
+        return responseInfo -> {
+            long contentLength = responseInfo.headers().firstValueAsLong("Content-Length").orElse(-1L);
+            return new HttpResponse.BodySubscriber<>() {
+                private final CompletableFuture<String> body = new CompletableFuture<>();
+                private final ByteArrayOutputStream out = new ByteArrayOutputStream();
+                private Flow.Subscription subscription;
+                private long received;
+                private boolean finished;
+
+                @Override
+                public CompletionStage<String> getBody() {
+                    return body;
+                }
+
+                @Override
+                public void onSubscribe(Flow.Subscription s) {
+                    this.subscription = s;
+                    if (contentLength > maxBytes) {
+                        finished = true;
+                        s.cancel();
+                        body.completeExceptionally(new IOException("Model response Content-Length exceeded limit"));
+                        return;
+                    }
+                    s.request(Long.MAX_VALUE);
+                }
+
+                @Override
+                public void onNext(List<ByteBuffer> items) {
+                    if (finished) {
+                        return;
+                    }
+                    for (ByteBuffer buf : items) {
+                        int remaining = buf.remaining();
+                        if (received + remaining > maxBytes) {
+                            finished = true;
+                            if (subscription != null) {
+                                subscription.cancel();
+                            }
+                            body.completeExceptionally(new IOException("Model response body exceeded limit"));
+                            return;
+                        }
+                        byte[] chunk = new byte[remaining];
+                        buf.get(chunk);
+                        out.write(chunk, 0, remaining);
+                        received += remaining;
+                    }
+                }
+
+                @Override
+                public void onError(Throwable throwable) {
+                    if (!finished) {
+                        finished = true;
+                        body.completeExceptionally(throwable);
+                    }
+                }
+
+                @Override
+                public void onComplete() {
+                    if (!finished) {
+                        finished = true;
+                        body.complete(out.toString(StandardCharsets.UTF_8));
+                    }
+                }
+            };
+        };
+    }
+
+    private static String stripThinkingBlocks(String text) {
+        StringBuilder out = new StringBuilder(text.length());
+        int len = text.length();
+        int i = 0;
+        while (i < len) {
+            int lt = text.indexOf('<', i);
+            if (lt < 0) {
+                out.append(text, i, len);
+                break;
+            }
+            out.append(text, i, lt);
+            String closeTagName = matchThinkingTag(text, lt, true);
+            if (closeTagName != null) {
+                int tagEnd = findTagEnd(text, lt + 2 + closeTagName.length());
+                if (tagEnd >= 0) {
+                    // Stray closing tag: discard everything accumulated before it.
+                    out.setLength(0);
+                    i = tagEnd + 1;
+                    continue;
+                }
+            }
+            String openTagName = matchThinkingTag(text, lt, false);
+            if (openTagName != null) {
+                int openEnd = findTagEnd(text, lt + 1 + openTagName.length());
+                if (openEnd >= 0) {
+                    int closeStart = findClosingThinkingTag(text, openTagName, openEnd + 1);
+                    if (closeStart < 0) {
+                        // Unclosed trailing thinking block: drop remainder.
+                        break;
+                    }
+                    int closeEnd = findTagEnd(text, closeStart + 2 + openTagName.length());
+                    i = closeEnd >= 0 ? closeEnd + 1 : len;
+                    continue;
+                }
+            }
+            out.append('<');
+            i = lt + 1;
+        }
+        return out.toString();
+    }
+
+    private static boolean hasUnclosedThinkingTagBefore(String text, int targetIndex) {
+        String openTag = null;
+        int i = 0;
+        int limit = Math.min(targetIndex, text.length());
+        while (i < limit) {
+            int lt = text.indexOf('<', i);
+            if (lt < 0 || lt >= limit) {
+                break;
+            }
+            if (openTag == null) {
+                String matchedOpen = matchThinkingTag(text, lt, false);
+                if (matchedOpen != null) {
+                    int tagEnd = findTagEnd(text, lt + 1 + matchedOpen.length());
+                    if (tagEnd >= 0 && tagEnd < limit) {
+                        openTag = matchedOpen;
+                        i = tagEnd + 1;
+                        continue;
+                    }
+                }
+            } else {
+                String matchedClose = matchThinkingTag(text, lt, true);
+                if (openTag.equals(matchedClose)) {
+                    int tagEnd = findTagEnd(text, lt + 2 + matchedClose.length());
+                    if (tagEnd >= 0 && tagEnd < limit) {
+                        openTag = null;
+                        i = tagEnd + 1;
+                        continue;
+                    }
+                }
+            }
+            i = lt + 1;
+        }
+        return openTag != null;
+    }
+
+    private static String matchThinkingTag(String text, int lt, boolean closing) {
+        int nameStart = lt + (closing ? 2 : 1);
+        if (closing && (lt + 1 >= text.length() || text.charAt(lt + 1) != '/')) {
+            return null;
+        }
+        for (String tag : THINKING_TAG_NAMES) {
+            if (startsWithAsciiIgnoreCase(text, nameStart, tag)) {
+                int after = nameStart + tag.length();
+                if (after < text.length()) {
+                    char next = text.charAt(after);
+                    if (next == '>' || next == ' ' || next == '\t' || next == '\r' || next == '\n') {
+                        return tag;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static int findClosingThinkingTag(String text, String tagName, int from) {
+        int pos = from;
+        while (pos < text.length()) {
+            int lt = text.indexOf('<', pos);
+            if (lt < 0) {
+                return -1;
+            }
+            if (lt + 1 < text.length() && text.charAt(lt + 1) == '/'
+                    && startsWithAsciiIgnoreCase(text, lt + 2, tagName)) {
+                int after = lt + 2 + tagName.length();
+                int end = findTagEnd(text, after);
+                if (end >= 0) {
+                    return lt;
+                }
+            }
+            pos = lt + 1;
+        }
+        return -1;
+    }
+
+    private static int findTagEnd(String text, int from) {
+        for (int i = from; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '>') {
+                return i;
+            }
+            if (c == '<') {
+                return -1;
+            }
+        }
+        return -1;
+    }
+
+    private static boolean startsWithAsciiIgnoreCase(String text, int offset, String lowerAscii) {
+        int len = lowerAscii.length();
+        if (offset < 0 || offset + len > text.length()) {
+            return false;
+        }
+        for (int i = 0; i < len; i++) {
+            if (toAsciiLower(text.charAt(offset + i)) != lowerAscii.charAt(i)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static char toAsciiLower(char c) {
+        return (c >= 'A' && c <= 'Z') ? (char) (c + 32) : c;
     }
 
     private JsonNode tryParseItemsObject(String candidate) {
@@ -386,6 +605,10 @@ public class CommentWatchModel {
         }
         String trimmed = candidate.strip();
         if (trimmed.isEmpty() || !trimmed.startsWith("{")) {
+            return null;
+        }
+        int end = findBalancedObjectEnd(trimmed, 0);
+        if (end != trimmed.length() - 1) {
             return null;
         }
         try {
@@ -402,55 +625,149 @@ public class CommentWatchModel {
         return null;
     }
 
-    private JsonNode extractFromLineFences(String text) {
-        List<String> jsonFences = new ArrayList<>();
-        List<String> otherFences = new ArrayList<>();
-        var matcher = LINE_FENCE_PATTERN.matcher(text);
-        while (matcher.find()) {
-            String lang = matcher.group(1) == null ? "" : matcher.group(1).strip().toLowerCase(Locale.ROOT);
-            String body = matcher.group(2);
-            if ("json".equals(lang)) {
-                jsonFences.add(body);
-            } else {
-                otherFences.add(body);
+    private JsonCandidate extractLastFromLineFences(String text) {
+        List<LineFence> jsonFences = new ArrayList<>();
+        List<LineFence> otherFences = new ArrayList<>();
+        int len = text.length();
+        int pos = 0;
+        boolean inFence = false;
+        boolean fenceIsJson = false;
+        int bodyStart = 0;
+        while (pos < len) {
+            int nl = text.indexOf('\n', pos);
+            int lineEnd = nl < 0 ? len : nl;
+            int contentEnd = (lineEnd > pos && text.charAt(lineEnd - 1) == '\r') ? lineEnd - 1 : lineEnd;
+            if (!inFence) {
+                String lang = parseOpeningFenceLang(text, pos, contentEnd);
+                if (lang != null) {
+                    inFence = true;
+                    fenceIsJson = "json".equals(lang);
+                    bodyStart = nl < 0 ? len : nl + 1;
+                }
+            } else if (isClosingFenceLine(text, pos, contentEnd)) {
+                String body = text.substring(bodyStart, pos);
+                LineFence fence = new LineFence(fenceIsJson, bodyStart, body);
+                if (fence.isJson()) {
+                    jsonFences.add(fence);
+                } else {
+                    otherFences.add(fence);
+                }
+                inFence = false;
             }
+            if (nl < 0) {
+                break;
+            }
+            pos = nl + 1;
         }
-        for (String body : jsonFences) {
-            JsonNode parsed = tryParseItemsObject(body);
+        for (int i = jsonFences.size() - 1; i >= 0; i--) {
+            LineFence fence = jsonFences.get(i);
+            JsonNode parsed = tryParseItemsObject(fence.body());
             if (parsed != null) {
-                return parsed;
+                int firstBrace = fence.body().indexOf('{');
+                return new JsonCandidate(fence.bodyStart() + Math.max(0, firstBrace), parsed);
             }
-            JsonNode balanced = extractBalancedItemsObject(body);
+            JsonCandidate balanced = extractLastBalancedItemsObject(fence.body());
             if (balanced != null) {
-                return balanced;
+                return new JsonCandidate(fence.bodyStart() + balanced.start(), balanced.node());
             }
         }
-        for (String body : otherFences) {
-            JsonNode parsed = tryParseItemsObject(body);
+        for (int i = otherFences.size() - 1; i >= 0; i--) {
+            LineFence fence = otherFences.get(i);
+            JsonNode parsed = tryParseItemsObject(fence.body());
             if (parsed != null) {
-                return parsed;
+                int firstBrace = fence.body().indexOf('{');
+                return new JsonCandidate(fence.bodyStart() + Math.max(0, firstBrace), parsed);
             }
         }
         return null;
     }
 
-    private JsonNode extractFromInlineFences(String text) {
-        var matcher = INLINE_FENCE_PATTERN.matcher(text);
-        while (matcher.find()) {
-            String inside = matcher.group(1);
-            JsonNode parsed = tryParseItemsObject(inside);
+    private static String parseOpeningFenceLang(String text, int start, int end) {
+        int i = skipHorizontalWs(text, start, end);
+        if (i + 3 > end || text.charAt(i) != '`' || text.charAt(i + 1) != '`' || text.charAt(i + 2) != '`') {
+            return null;
+        }
+        i = skipHorizontalWs(text, i + 3, end);
+        int langStart = i;
+        while (i < end) {
+            char c = text.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+                i++;
+            } else {
+                break;
+            }
+        }
+        int langEnd = i;
+        i = skipHorizontalWs(text, i, end);
+        if (i != end) {
+            return null;
+        }
+        return text.substring(langStart, langEnd).toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean isClosingFenceLine(String text, int start, int end) {
+        int i = skipHorizontalWs(text, start, end);
+        if (i + 3 > end || text.charAt(i) != '`' || text.charAt(i + 1) != '`' || text.charAt(i + 2) != '`') {
+            return false;
+        }
+        i = skipHorizontalWs(text, i + 3, end);
+        return i == end;
+    }
+
+    private static int skipHorizontalWs(String text, int from, int end) {
+        int i = from;
+        while (i < end && (text.charAt(i) == ' ' || text.charAt(i) == '\t')) {
+            i++;
+        }
+        return i;
+    }
+
+    private JsonCandidate extractLastFromInlineFences(String text) {
+        List<int[]> spans = new ArrayList<>();
+        int pos = 0;
+        while (pos < text.length()) {
+            int open = text.indexOf("```", pos);
+            if (open < 0) {
+                break;
+            }
+            int close = text.indexOf("```", open + 3);
+            if (close < 0) {
+                break;
+            }
+            int insideStart = open + 3;
+            if (startsWithAsciiIgnoreCase(text, insideStart, "json")) {
+                int afterJson = insideStart + 4;
+                if (afterJson >= close || !isAsciiAlphaNum(text.charAt(afterJson))) {
+                    insideStart = afterJson;
+                }
+            }
+            while (insideStart < close && Character.isWhitespace(text.charAt(insideStart))) {
+                insideStart++;
+            }
+            if (insideStart < close && text.charAt(insideStart) == '{') {
+                spans.add(new int[]{insideStart, close});
+            }
+            pos = close + 3;
+        }
+        for (int i = spans.size() - 1; i >= 0; i--) {
+            int[] span = spans.get(i);
+            JsonNode parsed = tryParseItemsObject(text.substring(span[0], span[1]));
             if (parsed != null) {
-                return parsed;
+                return new JsonCandidate(span[0], parsed);
             }
         }
         return null;
     }
 
-    private JsonNode extractBalancedItemsObject(String text) {
+    private static boolean isAsciiAlphaNum(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+    }
+
+    private JsonCandidate extractLastBalancedItemsObject(String text) {
         int attempts = 0;
-        int searchFrom = 0;
-        while (searchFrom < text.length() && attempts < 32) {
-            int start = text.indexOf('{', searchFrom);
+        int searchFrom = text.length() - 1;
+        while (searchFrom >= 0 && attempts < 64) {
+            int start = text.lastIndexOf('{', searchFrom);
             if (start < 0) {
                 break;
             }
@@ -459,10 +776,10 @@ public class CommentWatchModel {
             if (end > start) {
                 JsonNode parsed = tryParseItemsObject(text.substring(start, end + 1));
                 if (parsed != null) {
-                    return parsed;
+                    return new JsonCandidate(start, parsed);
                 }
             }
-            searchFrom = start + 1;
+            searchFrom = start - 1;
         }
         return null;
     }

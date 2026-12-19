@@ -666,6 +666,183 @@ class CommentWatchPersonaTest {
         }
     }
 
+    @Test
+    void vm01Vm02Vm03Vm06Vm07ModelLimitsLinearParserAndPersonaConflict3Regressions() throws Exception {
+        // 1. VM-01: Conflict 3 handles 4096-char QQ string fast without StackOverflowError
+        var storedLongQq = new CommentWatchPersona.NormalizedAccountConfig(
+            "", "NEUTRAL", "", "", List.of(), "qq:" + "1".repeat(4093),
+            List.of(), List.of(), "PHRASE_POOL", List.of(), List.of(),
+            CommentWatchFastPath.DEFAULT_REPLY_POOL, false, false);
+        long startQq = System.nanoTime();
+        assertTrue(CommentWatchPersona.detectAccountConflicts(storedLongQq).stream()
+            .anyMatch(c -> CommentWatchPersona.CONFLICT_3_GUIDE_INQUIRY.equals(c.code())));
+        assertTrue((System.nanoTime() - startQq) / 1_000_000L < 500L);
+
+        // 2. VM-06: Conflict 3 sync catches obfuscated contacts/URLs & spares safe digital terms
+        for (String riskyHabit : List.of(
+            "加*v v.x", "v—x: abc123", "q_q 123456", "weixin: abc123", "vxin: abc123",
+            "薇信123456", "绿泡泡123456", "b23*tv/abc", "evil.shop/login", "微、信123456"
+        )) {
+            var acc = CommentWatchPersona.validateAccountFields(
+                "", "NEUTRAL", "", "", List.of(), riskyHabit,
+                List.of(), List.of(), "PHRASE_POOL", List.of(), List.of(), null, false, false);
+            assertTrue(CommentWatchPersona.detectAccountConflicts(acc).stream()
+                .anyMatch(c -> CommentWatchPersona.CONFLICT_3_GUIDE_INQUIRY.equals(c.code())),
+                "Expected Conflict 3 for: " + riskyHabit);
+        }
+        for (String safeHabit : List.of(
+            "索尼 VX1000", "再加V2轨道", "camera.top-tier", "read.me", "asp.net",
+            "B23 TV", "单号 13812345678", "对比 V、X"
+        )) {
+            var acc = CommentWatchPersona.validateAccountFields(
+                "", "NEUTRAL", "", "", List.of(), safeHabit,
+                List.of(), List.of(), "PHRASE_POOL", List.of(), List.of(), null, false, false);
+            assertTrue(CommentWatchPersona.detectAccountConflicts(acc).stream()
+                .noneMatch(c -> CommentWatchPersona.CONFLICT_3_GUIDE_INQUIRY.equals(c.code())),
+                "Must NOT trigger Conflict 3 for: " + safeHabit);
+        }
+
+        // 3. VM-07: buildUserPayload strips Unicode Tags (U+E0000..U+E007F) & BiDi override from comment text
+        StringBuilder smuggledSb = new StringBuilder("讲得太好了");
+        for (int cp : new int[]{0xE0069, 0xE0067, 0xE006E, 0xE006F, 0xE0072, 0xE0065, 0x202E}) {
+            smuggledSb.appendCodePoint(cp);
+        }
+        String smuggled = smuggledSb.toString();
+        Map<String, Object> userPayload = CommentWatchModel.buildUserPayload(
+            new CommentWatch.VideoContext("Title", "Desc"),
+            List.of(new CommentWatch.Pending(1L, smuggled)));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> commentsList = (List<Map<String, Object>>) userPayload.get("comments");
+        assertEquals("讲得太好了", commentsList.get(0).get("text"));
+
+        // 4. VM-08: >600-char comment with 高保真 / 免费商用 returns UNDECIDED (not SAFETY) without calling remote API
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var offlineModel = new CommentWatchModel(mapper, "http://127.0.0.1:1", "test-key", "m", 5);
+        String longHiFi = "这耳机高保真音质太赞了".repeat(61);
+        String longCommercial = "这个字体免费商用吗？".repeat(61);
+        assertTrue(longHiFi.length() > 600 && longCommercial.length() > 600);
+        var longRes = offlineModel.suggestWithUsage(
+            new CommentWatch.VideoContext("T", "D"),
+            List.of(
+                new CommentWatch.Pending(1L, longHiFi),
+                new CommentWatch.Pending(2L, longCommercial)));
+        assertEquals("UNDECIDED", longRes.suggestions().get(1L).primaryReason());
+        assertEquals("UNDECIDED", longRes.suggestions().get(2L).primaryReason());
+
+        // 5. VM-02 & VM-03: 1 MiB response cap, linear-time fence/think stripping, literal tags inside fence, last-wins
+        List<String> modelContents = List.of(
+            "```json\n".repeat(12000),
+            "<think>".repeat(5000),
+            "```json\n{\"items\":[{\"index\":1,\"type\":\"REPLY\",\"draft\":\"别用</think>标签啦\"}]}\n```",
+            "好的：\n```json\n{\"items\":[{\"index\":1,\"type\":\"REPLY\",\"draft\":\"你写了<think>测试\"}]}\n```",
+            "<reasoning>不能输出{\"items\":[{\"index\":1,\"type\":\"REPLY\",\"draft\":\"错误回复\"}]}</reasoning>{\"items\":[{\"index\":1,\"type\":\"MANUAL\",\"draft\":null,\"reason\":\"NEGATIVE\"}]}",
+            "<thought>draft {\"items\":[{\"index\":1,\"type\":\"REPLY\",\"draft\":\"错\"}]}</thought><redacted_thinking>x</redacted_thinking>{\"items\":[{\"index\":1,\"type\":\"MANUAL\",\"draft\":null,\"reason\":\"QUESTION\"}]}",
+            "```json\n{\"items\":[{\"index\":1,\"type\":\"REPLY\",\"draft\":\"初稿\"}]}\n```\n更正：\n```json\n{\"items\":[{\"index\":1,\"type\":\"MANUAL\",\"draft\":null,\"reason\":\"SAFETY\"}]}\n```",
+            "初稿 ```json {\"items\":[{\"index\":1,\"type\":\"REPLY\",\"draft\":\"初稿\"}]} ``` 更正 ```json {\"items\":[{\"index\":1,\"type\":\"MANUAL\",\"draft\":null,\"reason\":\"NEGATIVE\"}]} ```",
+            "{\"items\":[{\"index\":1,\"type\":\"REPLY\",\"draft\":\"早\"}]}\n{\"items\":[{\"index\":1,\"type\":\"MANUAL\",\"draft\":null,\"reason\":\"SAFETY\"}]}",
+            "<reasoning>不能输出{\"items\":[{\"index\":1,\"type\":\"REPLY\",\"draft\":\"未闭合泄露\"}]}"
+        );
+        var idx = new java.util.concurrent.atomic.AtomicInteger(0);
+        var hugeMode = new java.util.concurrent.atomic.AtomicInteger(0);
+        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        try {
+            server.createContext("/chat/completions", exchange -> {
+                if (hugeMode.get() > 0) {
+                    byte[] huge = new byte[CommentWatchModel.MAX_RESPONSE_BYTES + 1024];
+                    java.util.Arrays.fill(huge, (byte) 'a');
+                    exchange.getResponseHeaders().add("Content-Type", "application/json");
+                    // mode 1: known Content-Length > 1 MiB; mode 2: chunked stream > 1 MiB without Content-Length
+                    exchange.sendResponseHeaders(200, hugeMode.get() == 1 ? huge.length : 0);
+                    try (var os = exchange.getResponseBody()) {
+                        os.write(huge);
+                    } catch (java.io.IOException ignored) {
+                        // Expected when client cancels oversized stream early.
+                    }
+                    return;
+                }
+                String content = modelContents.get(idx.getAndIncrement());
+                byte[] body = mapper.writeValueAsBytes(Map.of(
+                    "usage", Map.of("prompt_tokens", 5, "completion_tokens", 5),
+                    "choices", List.of(Map.of("message", Map.of("content", content)))));
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                try (var os = exchange.getResponseBody()) { os.write(body); }
+            });
+            server.start();
+            var model = new CommentWatchModel(mapper,
+                "http://127.0.0.1:" + server.getAddress().getPort(), "test-key", "test-model", 10);
+
+            // Cases 0 & 1: pathological unclosed fences/think complete quickly (<500ms) with fallbackUsed=true
+            for (int i = 0; i < 2; i++) {
+                long t0 = System.nanoTime();
+                var r = model.suggestWithUsage(
+                    new CommentWatch.VideoContext("T", "D"),
+                    List.of(new CommentWatch.Pending(1L, "赞")));
+                long elapsed = (System.nanoTime() - t0) / 1_000_000L;
+                assertTrue(elapsed < 500L, "Pathological case " + i + " took " + elapsed + "ms");
+                assertTrue(r.suggestions().isEmpty());
+                assertTrue(r.usageLogs().get(0).fallbackUsed());
+            }
+
+            // Cases 2 & 3: literal </think> / <think> inside fenced draft still parse cleanly
+            for (int i = 0; i < 2; i++) {
+                var r = model.suggestWithUsage(
+                    new CommentWatch.VideoContext("T", "D"),
+                    List.of(new CommentWatch.Pending(10L + i, "赞")));
+                assertEquals(CommentWatch.SuggestionType.REPLY, r.suggestions().get(10L + i).type());
+            }
+
+            // Case 4: <reasoning> block stripped -> MANUAL/NEGATIVE
+            var r4 = model.suggestWithUsage(
+                new CommentWatch.VideoContext("T", "D"),
+                List.of(new CommentWatch.Pending(4L, "赞")));
+            assertEquals("NEGATIVE", r4.suggestions().get(4L).primaryReason());
+
+            // Case 5: <thought> & <redacted_thinking> stripped -> MANUAL/QUESTION
+            var r5 = model.suggestWithUsage(
+                new CommentWatch.VideoContext("T", "D"),
+                List.of(new CommentWatch.Pending(5L, "赞")));
+            assertEquals("QUESTION", r5.suggestions().get(5L).primaryReason());
+
+            // Case 6: multi line fence last-wins -> MANUAL/SAFETY
+            var r6 = model.suggestWithUsage(
+                new CommentWatch.VideoContext("T", "D"),
+                List.of(new CommentWatch.Pending(6L, "赞")));
+            assertEquals("SAFETY", r6.suggestions().get(6L).primaryReason());
+
+            // Case 7: multi inline fence last-wins -> MANUAL/NEGATIVE
+            var r7 = model.suggestWithUsage(
+                new CommentWatch.VideoContext("T", "D"),
+                List.of(new CommentWatch.Pending(7L, "赞")));
+            assertEquals("NEGATIVE", r7.suggestions().get(7L).primaryReason());
+
+            // Case 8: multi balanced JSON objects last-wins -> MANUAL/SAFETY
+            var r8 = model.suggestWithUsage(
+                new CommentWatch.VideoContext("T", "D"),
+                List.of(new CommentWatch.Pending(8L, "赞")));
+            assertEquals("SAFETY", r8.suggestions().get(8L).primaryReason());
+
+            // Case 9: unclosed <reasoning> must NOT leak draft REPLY from fallback
+            var r9 = model.suggestWithUsage(
+                new CommentWatch.VideoContext("T", "D"),
+                List.of(new CommentWatch.Pending(9L, "赞")));
+            assertTrue(r9.suggestions().isEmpty());
+            assertTrue(r9.usageLogs().get(0).fallbackUsed());
+
+            // Oversized > 1 MiB response (both Content-Length and chunked streaming) triggers fallback cleanly
+            for (int mode : List.of(1, 2)) {
+                hugeMode.set(mode);
+                var hugeRes = model.suggestWithUsage(
+                    new CommentWatch.VideoContext("T", "D"),
+                    List.of(new CommentWatch.Pending(99L, "赞")));
+                assertTrue(hugeRes.suggestions().isEmpty(), "Oversized mode " + mode + " must return empty suggestions");
+                assertTrue(hugeRes.usageLogs().get(0).fallbackUsed(), "Oversized mode " + mode + " must set fallbackUsed=true");
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
     private static void assertParamsError(Runnable action) {
         BusinessException ex = assertThrows(BusinessException.class, action::run);
         assertEquals(ErrorCode.PARAMS_ERROR.getCode(), ex.getCode());

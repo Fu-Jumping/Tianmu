@@ -9,6 +9,7 @@ import {
   findGuideInquiryMatch,
   findUnsafeDraftMatch,
   formatGuardBlockerLabel,
+  getPreviewBlockerLabel,
   hasControlChars,
   hasInvisibleChars,
   isAbortError,
@@ -20,6 +21,7 @@ import {
   saveCommentWatchConfig,
   stripControlChars,
   stripInvisibleChars,
+  subscribeCommentWatchUpdates,
   trapDialogTabKey,
   unlockBodyScroll,
 } from "@/api/commentWatch";
@@ -174,6 +176,7 @@ const riskPacks = ref(DEFAULT_RISK_PACKS.map((p) => ({ ...p, words: [...p.words]
 const promptCharsLimit = ref(200);
 const serverPromptChars = ref(null);
 const formDirty = ref(false);
+const remoteConfigUpdated = ref(false);
 const serverConflicts = ref([]);
 
 const previewRemainingToday = ref(10);
@@ -242,6 +245,9 @@ let loadSeq = 0;
 let editSeq = 0;
 let cooldownTimer = null;
 let bodyScrollLocked = false;
+let selfEmittingConfigUpdate = false;
+let unsubscribeWatch = null;
+let unmounted = false;
 const toastTimers = new Map();
 
 function syncBodyScrollLock(shouldLock) {
@@ -553,7 +559,7 @@ function sampleTagInfo(sample) {
   if (sample.outcomeType === "REPLY") {
     return { cls: "tag-green", text: previewHasRun.value ? "通过 · 刚试跑" : "通过" };
   }
-  if (sample.reasonCode === "SAFETY") {
+  if (sample.reasonCode === "SAFETY" || sample.blockedBy === "QUESTION_SAFETY_LOCK_OVERRIDE") {
     return { cls: "tag-red", text: "安全拦截" };
   }
   return { cls: "tag-amber", text: "转人工" };
@@ -567,6 +573,12 @@ function sampleFallbackLine(sample) {
       : "→ 转人工 · 安全/禁答词拦截";
   }
   if (sample.reasonCode === "QUESTION") {
+    if (
+      sample.blockedBy === "QUESTION_SAFETY_LOCK_OVERRIDE" ||
+      sample.blockedBy === "FALLBACK_SAFETY_LOCK"
+    ) {
+      return `→ 转人工 · 含提问（${getPreviewBlockerLabel(sample.blockedBy)}）`;
+    }
     return "→ 转人工 · 含提问";
   }
   return "→ 转人工处理";
@@ -630,6 +642,7 @@ function applyServerConfig(d) {
     typeof d.previewRemainingToday === "number" ? d.previewRemainingToday : 10;
   setPreviewCooldown(typeof d.previewCooldownSeconds === "number" ? d.previewCooldownSeconds : 0);
   formDirty.value = false;
+  remoteConfigUpdated.value = false;
   configLoaded.value = true;
 }
 
@@ -663,6 +676,7 @@ function resetUserScopedState() {
   saving.value = false;
   previewing.value = false;
   formDirty.value = false;
+  remoteConfigUpdated.value = false;
   serverPromptChars.value = null;
   serverConflicts.value = [];
   promptCharsLimit.value = 200;
@@ -1078,6 +1092,55 @@ function savePhrasePoolModal() {
   pushToast("已暂存回复短语池，请点击「保存配置」生效");
 }
 
+function emitConfigUpdate() {
+  selfEmittingConfigUpdate = true;
+  try {
+    notifyCommentWatchUpdated();
+  } finally {
+    selfEmittingConfigUpdate = false;
+  }
+}
+
+async function silentReloadConfig() {
+  if (unmounted || !user.isLogin || saving.value || previewing.value || loading.value) return;
+  metaSyncController?.abort();
+  const syncCtrl = new AbortController();
+  metaSyncController = syncCtrl;
+  const seq = loadSeq;
+  const startEditSeq = editSeq;
+  try {
+    const res = await fetchCommentWatchConfig({
+      signal: syncCtrl.signal,
+      authUserId: user.user?.userId,
+    });
+    if (unmounted || seq !== loadSeq || metaSyncController !== syncCtrl) return;
+    if (saving.value || previewing.value) return;
+    if (formDirty.value || editSeq !== startEditSeq) {
+      remoteConfigUpdated.value = true;
+      return;
+    }
+    applyServerConfig(res?.data || {});
+  } catch {
+    // ignore background cross-tab sync errors
+  } finally {
+    if (metaSyncController === syncCtrl) {
+      metaSyncController = null;
+    }
+  }
+}
+
+async function reloadLatestConfig() {
+  remoteConfigUpdated.value = false;
+  addingBanWord.value = false;
+  banWordInput.value = "";
+  banWordError.value = "";
+  actionError.value = "";
+  if (previewHasRun.value) {
+    previewStale.value = true;
+  }
+  await loadConfig();
+}
+
 // Run 3-sample preview
 async function handleRunPreview() {
   if (addingBanWord.value && banWordInput.value.trim()) {
@@ -1172,7 +1235,7 @@ async function handleSave() {
     } else {
       formDirty.value = false;
     }
-    notifyCommentWatchUpdated();
+    emitConfigUpdate();
     pushToast("账号配置已保存，仅对保存后新巡检评论生效");
   } catch (err) {
     if (!isAbortError(err) && seq === loadSeq) {
@@ -1238,6 +1301,16 @@ watch(
 );
 
 onMounted(() => {
+  unmounted = false;
+  unsubscribeWatch = subscribeCommentWatchUpdates(() => {
+    if (selfEmittingConfigUpdate || unmounted || !user.isLogin) return;
+    if (saving.value || previewing.value || loading.value) return;
+    if (!formDirty.value) {
+      silentReloadConfig();
+    } else {
+      remoteConfigUpdated.value = true;
+    }
+  });
   if (typeof document !== "undefined") {
     document.addEventListener("keydown", handleDocumentKeydown);
   }
@@ -1253,6 +1326,9 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  unmounted = true;
+  unsubscribeWatch?.();
+  unsubscribeWatch = null;
   loadSeq += 1;
   loadController?.abort();
   saveController?.abort();
@@ -1300,6 +1376,22 @@ onBeforeUnmount(() => {
     <div v-if="loadError" class="ws-error-banner" role="alert">
       <span>{{ loadError }}</span>
       <button type="button" class="btn btn-sm" @click="loadConfig">重试</button>
+    </div>
+
+    <div
+      v-if="remoteConfigUpdated && configLoaded && !loadError"
+      class="ws-remote-warning-banner"
+      role="alert"
+    >
+      <span>账号配置已在其他标签页更新，继续保存可能会覆盖其他标签页的修改</span>
+      <button
+        type="button"
+        class="btn btn-sm"
+        :disabled="saving || previewing || loading"
+        @click="reloadLatestConfig"
+      >
+        重新加载最新配置
+      </button>
     </div>
 
     <div v-if="!user.isLogin" class="ws-loading-box ws-auth-box" role="alert">
@@ -1757,7 +1849,17 @@ onBeforeUnmount(() => {
             {{ previewMode === "LIVE_MODEL" ? "真实模型试跑" : "规则演示模式" }}
           </span>
           <span v-if="previewStale" class="tag tag-amber">配置已修改，可重新试跑</span>
-          <span v-if="previewNotice" class="preview-mode-notice">{{ previewNotice }}</span>
+          <span
+            v-if="previewNotice"
+            class="preview-mode-notice"
+            :class="{
+              'is-override-warn': displaySamples.some(
+                (s) => s.blockedBy === 'QUESTION_SAFETY_LOCK_OVERRIDE'
+              ),
+            }"
+          >
+            {{ previewNotice }}
+          </span>
         </div>
 
         <div class="preview-sample-list">
@@ -1777,8 +1879,14 @@ onBeforeUnmount(() => {
             <div
               class="preview-sample-output"
               :class="{
-                'is-red': sample.outcomeType !== 'REPLY' && sample.reasonCode === 'SAFETY',
-                'is-amber': sample.outcomeType !== 'REPLY' && sample.reasonCode !== 'SAFETY',
+                'is-red':
+                  sample.outcomeType !== 'REPLY' &&
+                  (sample.reasonCode === 'SAFETY' ||
+                    sample.blockedBy === 'QUESTION_SAFETY_LOCK_OVERRIDE'),
+                'is-amber':
+                  sample.outcomeType !== 'REPLY' &&
+                  sample.reasonCode !== 'SAFETY' &&
+                  sample.blockedBy !== 'QUESTION_SAFETY_LOCK_OVERRIDE',
               }"
             >
               {{ sample.draft ? `→ ${sample.draft}` : sampleFallbackLine(sample) }}
@@ -1814,7 +1922,7 @@ onBeforeUnmount(() => {
                 previewing
                   ? "试跑中…"
                   : previewRemainingToday <= 0
-                  ? "今日次数已用完 (0/10)"
+                  ? "次数已用完 (0/10)"
                   : previewCooldownSeconds > 0
                   ? `冷却中 (${previewCooldownSeconds}s)`
                   : "试跑 3 样例"
@@ -2184,6 +2292,26 @@ onBeforeUnmount(() => {
 }
 
 .ws-error-banner > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ws-remote-warning-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border-radius: 8px;
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-border);
+  color: var(--amber);
+  font-size: 13px;
+}
+
+.ws-remote-warning-banner > span {
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -2828,6 +2956,14 @@ onBeforeUnmount(() => {
   color: var(--text-sub);
 }
 
+.preview-mode-notice.is-override-warn {
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: var(--red-soft);
+  border: 1px solid var(--red-border);
+  color: #991b1b;
+}
+
 .preview-sample-list {
   display: flex;
   flex-direction: column;
@@ -2885,9 +3021,15 @@ onBeforeUnmount(() => {
 }
 
 .preview-footer-actions {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
+  display: flex;
+  flex-wrap: wrap;
   gap: 8px;
+}
+
+.preview-footer-actions > .btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
 }
 
 /* Shared Tags & Buttons */
@@ -2958,6 +3100,11 @@ onBeforeUnmount(() => {
 .btn:hover:not(:disabled) {
   background: #f5f7fa;
   border-color: #b7c0cf;
+}
+
+.btn:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
 }
 
 .btn:disabled {

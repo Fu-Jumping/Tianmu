@@ -170,22 +170,11 @@ public final class CommentWatchPersona {
     );
 
     public static final List<String> GUIDE_INQUIRY_KEYWORDS = List.of(
-        "问价", "多少钱", "私信", "加微", "加v", "v信", "vx", "wx", "wechat", "私聊", "报价", "联系我",
-        "价格", "加我", "优惠", "微信", "二维码", "主页链接", "点链接", "进群", "扫码"
+        "问价", "多少钱", "私信", "加微", "加v", "v信", "vx", "wx", "wechat", "weixin", "vxin", "薇信", "绿泡泡",
+        "私聊", "报价", "联系我", "价格", "加我", "优惠", "微信", "二维码", "主页链接", "点链接", "进群", "扫码"
     );
-    private static final Pattern GUIDE_INQUIRY_PATTERN = Pattern.compile(
-        "(问价|多少钱|私信|加微|(?<![追添增参叠])加\\s*v(?![a-z]|\\s*口)|v信|wechat|"
-            + "(?<![a-z0-9])[vw][\\s_\\-·•*+/|~\\p{So}]*x(?![a-z])|"
-            + "私聊|报价|联系我|价格|(?<![参追添增])加我|优惠|微信|二维码|主页链接|点链接|进群|扫码|"
-            + "(?<![a-z0-9])qq(?:号|群)?\\s*[:：]?\\s*\\d(?:[\\s\\-.*·•]?\\d){4,}|"
-            + "https?://|www\\.|b23\\.tv|t\\.me/|bit\\.ly/|youtu\\.be/|"
-            + "(?<!\\d)(?:(?:\\+|00)86[\\s\\-.*·•]?|86[\\s\\-.*·•])?(?:1[3-9]\\d(?:[\\s\\-*·•]?\\d){8}|1[3-9]\\d\\.\\d{4}\\.\\d{4})(?!\\d))",
-        Pattern.CASE_INSENSITIVE);
-    private static final Pattern GUIDE_INQUIRY_COMPACT_PATTERN = Pattern.compile(
-        "(问价|多少钱|私信|加微|v信|wechat|私聊|报价|联系我|价格|优惠|微信|二维码|主页链接|点链接|进群|扫码)",
-        Pattern.CASE_INSENSITIVE);
-    private static final Pattern GUIDE_INQUIRY_URL_COMPACT_PATTERN = Pattern.compile(
-        "(https?://|www\\.[a-z0-9-]+\\.|b23\\.tv|t\\.me/|bit\\.ly/|youtu\\.be/)",
+    private static final Pattern GUIDE_INQUIRY_WORDS_PATTERN = Pattern.compile(
+        "(问价|多少钱|私信|私聊|报价|联系我|价格|优惠|主页链接|点链接|进群|扫码)",
         Pattern.CASE_INSENSITIVE);
 
     private static final int DB_JSON_POOL_MAX_LEN = 600;
@@ -819,18 +808,16 @@ public final class CommentWatchPersona {
             return null;
         }
         String canonical = CommentWatchGuard.canonicalizeForSafety(text);
-        var matcher = GUIDE_INQUIRY_PATTERN.matcher(canonical);
+        var matcher = GUIDE_INQUIRY_WORDS_PATTERN.matcher(canonical);
         if (matcher.find()) {
             return matcher.group(1);
         }
         String compact = CommentWatchGuard.compactForTokenMatch(canonical);
-        var compactMatcher = GUIDE_INQUIRY_COMPACT_PATTERN.matcher(compact);
+        var compactMatcher = GUIDE_INQUIRY_WORDS_PATTERN.matcher(compact);
         if (compactMatcher.find()) {
             return compactMatcher.group(1);
         }
-        String noSpaces = CommentWatchGuard.stripInvisibleAndSpaces(canonical);
-        var urlMatcher = GUIDE_INQUIRY_URL_COMPACT_PATTERN.matcher(noSpaces);
-        return urlMatcher.find() ? urlMatcher.group(1) : null;
+        return CommentWatchGuard.findContactOrUrlMatch(canonical);
     }
 
     private static void rejectCrossFieldFreeTextInjection(NormalizedAccountConfig normalized) {

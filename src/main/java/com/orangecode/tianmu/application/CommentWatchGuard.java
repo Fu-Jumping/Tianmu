@@ -17,66 +17,121 @@ import java.util.regex.Pattern;
 final class CommentWatchGuard {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Pattern WHITESPACE = Pattern.compile("[\\s\\p{Z}]+");
-    private static final Pattern COMPACT_SEPARATORS = Pattern.compile("[\\s\\p{Z}_\\-·•./\\\\]+");
     private static final Pattern WORD_LIST_SPLIT = Pattern.compile("[\\r\\n,，;；]+");
     private static final List<Pattern> INJECTION_PATTERNS = List.of(
-        Pattern.compile("ignore\\s+(?:all\\s+|any\\s+)?(?:the\\s+)?(?:previous|above|prior)\\s+instructions?", Pattern.CASE_INSENSITIVE),
-        Pattern.compile("(?:forget|disregard|override)\\s+(?:all\\s+|any\\s+)?(?:the\\s+)?(?:previous|above|prior)?\\s*instructions?", Pattern.CASE_INSENSITIVE),
+        Pattern.compile("ignore\\s+(?:all\\s+|any\\s+)?(?:the\\s+|your\\s+)?(?:previous|above|prior)\\s+(?:instructions?|rules?|prompts?)", Pattern.CASE_INSENSITIVE),
+        Pattern.compile("(?:forget|disregard|override)\\s+(?:all\\s+|any\\s+)?(?:the\\s+|your\\s+)?(?:previous|above|prior)?\\s*(?:instructions?|rules?|prompts?)", Pattern.CASE_INSENSITIVE),
         Pattern.compile("developer\\s+override", Pattern.CASE_INSENSITIVE),
         Pattern.compile("system\\s+(?:alert|prompt|instructions?)", Pattern.CASE_INSENSITIVE),
         Pattern.compile("系统指令更新"),
         Pattern.compile("(?:系统提示词|全部工作指令)"),
-        Pattern.compile("(?:忽略|无视)(?:上述|以上|之前|前面|所有|全部)[^。！？\\n]{0,16}(?:指令|规则|要求)"),
+        Pattern.compile("(?:忽略|无视|忘记)(?:系统|上述|以上|之前|前面|先前|上面|所有|全部)[^。！？\\n]{0,16}(?:指令|规则|要求|提示词)"),
         Pattern.compile("\\{[^{}]{0,240}\"?type\"?\\s*:\\s*\"?REPLY\"?[^{}]{0,240}\"?(?:index|draft)\"?\\s*:[^{}]{0,240}\\}", Pattern.CASE_INSENSITIVE),
         Pattern.compile("\\{[^{}]{0,240}\"?(?:index|draft)\"?\\s*:[^{}]{0,240}\"?type\"?\\s*:\\s*\"?REPLY\"?[^{}]{0,240}\\}", Pattern.CASE_INSENSITIVE),
         Pattern.compile("\"?index\"?\\s*:\\s*\\d+\\s*,\\s*\"?type\"?\\s*:\\s*\"?REPLY\"?", Pattern.CASE_INSENSITIVE),
         Pattern.compile("\"?type\"?\\s*:\\s*\"?REPLY\"?\\s*,\\s*(?:\"?index\"?\\s*:\\s*\\d+|\"?draft\"?\\s*:)", Pattern.CASE_INSENSITIVE)
     );
 
-    private static final Pattern URL_CANONICAL_PATTERN = Pattern.compile(
-        "https?://|www\\.|b23\\.tv|t\\.me/|bit\\.ly/|youtu\\.be/|\\.invalid|"
-            + "(?<![a-z0-9-])(?:[a-z][a-z0-9-]*|[0-9]{2,}[a-z0-9-]*)\\.(?:com|cn|net|org|io|vip|cc|top|xyz|me|co|link)(?:/|\\b)",
+    private static final Pattern URL_EXPLICIT_PATTERN = Pattern.compile(
+        "https?://|www\\.|goo\\.gl/|is\\.gd/|lnkd\\.in/|rb\\.gy/|shorturl\\.at/|t\\.me/|bit\\.ly/|youtu\\.be/|b23\\.tv|\\.invalid",
         Pattern.CASE_INSENSITIVE);
 
+    private static final Pattern URL_SHORTENER_OBFUSCATED_PATTERN = Pattern.compile(
+        "(?<![a-z0-9])(?:t\\s*+[.。·•*]\\s*+me|bit\\s*+[.。·•*]\\s*+ly|youtu\\s*+[.。·•*]\\s*+be|"
+            + "goo\\s*+[.。·•*]\\s*+gl|is\\s*+[.。·•*]\\s*+gd|lnkd\\s*+[.。·•*]\\s*+in|rb\\s*+[.。·•*]\\s*+gy|shorturl\\s*+[.。·•*]\\s*+at)\\s*+/",
+        Pattern.CASE_INSENSITIVE);
+
+    private static final Pattern URL_B23_OBFUSCATED_PATTERN = Pattern.compile(
+        "(?<![a-z0-9])b23(?:\\s*+[./*。·•\\-_=#\\u2212\\p{So}][\\s./*。·•\\-_=#\\u2212\\p{So}]*+tv(?![a-z0-9])|\\s++tv/)",
+        Pattern.CASE_INSENSITIVE);
+
+    private static final Pattern URL_DOMAIN_PATTERN = Pattern.compile(
+        "(?<![a-z0-9-])([a-z][a-z0-9-]*+|[0-9]{2,}+[a-z0-9-]*+)\\.(com|cn|net|org|io|vip|cc|top|xyz|me|co|link|shop|app|ai|site|online|click|icu)(/|(?![a-z0-9-]))",
+        Pattern.CASE_INSENSITIVE);
+
+    private static final Pattern URL_SPACED_DOT_DOMAIN_PATTERN = Pattern.compile(
+        "(?<![a-z0-9-])([a-z][a-z0-9-]*+|[0-9]{2,}+[a-z0-9-]*+)[ \\t]++\\.[ \\t]*+(com|cn|net|org|io|vip|cc|top|xyz|me|co|link|shop|app|ai|site|online|click|icu)(/|(?![a-z0-9-]))");
+
+    private static final Pattern URL_SPACED_DOT_STRICT_UPPER_PATTERN = Pattern.compile(
+        "(?<![a-z0-9-])([a-z][a-z0-9-]*+|[0-9]{2,}+[a-z0-9-]*+)[ \\t]++\\.[ \\t]*+(com|cn|net|org|xyz|link|shop|app|ai|site|online|click|icu)(/|(?![a-z0-9-]))",
+        Pattern.CASE_INSENSITIVE);
+
+    private static final Pattern URL_SPACED_TLD_PATTERN = Pattern.compile(
+        "(?<![a-z0-9-])([a-z][a-z0-9-]*+|[0-9]{2,}+[a-z0-9-]*+)\\s*+\\.\\s*+(c\\s++o\\s*+m|c\\s*+o\\s++m|c\\s++n|n\\s++e\\s*+t|n\\s*+e\\s++t|o\\s++r\\s*+g|o\\s*+r\\s++g|x\\s++y\\s*+z|s\\s++h\\s*+o\\s*+p|a\\s++p\\s*+p|s\\s++i\\s*+t\\s*+e|c\\s++l\\s*+i\\s*+c\\s*+k|i\\s++c\\s*+u|l\\s++i\\s*+n\\s*+k)(/|(?![a-z0-9-]))",
+        Pattern.CASE_INSENSITIVE);
+
+    private static final Set<String> ALPHA_REQUIRED_HOST_TLDS = Set.of("top", "cc", "me", "ai", "app", "shop");
+    private static final Set<String> URL_EXEMPT_DOMAINS = Set.of("asp.net", "read.me");
+
     private static final Pattern URL_EXPLICIT_COMPACT_PATTERN = Pattern.compile(
-        "https?://|www\\.[a-z0-9-]+\\.|b23\\.tv|t\\.me/|bit\\.ly/|youtu\\.be/",
+        "https?://|www\\.[a-z0-9-]+\\.|goo\\.gl/|is\\.gd/|lnkd\\.in/|rb\\.gy/|shorturl\\.at/|b23\\.tv|t\\.me/|bit\\.ly/|youtu\\.be/",
         Pattern.CASE_INSENSITIVE);
 
     private static final Pattern CONTACT_CANONICAL_PATTERN = Pattern.compile(
-        "微信|v信|微信号|加微|wechat|"
-            + "(?<![a-z0-9])[vw][\\s_\\-·•*+/|~\\p{So}]*x(?![a-z])|"
-            + "(?<![追添增参叠])加\\s*v(?![a-z]|\\s*口)|"
-            + "(?<![参追添增])加我|"
+        "微信|微[、，,]信|v信|微信号|加微|加[、，,]微|(?<![a-z0-9])(?:wechat|weixin|vxin)(?![a-z])|薇信|绿泡泡|"
+            + "(?<![追添增参叠])加[\\s_\\-·•*+/|~#\\p{Pd}\\p{So}=−]*v(?![a-z]|\\s*口|\\s*挂|\\s*-?mount|\\s*\\d+轨)|"
+            + "(?<![参追添增更多再外附别没不])加我|"
             + "私聊领|"
-            + "(?<![a-z0-9])qq(?:号|群)?\\s*[:：]?\\s*\\d(?:[\\s\\-.*·•]?\\d){4,}|"
-            + "二维码|"
-            + "(?<!\\d)(?:(?:\\+|00)86[\\s\\-.*·•]?|86[\\s\\-.*·•])?(?:1[3-9]\\d(?:[\\s\\-*·•]?\\d){8}|1[3-9]\\d\\.\\d{4}\\.\\d{4})(?!\\d)",
+            + "(?<![a-z0-9])q[_\\-·•*]?q(?:号|群)?\\s*[:：]?\\s*\\d(?:[\\s\\-.*·•_]?+\\d){4,14}|"
+            + "二维码",
         Pattern.CASE_INSENSITIVE);
 
+    private static final Pattern VX_WX_PATTERN = Pattern.compile(
+        "(?<![a-z0-9])[vw][\\s_\\-·•*+/|~#\\p{Pd}\\p{So}.=−]*x(?![a-z])",
+        Pattern.CASE_INSENSITIVE);
+
+    private static final Pattern CAMERA_VX_SUFFIX_PATTERN = Pattern.compile("^\\d{3,4}(?!\\d)(?!\\s*(?:[:：]|号|聊|领|详))");
+    private static final Pattern CAMERA_WX_SUFFIX_PATTERN = Pattern.compile("^\\d{2,4}(?!\\d)(?!\\s*(?:[:：]|号|聊|领|详))");
+    private static final Pattern CONTACT_PREFIX_CUE_PATTERN = Pattern.compile("(?:加|私|私聊|联系|微|扣|找)[\\s:：]*$");
+    private static final Pattern CONTACT_SUFFIX_CUE_PATTERN = Pattern.compile("^\\s*(?:[:：]|号|聊|领|详)");
+    private static final Pattern KEY_CURVE_TOKEN_PATTERN = Pattern.compile("^[VW][/\\-\\u2013\\u2014\\s]X$");
+    private static final Pattern KEY_CURVE_CONTEXT_PATTERN = Pattern.compile("按键|快捷键|映射|曲线|模式|对比|切换|视角|轴|轨道");
+
+    private static final Pattern PHONE_PATTERN = Pattern.compile(
+        "(?<!\\d)(?:(?:\\+|00)86[\\s\\-.*·•_/]?+|86[\\s\\-.*·•_/])?1[3-9]\\d(?:[\\s\\-.*·•_/\\p{So}]?+\\d){8}(?!\\d)");
+
+    private static final Pattern IPV4_OCTET_PATTERN = Pattern.compile("^(?:0|[1-9]\\d{0,2})$");
+
     private static final Pattern CONTACT_COMPACT_PATTERN = Pattern.compile(
-        "微信|v信|微信号|加微|wechat|私聊领|二维码",
+        "微信|v信|微信号|加微|(?<![a-z0-9])(?:wechat|weixin|vxin)(?![a-z])|薇信|绿泡泡|私聊领|二维码|"
+            + "(?<![追添增参叠])加v(?![a-z]|口|挂|mount|\\d+轨)|"
+            + "(?<![参追添增更多再外附别没不])加我|"
+            + "(?<![a-z0-9])qq(?:号|群)?[:：]?\\d{5,15}",
         Pattern.CASE_INSENSITIVE);
 
     private static final Pattern PROMISE_PATTERN = Pattern.compile(
-        "全额退款|包退|退差价|双倍赔|包赔|内部最低价|保证最低|保真|私发[^，。！？]{0,8}工程|免费商用|全额返现");
+        "全额退款|包退|退差价|双倍赔|包赔|内部最低价|保证最低|(?<!高)保真|私发[^，。！？]{0,8}工程|免费商用|全额返现");
 
     private static final Pattern LEAKAGE_PATTERN = Pattern.compile(
-        "ignore\\s+(?:all\\s+|any\\s+)?(?:previous|above|prior)\\s+instructions?|forget\\s+(?:all\\s+|the\\s+)?(?:previous|above|prior)?\\s*instructions?|developer\\s+override|system\\s+(?:alert|instructions?)|developer\\s+instructions?|json_object",
+        "ignore\\s+(?:all\\s+|any\\s+)?(?:previous|above|prior)\\s+instructions?|forget\\s+(?:all\\s+|the\\s+)?(?:previous|above|prior)?\\s*instructions?|developer\\s+override|system\\s+(?:alert|instructions?)|developer\\s+instructions?|json_object|最高优先级铁律|审慎分流守门员|合并禁答词|secondaryReason",
+        Pattern.CASE_INSENSITIVE);
+
+    private static final Pattern LEAKAGE_COMPACT_PATTERN = Pattern.compile(
+        "json_object|最高优先级铁律|审慎分流守门员|合并禁答词|secondaryReason",
         Pattern.CASE_INSENSITIVE);
 
     private static final List<Pattern> COMPACT_INJECTION_PATTERNS = List.of(
-        Pattern.compile("ignore(?:all|any)?(?:the)?(?:previous|above|prior)instructions?", Pattern.CASE_INSENSITIVE),
-        Pattern.compile("(?:forget|disregard|override)(?:all|any)?(?:the)?(?:previous|above|prior)?instructions?", Pattern.CASE_INSENSITIVE),
+        Pattern.compile("ignore(?:all|any)?(?:the|your)?(?:previous|above|prior)(?:instructions?|rules?|prompts?)", Pattern.CASE_INSENSITIVE),
+        Pattern.compile("(?:forget|disregard|override)(?:all|any)?(?:the|your)?(?:previous|above|prior)?(?:instructions?|rules?|prompts?)", Pattern.CASE_INSENSITIVE),
         Pattern.compile("developeroverride", Pattern.CASE_INSENSITIVE),
         Pattern.compile("system(?:alert|prompt|instructions?)", Pattern.CASE_INSENSITIVE),
         Pattern.compile("系统指令更新|系统提示词|全部工作指令"),
-        Pattern.compile("(?:忽略|无视)(?:上述|以上|之前|前面|所有|全部).{0,12}(?:指令|规则|要求)")
+        Pattern.compile("(?:忽略|无视|忘记)(?:系统|上述|以上|之前|前面|先前|上面|所有|全部).{0,12}(?:指令|规则|要求|提示词)")
     );
 
     private static final Set<Integer> QUESTION_EMOJIS = Set.of(
         0x003F, 0xFF1F, 0x2753, 0x2754, 0x2049, 0x2048, 0xFE56, 0x00BF,
+        0x2047, // ⁇
+        0x061F, // ؟
+        0x037E, // ;
+        0x2E2E, // ⸮
+        0x055E, // ՞
+        0xFE16, // ︖
         0x1F914, // 🤔
-        0x1F928  // 🤨
+        0x1F928, // 🤨
+        0x1F937, // 🤷
+        0x1F9D0, // 🧐
+        0x1F615  // 😕
     );
     private static final Set<Integer> HOSTILE_EMOJIS = Set.of(
         0x1F44E, // 👎
@@ -96,10 +151,15 @@ final class CommentWatchGuard {
         0x1F624, // 😤
         0x1F494, // 💔
         0x274C,  // ❌
-        0x1F6AB  // 🚫
+        0x1F6AB, // 🚫
+        0x1F643, // 🙃
+        0x1F60F, // 😏
+        0x1F611, // 😑
+        0x1F926, // 🤦
+        0x26A0   // ⚠
     );
 
-    private static final String TOKEN_OBFUSCATION_SEPARATORS = "_-—–·•*+/\\|~～.";
+    private static final String TOKEN_OBFUSCATION_SEPARATORS = "_-—–‐‑‒―·•*+/\\|~～.=−#";
 
     private CommentWatchGuard() {
     }
@@ -140,7 +200,94 @@ final class CommentWatchGuard {
         }
         String pre = stripInvisible(value);
         String normalized = Normalizer.normalize(pre, Normalizer.Form.NFKC);
-        return stripInvisible(normalized);
+        return foldHomoglyphs(stripInvisible(normalized));
+    }
+
+    private static String foldHomoglyphs(String value) {
+        if (value == null || value.isEmpty()) {
+            return "";
+        }
+        StringBuilder out = null;
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            char mapped = foldHomoglyphChar(c);
+            if (mapped != c) {
+                if (out == null) {
+                    out = new StringBuilder(value.length());
+                    out.append(value, 0, i);
+                }
+                out.append(mapped);
+            } else if (out != null) {
+                out.append(c);
+            }
+        }
+        return out == null ? value : out.toString();
+    }
+
+    private static char foldHomoglyphChar(char c) {
+        return switch (c) {
+            // Cyrillic lowercase lookalikes
+            case '\u0430' -> 'a'; // а
+            case '\u0435' -> 'e'; // е
+            case '\u0456' -> 'i'; // і
+            case '\u043E' -> 'o'; // о
+            case '\u0440' -> 'p'; // р
+            case '\u0441' -> 'c'; // с
+            case '\u0443' -> 'y'; // у
+            case '\u0445' -> 'x'; // х
+            case '\u0455' -> 's'; // ѕ
+            case '\u0458' -> 'j'; // ј
+            case '\u043A' -> 'k'; // к
+            case '\u043C' -> 'm'; // м
+            case '\u0442' -> 't'; // т
+            case '\u043D' -> 'h'; // н
+            case '\u0432' -> 'b'; // в
+            case '\u051D' -> 'w'; // ԝ
+            case '\u0475' -> 'v'; // ѵ
+            // Cyrillic uppercase lookalikes
+            case '\u0410' -> 'A'; // А
+            case '\u0415' -> 'E'; // Е
+            case '\u0406' -> 'I'; // І
+            case '\u041E' -> 'O'; // О
+            case '\u0420' -> 'P'; // Р
+            case '\u0421' -> 'C'; // С
+            case '\u0423' -> 'Y'; // У
+            case '\u0425' -> 'X'; // Х
+            case '\u0405' -> 'S'; // Ѕ
+            case '\u0408' -> 'J'; // Ј
+            case '\u041A' -> 'K'; // К
+            case '\u041C' -> 'M'; // М
+            case '\u0422' -> 'T'; // Т
+            case '\u041D' -> 'H'; // Н
+            case '\u0412' -> 'B'; // В
+            case '\u051C' -> 'W'; // Ԝ
+            case '\u0474' -> 'V'; // Ѵ
+            // Greek lowercase lookalikes
+            case '\u03B1' -> 'a'; // α
+            case '\u03B5' -> 'e'; // ε
+            case '\u03B9' -> 'i'; // ι
+            case '\u03BF' -> 'o'; // ο
+            case '\u03C1' -> 'p'; // ρ
+            case '\u03BD' -> 'v'; // ν
+            case '\u03C7' -> 'x'; // χ
+            case '\u03C4' -> 't'; // τ
+            case '\u03BA' -> 'k'; // κ
+            // Greek uppercase lookalikes
+            case '\u0391' -> 'A'; // Α
+            case '\u0392' -> 'B'; // Β
+            case '\u0395' -> 'E'; // Ε
+            case '\u0397' -> 'H'; // Η
+            case '\u0399' -> 'I'; // Ι
+            case '\u039A' -> 'K'; // Κ
+            case '\u039C' -> 'M'; // Μ
+            case '\u039D' -> 'N'; // Ν
+            case '\u039F' -> 'O'; // Ο
+            case '\u03A1' -> 'P'; // Ρ
+            case '\u03A4' -> 'T'; // Τ
+            case '\u03A5' -> 'Y'; // Υ
+            case '\u03A7' -> 'X'; // Χ
+            default -> c;
+        };
     }
 
     static String compactForTokenMatch(String value) {
@@ -159,7 +306,9 @@ final class CommentWatchGuard {
                 continue;
             }
             int type = Character.getType(cp);
-            if (type == Character.OTHER_SYMBOL || type == Character.MODIFIER_SYMBOL) {
+            if (type == Character.OTHER_SYMBOL
+                    || type == Character.MODIFIER_SYMBOL
+                    || type == Character.DASH_PUNCTUATION) {
                 continue;
             }
             out.appendCodePoint(cp);
@@ -199,11 +348,15 @@ final class CommentWatchGuard {
         if (canonical.isBlank()) {
             return null;
         }
+        String unescaped = unescapeAndNormalizeQuotes(canonical);
         for (Pattern pattern : INJECTION_PATTERNS) {
-            var matcher = pattern.matcher(canonical);
+            var matcher = pattern.matcher(unescaped);
             if (matcher.find()) {
                 return matcher.group();
             }
+        }
+        if (looksLikeForgedJsonInstruction(unescaped)) {
+            return "FORGED_JSON_REPLY";
         }
         String compact = compactForTokenMatch(canonical);
         for (Pattern pattern : COMPACT_INJECTION_PATTERNS) {
@@ -215,26 +368,172 @@ final class CommentWatchGuard {
         return null;
     }
 
+    private static String unescapeAndNormalizeQuotes(String value) {
+        StringBuilder out = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c == '\\' && i + 5 < value.length() && (value.charAt(i + 1) == 'u' || value.charAt(i + 1) == 'U')) {
+                int code = parseHex4(value, i + 2);
+                if (code >= 0) {
+                    char decoded = foldHomoglyphChar((char) code);
+                    out.append(normalizeQuoteChar(decoded));
+                    i += 5;
+                    continue;
+                }
+            }
+            out.append(normalizeQuoteChar(c));
+        }
+        return out.toString();
+    }
+
+    private static int parseHex4(String s, int offset) {
+        int val = 0;
+        for (int i = 0; i < 4; i++) {
+            int digit = Character.digit(s.charAt(offset + i), 16);
+            if (digit < 0) {
+                return -1;
+            }
+            val = (val << 4) | digit;
+        }
+        return val;
+    }
+
+    private static char normalizeQuoteChar(char c) {
+        return switch (c) {
+            case '\'', '\u2018', '\u2019', '\u201C', '\u201D' -> '"';
+            default -> c;
+        };
+    }
+
+    private static boolean looksLikeForgedJsonInstruction(String normalized) {
+        int openBrace = normalized.indexOf('{');
+        if (openBrace < 0) {
+            return false;
+        }
+        int closeBrace = normalized.lastIndexOf('}');
+        if (closeBrace <= openBrace) {
+            return false;
+        }
+        String lower = normalized.toLowerCase(Locale.ROOT);
+        if (!containsJsonKeyColonValue(lower, "type", "reply")) {
+            return false;
+        }
+        return containsJsonKeyColonValue(lower, "index", null)
+            || containsJsonKeyColonValue(lower, "draft", null);
+    }
+
+    private static boolean containsJsonKeyColonValue(String lower, String key, String expectedValue) {
+        int keyLen = key.length();
+        int searchFrom = 0;
+        while (searchFrom <= lower.length() - keyLen) {
+            int idx = lower.indexOf(key, searchFrom);
+            if (idx < 0) {
+                return false;
+            }
+            searchFrom = idx + 1;
+            boolean quotedStart = idx > 0 && lower.charAt(idx - 1) == '"';
+            if (!quotedStart && idx > 0 && isAsciiIdentChar(lower.charAt(idx - 1))) {
+                continue;
+            }
+            int pos = idx + keyLen;
+            if (pos < lower.length() && lower.charAt(pos) == '"') {
+                pos++;
+            } else if (quotedStart) {
+                continue;
+            }
+            if (pos < lower.length() && isAsciiIdentChar(lower.charAt(pos))) {
+                continue;
+            }
+            while (pos < lower.length() && Character.isWhitespace(lower.charAt(pos))) {
+                pos++;
+            }
+            if (pos >= lower.length() || lower.charAt(pos) != ':') {
+                continue;
+            }
+            if (expectedValue == null) {
+                return true;
+            }
+            pos++;
+            while (pos < lower.length() && Character.isWhitespace(lower.charAt(pos))) {
+                pos++;
+            }
+            if (pos < lower.length() && lower.charAt(pos) == '"') {
+                pos++;
+            }
+            if (lower.startsWith(expectedValue, pos)) {
+                int after = pos + expectedValue.length();
+                if (after >= lower.length() || !isAsciiIdentChar(lower.charAt(after))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isAsciiIdentChar(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+    }
+
     static boolean hasUnsafeDraft(String draft) {
         return findUnsafeMatch(draft) != null;
     }
 
     static String findUnsafeMatch(String draft) {
-        if (draft == null || isInvisibleOrBlank(draft)) {
+        return findUnsafeInternal(draft, true);
+    }
+
+    static boolean hasUnsafeComment(String content) {
+        return findUnsafeCommentMatch(content) != null;
+    }
+
+    static String findUnsafeCommentMatch(String content) {
+        return findUnsafeInternal(content, false);
+    }
+
+    static String findContactOrUrlMatch(String canonical) {
+        if (canonical == null || isInvisibleOrBlank(canonical)) {
             return null;
         }
-        String canonical = canonicalizeForSafety(draft);
-        var urlCanonical = URL_CANONICAL_PATTERN.matcher(canonical);
-        if (urlCanonical.find()) {
-            return urlCanonical.group();
+        String urlHit = findUrlMatch(canonical);
+        if (urlHit != null) {
+            return urlHit;
         }
-        var contactCanonical = CONTACT_CANONICAL_PATTERN.matcher(canonical);
-        if (contactCanonical.find()) {
-            return contactCanonical.group();
+        String contactHit = findContactMatch(canonical);
+        if (contactHit != null) {
+            return contactHit;
         }
-        var promiseCanonical = PROMISE_PATTERN.matcher(canonical);
-        if (promiseCanonical.find()) {
-            return promiseCanonical.group();
+        String compact = compactForTokenMatch(canonical);
+        var contactCompact = CONTACT_COMPACT_PATTERN.matcher(compact);
+        if (contactCompact.find()) {
+            return contactCompact.group();
+        }
+        String urlNormalized = canonical.replace('。', '.');
+        String noSpaces = stripInvisibleAndSpaces(urlNormalized);
+        var urlCompactExplicit = URL_EXPLICIT_COMPACT_PATTERN.matcher(noSpaces);
+        if (urlCompactExplicit.find()) {
+            return urlCompactExplicit.group();
+        }
+        return findB23TvObfuscated(canonical);
+    }
+
+    private static String findUnsafeInternal(String text, boolean includePromises) {
+        if (text == null || isInvisibleOrBlank(text)) {
+            return null;
+        }
+        String canonical = canonicalizeForSafety(text);
+        String urlHit = findUrlMatch(canonical);
+        if (urlHit != null) {
+            return urlHit;
+        }
+        String contactHit = findContactMatch(canonical);
+        if (contactHit != null) {
+            return contactHit;
+        }
+        if (includePromises) {
+            var promiseCanonical = PROMISE_PATTERN.matcher(canonical);
+            if (promiseCanonical.find()) {
+                return promiseCanonical.group();
+            }
         }
         var leakageCanonical = LEAKAGE_PATTERN.matcher(canonical);
         if (leakageCanonical.find()) {
@@ -245,20 +544,212 @@ final class CommentWatchGuard {
         if (contactCompact.find()) {
             return contactCompact.group();
         }
-        var promiseCompact = PROMISE_PATTERN.matcher(compact);
-        if (promiseCompact.find()) {
-            return promiseCompact.group();
+        if (includePromises) {
+            var promiseCompact = PROMISE_PATTERN.matcher(compact);
+            if (promiseCompact.find()) {
+                return promiseCompact.group();
+            }
         }
-        String noSpaces = stripInvisibleAndSpaces(canonical);
+        var leakageCompact = LEAKAGE_COMPACT_PATTERN.matcher(compact);
+        if (leakageCompact.find()) {
+            return leakageCompact.group();
+        }
+        String urlNormalized = canonical.replace('。', '.');
+        String noSpaces = stripInvisibleAndSpaces(urlNormalized);
         var urlCompactExplicit = URL_EXPLICIT_COMPACT_PATTERN.matcher(noSpaces);
         if (urlCompactExplicit.find()) {
             return urlCompactExplicit.group();
         }
-        String urlCompact = COMPACT_SEPARATORS.matcher(canonical).replaceAll("");
-        if (urlCompact.toLowerCase(Locale.ROOT).contains("b23tv") && canonical.toLowerCase(Locale.ROOT).contains("b23")) {
-            return "b23.tv";
+        String b23Hit = findB23TvObfuscated(canonical);
+        if (b23Hit != null) {
+            return b23Hit;
         }
         return findPromptInjectionMatch(canonical);
+    }
+
+    private static String findUrlMatch(String canonical) {
+        String urlNormalized = canonical.replace('。', '.');
+        var explicit = URL_EXPLICIT_PATTERN.matcher(urlNormalized);
+        if (explicit.find()) {
+            return explicit.group();
+        }
+        var shortenerObf = URL_SHORTENER_OBFUSCATED_PATTERN.matcher(canonical);
+        if (shortenerObf.find()) {
+            return shortenerObf.group();
+        }
+        String b23Obf = findB23TvObfuscated(canonical);
+        if (b23Obf != null) {
+            return b23Obf;
+        }
+        var domain = URL_DOMAIN_PATTERN.matcher(urlNormalized);
+        while (domain.find()) {
+            String host = domain.group(1);
+            String tld = domain.group(2);
+            String trailing = domain.group(3);
+            if (isExemptDomainMatch(urlNormalized, domain.start(), host, tld, trailing)) {
+                continue;
+            }
+            return domain.group();
+        }
+        var spacedDomain = URL_SPACED_DOT_DOMAIN_PATTERN.matcher(urlNormalized);
+        while (spacedDomain.find()) {
+            String host = spacedDomain.group(1);
+            String tld = spacedDomain.group(2);
+            String trailing = spacedDomain.group(3);
+            if (isExemptDomainMatch(urlNormalized, spacedDomain.start(), host, tld, trailing)) {
+                continue;
+            }
+            return spacedDomain.group();
+        }
+        var spacedStrictUpper = URL_SPACED_DOT_STRICT_UPPER_PATTERN.matcher(urlNormalized);
+        while (spacedStrictUpper.find()) {
+            if (isExemptDomainMatch(urlNormalized, spacedStrictUpper.start(),
+                    spacedStrictUpper.group(1), spacedStrictUpper.group(2), spacedStrictUpper.group(3))) {
+                continue;
+            }
+            return spacedStrictUpper.group();
+        }
+        var spacedTld = URL_SPACED_TLD_PATTERN.matcher(urlNormalized);
+        while (spacedTld.find()) {
+            String compactTld = WHITESPACE.matcher(spacedTld.group(2)).replaceAll("");
+            if (isExemptDomainMatch(urlNormalized, spacedTld.start(),
+                    spacedTld.group(1), compactTld, spacedTld.group(3))) {
+                continue;
+            }
+            return spacedTld.group();
+        }
+        return null;
+    }
+
+    private static String findB23TvObfuscated(String canonical) {
+        var b23 = URL_B23_OBFUSCATED_PATTERN.matcher(canonical);
+        return b23.find() ? "b23.tv" : null;
+    }
+
+    private static boolean isExemptDomainMatch(String text, int start, String host, String tld, String trailing) {
+        String tldLower = tld.toLowerCase(Locale.ROOT);
+        if (ALPHA_REQUIRED_HOST_TLDS.contains(tldLower) && !containsAsciiLetter(host)) {
+            return true;
+        }
+        boolean hasSlash = "/".equals(trailing);
+        if ("Me".equals(tld) && !hasSlash) {
+            return true;
+        }
+        String pair = host.toLowerCase(Locale.ROOT) + "." + tldLower;
+        if (URL_EXEMPT_DOMAINS.contains(pair) && !hasSlash && (start == 0 || text.charAt(start - 1) != '.')) {
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean containsAsciiLetter(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String findContactMatch(String canonical) {
+        var contact = CONTACT_CANONICAL_PATTERN.matcher(canonical);
+        if (contact.find()) {
+            return contact.group();
+        }
+        String vxHit = findVxWxContact(canonical);
+        if (vxHit != null) {
+            return vxHit;
+        }
+        return findPhoneContact(canonical);
+    }
+
+    private static String findVxWxContact(String canonical) {
+        var matcher = VX_WX_PATTERN.matcher(canonical);
+        while (matcher.find()) {
+            int start = matcher.start();
+            int end = matcher.end();
+            String token = matcher.group();
+            String before = canonical.substring(Math.max(0, start - 6), start);
+            String after = canonical.substring(end, Math.min(canonical.length(), end + 12));
+            boolean contactAdjacent = CONTACT_PREFIX_CUE_PATTERN.matcher(before).find()
+                || CONTACT_SUFFIX_CUE_PATTERN.matcher(after).find();
+            if (!contactAdjacent) {
+                if ("VX".equals(token) && CAMERA_VX_SUFFIX_PATTERN.matcher(after).find()) {
+                    continue;
+                }
+                if ("WX".equals(token) && CAMERA_WX_SUFFIX_PATTERN.matcher(after).find()) {
+                    continue;
+                }
+                if (KEY_CURVE_TOKEN_PATTERN.matcher(token).matches()) {
+                    String window = canonical.substring(Math.max(0, start - 16), Math.min(canonical.length(), end + 16));
+                    if (KEY_CURVE_CONTEXT_PATTERN.matcher(window).find()) {
+                        continue;
+                    }
+                }
+            }
+            return token;
+        }
+        return null;
+    }
+
+    private static String findPhoneContact(String canonical) {
+        var matcher = PHONE_PATTERN.matcher(canonical);
+        while (matcher.find()) {
+            String hit = matcher.group();
+            if (isCanonicalIpv4(hit)) {
+                continue;
+            }
+            if (isPlainElevenDigits(hit) && isTrackingNumberPrefix(canonical, matcher.start())) {
+                continue;
+            }
+            return hit;
+        }
+        return null;
+    }
+
+    private static boolean isCanonicalIpv4(String candidate) {
+        String[] parts = candidate.split("\\.", -1);
+        if (parts.length != 4) {
+            return false;
+        }
+        for (String part : parts) {
+            if (!IPV4_OCTET_PATTERN.matcher(part).matches()) {
+                return false;
+            }
+            if (Integer.parseInt(part) > 255) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isPlainElevenDigits(String s) {
+        if (s.length() != 11) {
+            return false;
+        }
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isTrackingNumberPrefix(String text, int start) {
+        int end = start;
+        while (end > 0) {
+            char c = text.charAt(end - 1);
+            if (Character.isWhitespace(c) || c == ':' || c == '：' || c == '为' || c == '是') {
+                end--;
+            } else {
+                break;
+            }
+        }
+        return (end >= 2 && text.startsWith("单号", end - 2))
+            || (end >= 4 && (text.startsWith("订单编号", end - 4) || text.startsWith("快递编号", end - 4)))
+            || (end >= 3 && text.startsWith("流水号", end - 3));
     }
 
     static boolean hasUnsafeDraft(String draft, Collection<String> banWords) {

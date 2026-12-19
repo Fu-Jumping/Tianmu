@@ -90,12 +90,17 @@ public final class CommentWatchFastPath {
         "惊喜", "星星眼", "加油", "ok", "耶", "抱拳", "玫瑰", "爱心"
     );
 
+    private static final List<String> AT_MENTION_BLOCKED_TERMS = List.of(
+        "求", "教", "问", "逃", "跑", "笑", "离谱", "尴尬", "假", "水", "骗", "抄", "糊", "烂", "坑", "雷", "吐",
+        "fake", "scam", "trash", "bad", "help", "how", "why", "what"
+    );
+
     private static final Pattern AT_MENTION_PATTERN =
         Pattern.compile("(?:^|(?<=[\\s\\p{Z}，,。.！!？?：:；;、~～()（）【】]))@[^\\s@，,。.！!？?：:；;、~～()（）【】\\[\\]]{1,16}");
     private static final Pattern BRACKET_EMOTE_PATTERN =
         Pattern.compile("\\[([^\\[\\]\\r\\n\\s，,。.！!？?：:；;]{1,8})\\]");
     private static final Pattern PUNCTUATION_AND_SPACE =
-        Pattern.compile("[\\s\\p{Z}\\p{P}~～]+");
+        Pattern.compile("[\\s\\p{Z}~～!！。.,，、:：;；()（）\\[\\]【】{}《》〈〉「」『』\"'“”‘’…·—–\\-_]+");
 
     private static final String PRAISE_STRIP_CHARS = "~～!！.。…·,，、/（）()";
 
@@ -168,7 +173,7 @@ public final class CommentWatchFastPath {
             }
         }
         return CommentWatchGuard.isPromptInjectionAttempt(content)
-            || CommentWatchGuard.hasUnsafeDraft(content)
+            || CommentWatchGuard.hasUnsafeComment(content)
             || CommentWatchGuard.containsBanWord(content, banWords);
     }
 
@@ -205,9 +210,16 @@ public final class CommentWatchFastPath {
         int mentionCount = 0;
         while (matcher.find()) {
             mentionCount++;
+            String mention = matcher.group();
             // Reject any overlong @mention (> 8 chars) that may fuse handle + substantive sentence.
-            if (matcher.group().length() > 8) {
+            if (mention.length() > 8) {
                 return false;
+            }
+            String handleLower = mention.substring(1).toLowerCase(Locale.ROOT);
+            for (String blocked : AT_MENTION_BLOCKED_TERMS) {
+                if (handleLower.contains(blocked)) {
+                    return false;
+                }
             }
         }
         if (mentionCount == 0) {

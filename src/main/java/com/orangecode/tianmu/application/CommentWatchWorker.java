@@ -65,7 +65,7 @@ public class CommentWatchWorker {
                             watch.process(video, claimedBatch, result.suggestions());
                         }
                     }
-                } catch (RuntimeException e) {
+                } catch (RuntimeException | StackOverflowError e) {
                     log.warn("comment_watch_batch_failed videoId={}", video, e);
                     try {
                         if (claimedBatch != null) {

@@ -134,6 +134,12 @@ public class CommentWatchController {
         return ResultUtils.success(watch.retry(actor, videoId, commentId, reply.text()));
     }
 
+    @PostMapping("/videos/{videoId}/comment-watch/items/{commentId}/archive")
+    public BaseResponse<Boolean> archive(@PathVariable long videoId, @PathVariable long commentId) {
+        watch.archivePlayerReplied(user.requireUserId(), videoId, commentId);
+        return ResultUtils.success(true);
+    }
+
     @GetMapping("/comment-watch/adoption-summary")
     public ResponseEntity<BaseResponse<CommentWatch.AdoptionSummary>> adoptionSummary(
             @RequestParam(required = false) String videoId,
