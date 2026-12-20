@@ -643,15 +643,16 @@ class CommentWatchTest {
         processPending();
 
         // Batch approve 401 (with edited text) and 402
-        watch.batchApprove(1, 10, java.util.List.of(
+        var approveRes = watch.batchApprove(1, 10, java.util.List.of(
             new CommentWatch.BatchApproveInput("401", "我改过的专属文案"),
             new CommentWatch.BatchApproveInput("402", "谢谢支持")));
         // Simulate 402 already delivered at 10s boundary
         db.update("UPDATE comment_watch_item SET state='SENT' WHERE comment_id=402");
 
-        var undoApprove = watch.batchUndo(1, 10, java.util.List.of("401", "402"), "approve");
+        var undoApprove = watch.batchUndo(1, 10, java.util.List.of("401", "402"), "approve", approveRes.batchKey());
         assertEquals(1, undoApprove.revertedCount());
         assertEquals(1, undoApprove.alreadySentCount());
+        assertEquals(0, undoApprove.skippedCount());
         // 401 is back in REVIEW with approvedText PRESERVED and sendAfter cleared (PRD Scenario 4)
         var reverted401 = item(401);
         assertEquals("REVIEW", reverted401.state());
@@ -659,23 +660,211 @@ class CommentWatchTest {
         assertNull(reverted401.sendAfter());
 
         // Repeating undo on an already reverted item does not increment reverted or alreadySent
-        var repeatUndo = watch.batchUndo(1, 10, java.util.List.of("401"), "approve");
+        var repeatUndo = watch.batchUndo(1, 10, java.util.List.of("401"), "approve", approveRes.batchKey());
         assertEquals(0, repeatUndo.revertedCount());
         assertEquals(0, repeatUndo.alreadySentCount());
+        assertEquals(1, repeatUndo.skippedCount());
 
         // Batch dismiss 403 (FAILED with 3 attempts) and 404 (REVIEW), then undo dismiss
         watch.approve(1, 10, 403, "感谢");
         db.update("UPDATE comment_watch_item SET state='FAILED',send_attempts=3 WHERE comment_id=403");
         var dismissRes = watch.batchDismiss(1, 10, java.util.List.of("403", "404"));
         assertEquals(2, dismissRes.dismissedCount());
+        assertNotNull(dismissRes.batchKey());
         assertEquals("DISMISSED", item(403).state());
         assertEquals("DISMISSED", item(404).state());
 
-        var undoDismiss = watch.batchUndo(1, 10, java.util.List.of("403", "404"), "dismiss");
+        var undoDismiss = watch.batchUndo(1, 10, java.util.List.of("403", "404"), "dismiss", dismissRes.batchKey());
         assertEquals(2, undoDismiss.revertedCount());
         assertEquals(0, undoDismiss.alreadySentCount());
+        assertEquals(0, undoDismiss.skippedCount());
         assertEquals("FAILED", item(403).state());
         assertEquals("REVIEW", item(404).state());
+    }
+
+    @Test
+    void staleUndoRequestCannotRevertNewApproveSingleApproveOrNewDismiss() {
+        watch.setEnabled(1, 10, true);
+        post(601, 2, "谢谢分享！");
+        post(602, 2, "感谢分享！");
+        post(603, 2, "需要人工处理");
+        post(604, 2, "再次人工处理");
+        processPending();
+
+        // Missing or invalid batchKey must be rejected
+        assertThrows(BusinessException.class,
+            () -> watch.batchUndo(1, 10, java.util.List.of("601"), "approve", null));
+        assertThrows(BusinessException.class,
+            () -> watch.batchUndo(1, 10, java.util.List.of("601"), "approve", "bad-token"));
+
+        // Approve batch A -> undo A -> re-approve batch B -> replay undo A must NOT revert B
+        var batchA = watch.batchApprove(1, 10, java.util.List.of(
+            new CommentWatch.BatchApproveInput("601", "批次A文案")));
+        assertEquals(1, watch.batchUndo(1, 10, java.util.List.of("601"), "approve", batchA.batchKey()).revertedCount());
+        var batchB = watch.batchApprove(1, 10, java.util.List.of(
+            new CommentWatch.BatchApproveInput("601", "批次B文案")));
+        assertNotEquals(batchA.batchKey(), batchB.batchKey());
+        var staleReplay = watch.batchUndo(1, 10, java.util.List.of("601"), "approve", batchA.batchKey());
+        assertEquals(0, staleReplay.revertedCount());
+        assertEquals(1, staleReplay.skippedCount());
+        assertEquals("APPROVED", item(601).state());
+        assertEquals("批次B文案", item(601).approvedText());
+
+        // Single approve must NOT be reverted by old batch undo token
+        assertEquals(1, watch.batchUndo(1, 10, java.util.List.of("601"), "approve", batchB.batchKey()).revertedCount());
+        watch.approve(1, 10, 601, "单条确认发送");
+        var undoSingle = watch.batchUndo(1, 10, java.util.List.of("601"), "approve", batchB.batchKey());
+        assertEquals(0, undoSingle.revertedCount());
+        assertEquals(1, undoSingle.skippedCount());
+        assertEquals("APPROVED", item(601).state());
+
+        // Expired approve batch (>10s) must NOT be reverted even with matching batchKey
+        var batchExp = watch.batchApprove(1, 10, java.util.List.of(
+            new CommentWatch.BatchApproveInput("602", "超时批次")));
+        var expiredTime = LocalDateTime.now(ZoneOffset.UTC).minusSeconds(1).truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        db.update("UPDATE comment_watch_item SET send_after=? WHERE comment_id=602", expiredTime);
+        String expiredKey = expiredTime.toInstant(ZoneOffset.UTC).toString();
+        var expiredUndo = watch.batchUndo(1, 10, java.util.List.of("602"), "approve", expiredKey);
+        assertEquals(0, expiredUndo.revertedCount());
+        assertEquals(1, expiredUndo.skippedCount());
+        assertEquals("APPROVED", item(602).state());
+        assertEquals(0, watch.batchUndo(1, 10, java.util.List.of("602"), "approve", batchExp.batchKey()).revertedCount());
+
+        // Dismiss A -> undo A -> dismiss B -> replay undo A must NOT restore B
+        var dismissA = watch.batchDismiss(1, 10, java.util.List.of("603"));
+        assertEquals(1, watch.batchUndo(1, 10, java.util.List.of("603"), "dismiss", dismissA.batchKey()).revertedCount());
+        var dismissB = watch.batchDismiss(1, 10, java.util.List.of("603"));
+        assertNotEquals(dismissA.batchKey(), dismissB.batchKey());
+        var staleDismissReplay = watch.batchUndo(1, 10, java.util.List.of("603"), "dismiss", dismissA.batchKey());
+        assertEquals(0, staleDismissReplay.revertedCount());
+        assertEquals(1, staleDismissReplay.skippedCount());
+        assertEquals("DISMISSED", item(603).state());
+        assertNull(item(603).sendAfter());
+
+        // Direct single dismiss clears batch token and cannot be undone by stale batch token
+        watch.dismiss(1, 10, 604);
+        var staleDirectUndo = watch.batchUndo(1, 10, java.util.List.of("604"), "dismiss", dismissB.batchKey());
+        assertEquals(0, staleDirectUndo.revertedCount());
+        assertEquals(1, staleDirectUndo.skippedCount());
+        assertEquals("DISMISSED", item(604).state());
+
+        // Expired dismiss batch cannot be undone
+        var expiredDismissTime = LocalDateTime.now(ZoneOffset.UTC).minusSeconds(1).truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        db.update("UPDATE comment_watch_item SET send_after=? WHERE comment_id=603", expiredDismissTime);
+        var expiredDismissUndo = watch.batchUndo(1, 10, java.util.List.of("603"), "dismiss",
+            expiredDismissTime.toInstant(ZoneOffset.UTC).toString());
+        assertEquals(0, expiredDismissUndo.revertedCount());
+        assertEquals(1, expiredDismissUndo.skippedCount());
+        assertEquals("DISMISSED", item(603).state());
+    }
+
+    @Test
+    void staleDeliveryJobCannotSendEarlyOrSendReapprovedNewText() {
+        watch.setEnabled(1, 10, true);
+        post(611, 2, "谢谢分享！");
+        post(612, 2, "感谢分享！");
+        processPending();
+
+        // Interleaving 1: stale job fetched -> undo -> re-batch-approve (new 10s window)
+        var batch1 = watch.batchApprove(1, 10, java.util.List.of(
+            new CommentWatch.BatchApproveInput("611", "旧正文1")));
+        var due1 = past().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        db.update("UPDATE comment_watch_item SET send_after=? WHERE comment_id=611", due1);
+        var staleJob1 = watch.dueDeliveries().stream().filter(d -> d.commentId() == 611L).findFirst().orElseThrow();
+        assertNotNull(staleJob1.sendAfter());
+
+        db.update("UPDATE comment_watch_item SET state='REVIEW',send_after=NULL,send_attempts=0 WHERE comment_id=611");
+        var batch2 = watch.batchApprove(1, 10, java.util.List.of(
+            new CommentWatch.BatchApproveInput("611", "新正文1")));
+        assertNotEquals(batch1.batchKey(), batch2.batchKey());
+        // Old job must NOT deliver early and retryLater must NOT mutate newly approved row
+        watch.deliver(staleJob1);
+        watch.retryLater(staleJob1);
+        assertEquals("APPROVED", item(611).state());
+        assertEquals(0, item(611).sendAttempts());
+        assertEquals(batch2.graceEndsAt(), item(611).sendAfter());
+        verifyNoInteractions(comments);
+
+        // Interleaving 2: stale job T1 fetched -> undo -> single approve immediately at T2 (<= now, T2 != T1)
+        var due2 = LocalDateTime.now(ZoneOffset.UTC).minusSeconds(30).truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        watch.approve(1, 10, 612, "旧正文2");
+        db.update("UPDATE comment_watch_item SET send_after=? WHERE comment_id=612", due2);
+        var staleJob2 = watch.dueDeliveries().stream().filter(d -> d.commentId() == 612L).findFirst().orElseThrow();
+
+        db.update("UPDATE comment_watch_item SET state='REVIEW',send_after=NULL,send_attempts=0 WHERE comment_id=612");
+        watch.approve(1, 10, 612, "新正文2");
+        // Old job T1 must NOT send new text even though T2 is already <= now and attempts==0
+        watch.deliver(staleJob2);
+        watch.retryLater(staleJob2);
+        assertEquals("APPROVED", item(612).state());
+        assertEquals(0, item(612).sendAttempts());
+        verifyNoInteractions(comments);
+
+        // Fresh job with T2 delivers new text exactly once
+        var freshJob2 = watch.dueDeliveries().stream().filter(d -> d.commentId() == 612L).findFirst().orElseThrow();
+        assertNotEquals(staleJob2.sendAfter(), freshJob2.sendAfter());
+        watch.deliver(freshJob2);
+        assertEquals("SENT", item(612).state());
+        verify(comments, times(1)).createAuthorComment(any(), anyLong());
+    }
+
+    @Test
+    void retryingDeliveryIsExcludedFromActiveBatchesStopCountAndUndo() {
+        watch.setEnabled(1, 10, true);
+        post(621, 2, "谢谢分享！");
+        processPending();
+        var approveRes = watch.batchApprove(1, 10, java.util.List.of(
+            new CommentWatch.BatchApproveInput("621", "谢谢支持")));
+        db.update("UPDATE comment_watch_item SET send_after=? WHERE comment_id=621", past());
+        var dueJob = watch.dueDeliveries().stream().filter(d -> d.commentId() == 621L).findFirst().orElseThrow();
+        watch.retryLater(dueJob);
+
+        assertEquals(1, item(621).sendAttempts());
+        assertTrue(watch.view(1, 10, null, "history", 1, false, "pending_send").activeBatches().isEmpty());
+        var undoRetrying = watch.batchUndo(1, 10, java.util.List.of("621"), "approve", approveRes.batchKey());
+        assertEquals(0, undoRetrying.revertedCount());
+        assertEquals(1, undoRetrying.skippedCount());
+        assertEquals(0, watch.stopWatch(1, 10).activeBatchCount());
+    }
+
+    @Test
+    void sameMillisecondBatchApprovesStaySeparateWithinUndoLimit() {
+        watch.setEnabled(1, 10, true);
+        java.util.List<CommentWatch.BatchApproveInput> batch1Items = new java.util.ArrayList<>();
+        java.util.List<CommentWatch.BatchApproveInput> batch2Items = new java.util.ArrayList<>();
+        for (int i = 0; i < 15; i++) {
+            long id1 = 700 + i;
+            long id2 = 720 + i;
+            post(id1, 2, "谢谢分享！");
+            post(id2, 2, "感谢分享！");
+            batch1Items.add(new CommentWatch.BatchApproveInput(Long.toString(id1), "回复A-" + i));
+            batch2Items.add(new CommentWatch.BatchApproveInput(Long.toString(id2), "回复B-" + i));
+        }
+        processPending();
+
+        // First batch succeeds; push existing DB timestamp forward to force collision with candidate now+10s
+        var res1 = watch.batchApprove(1, 10, batch1Items);
+        var collidingTs = LocalDateTime.now(ZoneOffset.UTC).truncatedTo(java.time.temporal.ChronoUnit.MILLIS).plusSeconds(12);
+        db.update("UPDATE comment_watch_item SET send_after=? WHERE comment_id BETWEEN 700 AND 714", collidingTs);
+        var res2 = watch.batchApprove(1, 10, batch2Items);
+
+        assertEquals(15, res1.queuedCount());
+        assertEquals(15, res2.queuedCount());
+        assertNotEquals(collidingTs.toInstant(ZoneOffset.UTC).toString(), res2.batchKey());
+
+        var page = watch.view(1, 10, null, "history", 1, false, "pending_send");
+        assertEquals(2, page.activeBatches().size());
+        assertEquals(15, page.activeBatches().get(0).count());
+        assertEquals(15, page.activeBatches().get(1).count());
+        assertTrue(page.activeBatches().stream().allMatch(b -> b.count() <= 20));
+
+        // Undo batch 2 must NOT touch batch 1
+        var undo2 = watch.batchUndo(1, 10, res2.queuedIds(), "approve", res2.batchKey());
+        assertEquals(15, undo2.revertedCount());
+        assertEquals(15, db.queryForObject(
+            "SELECT COUNT(*) FROM comment_watch_item WHERE comment_id BETWEEN 700 AND 714 AND state='APPROVED'", Integer.class));
+        assertEquals(15, db.queryForObject(
+            "SELECT COUNT(*) FROM comment_watch_item WHERE comment_id BETWEEN 720 AND 734 AND state='REVIEW'", Integer.class));
     }
 
     @Test
@@ -824,12 +1013,15 @@ class CommentWatchTest {
             .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.activeTab").value("draft"))
             .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.items[0].commentId").value("9007199254740993"));
 
-        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/creator/videos/10/comment-watch/batch-approve")
+        String approveBody = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/creator/videos/10/comment-watch/batch-approve")
                 .contentType("application/json")
                 .content("{\"items\":[{\"commentId\":\"9007199254740993\",\"text\":\"谢谢支持！\"}]}"))
             .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code").value(200))
             .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.queuedCount").value(1))
-            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.queuedIds[0]").value("9007199254740993"));
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.queuedIds[0]").value("9007199254740993"))
+            .andReturn().getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        String approveBatchKey = new com.fasterxml.jackson.databind.ObjectMapper().readTree(approveBody)
+            .path("data").path("batchKey").asText();
 
         mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/creator/videos/10/comment-watch/pending-impact"))
             .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.activePendingCount").value(1));
@@ -841,6 +1033,11 @@ class CommentWatchTest {
         mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/creator/videos/10/comment-watch/batch-undo")
                 .contentType("application/json")
                 .content("{\"commentIds\":[\"9007199254740993\"],\"opType\":\"approve\"}"))
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code").value(40000));
+
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/creator/videos/10/comment-watch/batch-undo")
+                .contentType("application/json")
+                .content("{\"commentIds\":[\"9007199254740993\"],\"opType\":\"approve\",\"batchKey\":\"" + approveBatchKey + "\"}"))
             .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.data.revertedCount").value(1));
 
         mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/creator/comment-watch/adoption-summary")

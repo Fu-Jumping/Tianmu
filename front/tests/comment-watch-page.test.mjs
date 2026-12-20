@@ -223,7 +223,7 @@ test('commentWatch API client preserves 64-bit String IDs, AbortSignal, and maps
   await api.dismissCommentWatchItem(vid, cid, opts)
   await api.batchApproveCommentWatch(vid, [{ commentId: cid, text: '批量回复' }], opts)
   await api.batchDismissCommentWatch(vid, [cid], opts)
-  await api.batchUndoCommentWatch(vid, { commentIds: [cid], opType: 'approve' }, opts)
+  await api.batchUndoCommentWatch(vid, { commentIds: [cid], opType: 'approve', batchKey: '2026-12-19T12:00:00Z' }, opts)
   await api.fetchCommentWatchPendingImpact(vid, opts)
   await api.stopVideoCommentWatch(vid, opts)
   await api.retryCommentWatchItem(vid, cid, '重试正文', opts)
@@ -1163,15 +1163,16 @@ test('CommentWatchPage covers 4 queues, keyboard nav, no batch-send in manual/fa
       }
       if (cfg.url === '/creator/videos/9001/comment-watch/batch-undo' && cfg.method === 'POST') {
         if (cfg.data.opType === 'approve') {
-          activeBatches = activeBatches.filter((b) => !b.commentIds.some((id) => cfg.data.commentIds.includes(id)))
-          return Promise.resolve({ code: 200, data: { revertedCount: 1, alreadySentCount: 0 } })
+          activeBatches = activeBatches.filter((b) => b.batchKey !== cfg.data.batchKey)
+          return Promise.resolve({ code: 200, data: { revertedCount: 1, alreadySentCount: 0, skippedCount: 0 } })
         }
-        return Promise.resolve({ code: 200, data: { revertedCount: cfg.data.commentIds.length, alreadySentCount: 0 } })
+        return Promise.resolve({ code: 200, data: { revertedCount: cfg.data.commentIds.length, alreadySentCount: 0, skippedCount: 0 } })
       }
       if (cfg.url === '/creator/videos/9001/comment-watch/batch-dismiss' && cfg.method === 'POST') {
+        const dGrace = new Date(Date.now() + 9000).toISOString()
         return Promise.resolve({
           code: 200,
-          data: { dismissedCount: cfg.data.commentIds.length, dismissedIds: cfg.data.commentIds },
+          data: { dismissedCount: cfg.data.commentIds.length, dismissedIds: cfg.data.commentIds, batchKey: dGrace, graceEndsAt: dGrace },
         })
       }
       if (cfg.url === '/creator/videos/9001/comment-watch/stop' && cfg.method === 'POST') {
@@ -1292,7 +1293,9 @@ test('CommentWatchPage covers 4 queues, keyboard nav, no batch-send in manual/fa
       calls.some(
         (c) =>
           c.url === '/creator/videos/9001/comment-watch/batch-undo' &&
-          c.data.opType === 'dismiss'
+          c.data.opType === 'dismiss' &&
+          typeof c.data.batchKey === 'string' &&
+          c.data.batchKey.length > 0
       )
     )
 
@@ -1419,7 +1422,8 @@ test('CommentWatchPage covers 4 queues, keyboard nav, no batch-send in manual/fa
         (c) =>
           c.url === '/creator/videos/9001/comment-watch/batch-undo' &&
           c.data.opType === 'approve' &&
-          c.data.commentIds.includes('501')
+          c.data.commentIds.includes('501') &&
+          c.data.batchKey === 'b1'
       )
     )
 

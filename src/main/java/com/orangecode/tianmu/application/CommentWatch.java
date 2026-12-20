@@ -12,6 +12,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
@@ -26,6 +27,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 @Service
@@ -87,16 +89,34 @@ public class CommentWatch {
     public record BatchApproveInput(String commentId, String text) {}
     public record SkippedItem(String commentId, String reason) {}
     public record BatchApproveResult(int queuedCount, List<String> queuedIds, String graceEndsAt,
-                                     List<SkippedItem> skippedItems) {}
-    public record BatchDismissResult(int dismissedCount, List<String> dismissedIds) {}
-    public record BatchUndoResult(int revertedCount, int alreadySentCount) {}
+                                     List<SkippedItem> skippedItems, String batchKey) {
+        public BatchApproveResult(int queuedCount, List<String> queuedIds, String graceEndsAt,
+                                  List<SkippedItem> skippedItems) {
+            this(queuedCount, queuedIds, graceEndsAt, skippedItems, graceEndsAt);
+        }
+    }
+    public record BatchDismissResult(int dismissedCount, List<String> dismissedIds,
+                                     String batchKey, String graceEndsAt) {
+        public BatchDismissResult(int dismissedCount, List<String> dismissedIds) {
+            this(dismissedCount, dismissedIds, null, null);
+        }
+    }
+    public record BatchUndoResult(int revertedCount, int alreadySentCount, int skippedCount) {
+        public BatchUndoResult(int revertedCount, int alreadySentCount) {
+            this(revertedCount, alreadySentCount, 0);
+        }
+    }
     public record PendingImpact(int activePendingCount) {}
     public record StopResult(String state, int preservedPendingCount, int activeBatchCount) {}
     public record RetryResult(String commentId, String state, String replyId) {}
     public record AdoptionSummary(int directAdoptedCount, int editedAdoptedCount, int draftDismissedCount,
                                   int denominator, Double directAdoptionRate, Double editedAdoptionRate,
                                   Double dismissedRate, boolean sampleInsufficient) {}
-    public record Delivery(long videoId, long commentId, int attempts) {}
+    public record Delivery(long videoId, long commentId, int attempts, LocalDateTime sendAfter) {
+        public Delivery(long videoId, long commentId, int attempts) {
+            this(videoId, commentId, attempts, null);
+        }
+    }
 
     private record Video(long ownerId, String title, String description, int status, boolean deleted) {
         boolean published() { return status == 2 && !deleted; }
@@ -109,7 +129,7 @@ public class CommentWatch {
     record ReviewBatch(LocalDateTime startedAt, LocalDateTime nextRunAt, VideoContext video, List<Pending> items) {}
     enum SuggestionType { REPLY, MANUAL }
     record Suggestion(SuggestionType type, String draft) {}
-    private record Approval(String state, String category, String text, Long replyId, int attempts) {}
+    private record Approval(String state, String category, String text, Long replyId, int attempts, LocalDateTime sendAfter) {}
     private record RawItem(long commentId, String content, String state, String category,
                            String draft, String approvedText, Long replyId,
                            int sendAttempts, LocalDateTime sendAfter,
@@ -129,6 +149,7 @@ public class CommentWatch {
     private final JdbcTemplate db;
     private final CommentWatchInbox inbox;
     private final CommentService comments;
+    private final ConcurrentHashMap<Long, LocalDateTime> lastAllocatedGraceEnd = new ConcurrentHashMap<>();
 
     public CommentWatch(JdbcTemplate db, CommentWatchInbox inbox, CommentService comments) {
         this.db = db;
@@ -332,10 +353,14 @@ public class CommentWatch {
         }
         if (!video.published() || plan.state().equals("STOPPED")) throw operation("这条评论当前无法发送");
         long replyId = item.replyId() != null ? item.replyId() : nextId();
+        LocalDateTime sendAt = now();
+        if (item.sendAfter() != null && sendAt.equals(item.sendAfter().truncatedTo(ChronoUnit.MILLIS))) {
+            sendAt = sendAt.minus(1, ChronoUnit.MILLIS);
+        }
         db.update("""
             UPDATE comment_watch_item SET state='APPROVED',approved_text=?,reply_id=?,send_attempts=0,
                 send_after=? WHERE video_id=? AND comment_id=?
-            """, reply, replyId, now(), videoId, commentId);
+            """, reply, replyId, sendAt, videoId, commentId);
     }
 
     @Transactional
@@ -345,7 +370,7 @@ public class CommentWatch {
         Plan plan = plan(videoId);
         if (plan == null || plan.ownerId() != actor) throw missing();
         if (db.update("""
-            UPDATE comment_watch_item SET state='DISMISSED'
+            UPDATE comment_watch_item SET state='DISMISSED',send_after=NULL
             WHERE video_id=? AND comment_id=? AND state IN ('REVIEW','FAILED')
             """, videoId, commentId) == 0) throw operation("这条评论当前无法忽略");
     }
@@ -370,7 +395,7 @@ public class CommentWatch {
         if (plan == null || plan.ownerId() != actor) throw missing();
         if (!video.published() || plan.state().equals("STOPPED")) throw operation("当前无法批量发送回复");
 
-        LocalDateTime graceEnd = now().plus(GRACE_WINDOW);
+        LocalDateTime graceEnd = null;
         List<String> queuedIds = new ArrayList<>();
         List<SkippedItem> skippedItems = new ArrayList<>();
         for (ParsedApprove entry : parsed) {
@@ -392,6 +417,9 @@ public class CommentWatch {
             if (!"REVIEW".equals(item.state()) || !Set.of("SUGGESTED", "THANKS").contains(item.category())) {
                 throw operation("包含当前无法批量确认的评论");
             }
+            if (graceEnd == null) {
+                graceEnd = allocateUniqueGraceEnd(videoId, now());
+            }
             long replyId = item.replyId() != null ? item.replyId() : nextId();
             db.update("""
                 UPDATE comment_watch_item SET state='APPROVED',approved_text=?,reply_id=?,send_attempts=0,
@@ -400,11 +428,13 @@ public class CommentWatch {
             queuedIds.add(Long.toString(entry.commentId()));
         }
 
+        String graceToken = queuedIds.isEmpty() ? null : formatUtc(graceEnd);
         return new BatchApproveResult(
             queuedIds.size(),
             List.copyOf(queuedIds),
-            queuedIds.isEmpty() ? null : formatUtc(graceEnd),
-            List.copyOf(skippedItems));
+            graceToken,
+            List.copyOf(skippedItems),
+            graceToken);
     }
 
     @Transactional
@@ -415,68 +445,97 @@ public class CommentWatch {
         Plan plan = plan(videoId);
         if (plan == null || plan.ownerId() != actor) throw missing();
 
+        LocalDateTime dismissGraceEnd = allocateUniqueGraceEnd(videoId, now());
         List<String> dismissedIds = new ArrayList<>();
         for (long commentId : ids) {
             int updated = db.update("""
-                UPDATE comment_watch_item SET state='DISMISSED'
+                UPDATE comment_watch_item SET state='DISMISSED',send_after=?
                 WHERE video_id=? AND comment_id=? AND state IN ('REVIEW','FAILED')
-                """, videoId, commentId);
+                """, dismissGraceEnd, videoId, commentId);
             if (updated > 0) {
                 dismissedIds.add(Long.toString(commentId));
             }
         }
-        return new BatchDismissResult(dismissedIds.size(), List.copyOf(dismissedIds));
+        String graceToken = dismissedIds.isEmpty() ? null : formatUtc(dismissGraceEnd);
+        return new BatchDismissResult(dismissedIds.size(), List.copyOf(dismissedIds), graceToken, graceToken);
     }
 
     @Transactional
-    public BatchUndoResult batchUndo(long actor, long videoId, List<String> commentIds, String opType) {
+    public BatchUndoResult batchUndo(long actor, long videoId, List<String> commentIds, String opType, String batchKey) {
         requireFeature();
         List<Long> ids = parseBatchIds(commentIds);
         String op = opType == null ? "" : opType.strip().toLowerCase(Locale.ROOT);
         if (!op.equals("approve") && !op.equals("dismiss")) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "不支持的撤销类型");
         }
+        LocalDateTime expectedGraceEnd = parseRequiredBatchKey(batchKey);
         requireOwner(videoId, actor, true);
         Plan plan = plan(videoId);
         if (plan == null || plan.ownerId() != actor) throw missing();
         if (plan.state().equals("STOPPED")) throw operation("值守已停止，无法撤销");
 
+        LocalDateTime now = now();
+        boolean expired = !expectedGraceEnd.isAfter(now);
         int reverted = 0;
         int alreadySent = 0;
+        int skipped = 0;
         for (long commentId : ids) {
             Approval item = approval(videoId, commentId);
-            if (item == null) continue;
+            if (item == null) {
+                skipped++;
+                continue;
+            }
             if (op.equals("approve")) {
-                if ("APPROVED".equals(item.state())) {
-                    int updated = db.update("""
-                        UPDATE comment_watch_item SET state='REVIEW',send_after=NULL,send_attempts=0
-                        WHERE video_id=? AND comment_id=? AND state='APPROVED'
-                        """, videoId, commentId);
-                    if (updated > 0) {
-                        reverted++;
-                    } else {
-                        Approval latest = approval(videoId, commentId);
-                        if (latest != null && "SENT".equals(latest.state())) {
-                            alreadySent++;
-                        }
-                    }
-                } else if ("SENT".equals(item.state())) {
+                if ("SENT".equals(item.state())) {
                     alreadySent++;
+                    continue;
+                }
+                if (expired || !"APPROVED".equals(item.state()) || item.attempts() != 0
+                        || item.sendAfter() == null
+                        || !item.sendAfter().truncatedTo(ChronoUnit.MILLIS).equals(expectedGraceEnd)
+                        || !item.sendAfter().isAfter(now)) {
+                    skipped++;
+                    continue;
+                }
+                int updated = db.update("""
+                    UPDATE comment_watch_item SET state='REVIEW',send_after=NULL,send_attempts=0
+                    WHERE video_id=? AND comment_id=? AND state='APPROVED' AND send_attempts=0
+                      AND send_after=? AND send_after>?
+                    """, videoId, commentId, expectedGraceEnd, now);
+                if (updated > 0) {
+                    reverted++;
+                    rememberGraceEnd(videoId, expectedGraceEnd);
+                } else {
+                    Approval latest = approval(videoId, commentId);
+                    if (latest != null && "SENT".equals(latest.state())) {
+                        alreadySent++;
+                    } else {
+                        skipped++;
+                    }
                 }
             } else {
-                if ("DISMISSED".equals(item.state())) {
-                    String restoredState = item.attempts() >= 3 ? "FAILED" : "REVIEW";
-                    int updated = db.update("""
-                        UPDATE comment_watch_item SET state=?
-                        WHERE video_id=? AND comment_id=? AND state='DISMISSED'
-                        """, restoredState, videoId, commentId);
-                    if (updated > 0) {
-                        reverted++;
-                    }
+                if (expired || !"DISMISSED".equals(item.state())
+                        || item.sendAfter() == null
+                        || !item.sendAfter().truncatedTo(ChronoUnit.MILLIS).equals(expectedGraceEnd)
+                        || !item.sendAfter().isAfter(now)) {
+                    skipped++;
+                    continue;
+                }
+                String restoredState = item.attempts() >= 3 ? "FAILED" : "REVIEW";
+                int updated = db.update("""
+                    UPDATE comment_watch_item SET state=?,send_after=NULL
+                    WHERE video_id=? AND comment_id=? AND state='DISMISSED'
+                      AND send_after=? AND send_after>?
+                    """, restoredState, videoId, commentId, expectedGraceEnd, now);
+                if (updated > 0) {
+                    reverted++;
+                    rememberGraceEnd(videoId, expectedGraceEnd);
+                } else {
+                    skipped++;
                 }
             }
         }
-        return new BatchUndoResult(reverted, alreadySent);
+        return new BatchUndoResult(reverted, alreadySent, skipped);
     }
 
     public PendingImpact pendingImpact(long actor, long videoId) {
@@ -507,7 +566,7 @@ public class CommentWatch {
             """, Integer.class, videoId);
         Integer batches = db.queryForObject("""
             SELECT COUNT(DISTINCT send_after) FROM comment_watch_item
-            WHERE video_id=? AND state='APPROVED' AND send_after>?
+            WHERE video_id=? AND state='APPROVED' AND send_attempts=0 AND send_after>?
             """, Integer.class, videoId, now());
         return new StopResult("PAUSED", preserved == null ? 0 : preserved, batches == null ? 0 : batches);
     }
@@ -701,9 +760,9 @@ public class CommentWatch {
 
     public List<Delivery> dueDeliveries() {
         return db.query("""
-            SELECT video_id,comment_id,send_attempts FROM comment_watch_item
+            SELECT video_id,comment_id,send_attempts,send_after FROM comment_watch_item
             WHERE state='APPROVED' AND send_after<=? ORDER BY send_after,comment_id LIMIT 16
-            """, (r, n) -> new Delivery(r.getLong(1), r.getLong(2), r.getInt(3)), now());
+            """, (r, n) -> new Delivery(r.getLong(1), r.getLong(2), r.getInt(3), r.getObject(4, LocalDateTime.class)), now());
     }
 
     @Transactional
@@ -712,7 +771,13 @@ public class CommentWatch {
         Video video = video(videoId, " FOR UPDATE SKIP LOCKED");
         if (video == null) return;
         Approval item = approval(videoId, commentId);
-        if (item == null || !item.state().equals("APPROVED") || item.attempts() != delivery.attempts()) return;
+        LocalDateTime now = now();
+        if (item == null || !item.state().equals("APPROVED") || item.attempts() != delivery.attempts()
+                || item.sendAfter() == null || item.sendAfter().isAfter(now)) return;
+        if (delivery.sendAfter() != null
+                && !item.sendAfter().truncatedTo(ChronoUnit.MILLIS).equals(delivery.sendAfter().truncatedTo(ChronoUnit.MILLIS))) {
+            return;
+        }
         Plan plan = plan(videoId);
         if (!video.published() || plan == null || plan.ownerId() != video.ownerId() || plan.state().equals("STOPPED")) {
             inbox.commentDeleted(videoId, commentId);
@@ -735,11 +800,22 @@ public class CommentWatch {
 
     public void retryLater(Delivery job) {
         int attempts = job.attempts() + 1;
+        LocalDateTime now = now();
+        if (job.sendAfter() != null) {
+            db.update("""
+                UPDATE comment_watch_item SET state=?,send_attempts=?,send_after=?
+                WHERE video_id=? AND comment_id=? AND state='APPROVED' AND send_attempts=?
+                  AND send_after=? AND send_after<=?
+                """, attempts >= 3 ? "FAILED" : "APPROVED", attempts,
+                now.plusSeconds(15L * attempts), job.videoId(), job.commentId(), job.attempts(),
+                job.sendAfter().truncatedTo(ChronoUnit.MILLIS), now);
+            return;
+        }
         db.update("""
             UPDATE comment_watch_item SET state=?,send_attempts=?,send_after=?
-            WHERE video_id=? AND comment_id=? AND state='APPROVED' AND send_attempts=?
+            WHERE video_id=? AND comment_id=? AND state='APPROVED' AND send_attempts=? AND send_after<=?
             """, attempts >= 3 ? "FAILED" : "APPROVED", attempts,
-            now().plusSeconds(15L * attempts), job.videoId(), job.commentId(), job.attempts());
+            now.plusSeconds(15L * attempts), job.videoId(), job.commentId(), job.attempts(), now);
     }
 
     private Counts countsForVideo(long videoId) {
@@ -763,7 +839,7 @@ public class CommentWatch {
         Map<String, List<String>> grouped = new LinkedHashMap<>();
         db.query("""
             SELECT comment_id,send_after FROM comment_watch_item
-            WHERE video_id=? AND state='APPROVED' AND send_after>?
+            WHERE video_id=? AND state='APPROVED' AND send_attempts=0 AND send_after>?
             ORDER BY send_after ASC, comment_id ASC
             """, rs -> {
             LocalDateTime sendAfter = rs.getObject("send_after", LocalDateTime.class);
@@ -876,7 +952,7 @@ public class CommentWatch {
                 playerReply == null ? null : formatUtc(playerReply.createdAt()),
                 raw.sendAttempts(),
                 failReason,
-                formatUtc(raw.sendAfter())));
+                "APPROVED".equals(raw.state()) ? formatUtc(raw.sendAfter()) : null));
         }
         return List.copyOf(result);
     }
@@ -928,9 +1004,51 @@ public class CommentWatch {
 
     private Approval approval(long videoId, long commentId) {
         return db.query("""
-            SELECT state,category,approved_text,reply_id,send_attempts FROM comment_watch_item WHERE video_id=? AND comment_id=? FOR UPDATE
-            """, (r, n) -> new Approval(r.getString(1), r.getString(2), r.getString(3), r.getObject(4, Long.class), r.getInt(5)),
+            SELECT state,category,approved_text,reply_id,send_attempts,send_after FROM comment_watch_item WHERE video_id=? AND comment_id=? FOR UPDATE
+            """, (r, n) -> new Approval(r.getString(1), r.getString(2), r.getString(3), r.getObject(4, Long.class),
+                r.getInt(5), r.getObject(6, LocalDateTime.class)),
             videoId, commentId).stream().findFirst().orElse(null);
+    }
+
+    private LocalDateTime allocateUniqueGraceEnd(long videoId, LocalDateTime baseNow) {
+        LocalDateTime candidate = baseNow.truncatedTo(ChronoUnit.MILLIS).plus(GRACE_WINDOW);
+        LocalDateTime dbMax = db.queryForObject("""
+            SELECT MAX(send_after) FROM comment_watch_item
+            WHERE video_id=? AND send_after IS NOT NULL
+              AND ((state='APPROVED' AND send_attempts=0) OR state='DISMISSED')
+            """, LocalDateTime.class, videoId);
+        if (dbMax != null) {
+            LocalDateTime dbMaxMs = dbMax.truncatedTo(ChronoUnit.MILLIS);
+            if (!candidate.isAfter(dbMaxMs)) {
+                candidate = dbMaxMs.plus(1, ChronoUnit.MILLIS);
+            }
+        }
+        LocalDateTime memMax = lastAllocatedGraceEnd.get(videoId);
+        if (memMax != null) {
+            LocalDateTime memMaxMs = memMax.truncatedTo(ChronoUnit.MILLIS);
+            if (!candidate.isAfter(memMaxMs)) {
+                candidate = memMaxMs.plus(1, ChronoUnit.MILLIS);
+            }
+        }
+        lastAllocatedGraceEnd.merge(videoId, candidate, (a, b) -> a.isAfter(b) ? a : b);
+        return candidate;
+    }
+
+    private void rememberGraceEnd(long videoId, LocalDateTime ts) {
+        if (ts == null) return;
+        LocalDateTime truncated = ts.truncatedTo(ChronoUnit.MILLIS);
+        lastAllocatedGraceEnd.merge(videoId, truncated, (a, b) -> a.isAfter(b) ? a : b);
+    }
+
+    private static LocalDateTime parseRequiredBatchKey(String raw) {
+        if (raw == null || raw.isBlank()) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "缺少有效的撤销批次版本");
+        }
+        try {
+            return LocalDateTime.ofInstant(Instant.parse(raw.strip()), ZoneOffset.UTC).truncatedTo(ChronoUnit.MILLIS);
+        } catch (RuntimeException e) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "缺少有效的撤销批次版本");
+        }
     }
 
     private Plan plan(long videoId) {

@@ -220,13 +220,14 @@ export function batchDismissCommentWatch(videoId, commentIds, options = {}) {
   });
 }
 
-export function batchUndoCommentWatch(videoId, { commentIds, opType }, options = {}) {
+export function batchUndoCommentWatch(videoId, { commentIds, opType, batchKey }, options = {}) {
   return request({
     url: `/creator/videos/${encodeId(videoId)}/comment-watch/batch-undo`,
     method: "POST",
     data: {
       commentIds: (commentIds || []).map((id) => String(id)),
       opType: String(opType),
+      batchKey: batchKey == null ? "" : String(batchKey),
     },
     ...reqOptions(options),
   });

@@ -28,7 +28,11 @@ public class CommentWatchController {
     public record CommentReplyRequest(String videoId, String content) {}
     public record BatchApproveRequest(List<CommentWatch.BatchApproveInput> items) {}
     public record BatchDismissRequest(List<String> commentIds) {}
-    public record BatchUndoRequest(List<String> commentIds, String opType) {}
+    public record BatchUndoRequest(List<String> commentIds, String opType, String batchKey) {
+        public BatchUndoRequest(List<String> commentIds, String opType) {
+            this(commentIds, opType, null);
+        }
+    }
 
     @GetMapping("/videos/{videoId}/comment-watch")
     public ResponseEntity<BaseResponse<CommentWatch.Page>> view(
@@ -106,7 +110,7 @@ public class CommentWatchController {
             @RequestBody BatchUndoRequest request) {
         long actor = user.requireUserId();
         if (request == null) throw new BusinessException(ErrorCode.PARAMS_ERROR);
-        return ResultUtils.success(watch.batchUndo(actor, videoId, request.commentIds(), request.opType()));
+        return ResultUtils.success(watch.batchUndo(actor, videoId, request.commentIds(), request.opType(), request.batchKey()));
     }
 
     @GetMapping("/videos/{videoId}/comment-watch/pending-impact")

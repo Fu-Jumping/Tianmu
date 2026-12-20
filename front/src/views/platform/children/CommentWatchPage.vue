@@ -8,7 +8,6 @@ import {
   batchApproveCommentWatch,
   batchDismissCommentWatch,
   batchUndoCommentWatch,
-  dismissCommentWatchItem,
   fetchVideoCommentWatch,
   formatRemainingHours,
   formatWatchTime,
@@ -296,15 +295,17 @@ function closeReceiptToast(id) {
   receiptToasts.value = receiptToasts.value.filter((t) => t.id !== id);
 }
 
-function pushDismissUndoToast(commentIds, labelCount) {
+function pushDismissUndoToast(commentIds, labelCount, batchKey = "", graceEndsAt = null) {
   const ids = commentIds.map(String);
   if (!ids.length) return;
+  const parsedEnd = graceEndsAt ? Date.parse(graceEndsAt) : NaN;
   const id = `dundo_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   dismissUndoToasts.value.unshift({
     id,
+    batchKey: batchKey ? String(batchKey) : "",
     commentIds: ids,
     count: labelCount || ids.length,
-    expiresAt: Date.now() + 10000,
+    expiresAt: Number.isFinite(parsedEnd) ? parsedEnd : Date.now() + 10000,
   });
 }
 
@@ -619,14 +620,19 @@ async function dismissSingleItem(item) {
   saving.value = true;
   error.value = "";
   try {
-    await dismissCommentWatchItem(current.videoId, cid, {
+    const res = await batchDismissCommentWatch(current.videoId, [cid], {
       signal: current.controller.signal,
       authUserId: current.actor,
     });
     if (session !== current) return;
     selectedManualIds.delete(cid);
     selectedDraftIds.delete(cid);
-    pushDismissUndoToast([cid], 1);
+    const dismissedIds = Array.isArray(res?.data?.dismissedIds) && res.data.dismissedIds.length
+      ? res.data.dismissedIds.map(String)
+      : [cid];
+    const batchKey = res?.data?.batchKey || res?.data?.graceEndsAt || "";
+    const graceEndsAt = res?.data?.graceEndsAt || null;
+    pushDismissUndoToast(dismissedIds, Number(res?.data?.dismissedCount) || dismissedIds.length, batchKey, graceEndsAt);
     notifyCommentWatchUpdated();
     await load(current);
   } catch (failure) {
@@ -668,7 +674,9 @@ async function batchDismissSelected(mode) {
       uncheckOverrideIds.clear();
     }
     if (dismissedIds.length > 0) {
-      pushDismissUndoToast(dismissedIds, count);
+      const batchKey = res?.data?.batchKey || res?.data?.graceEndsAt || "";
+      const graceEndsAt = res?.data?.graceEndsAt || null;
+      pushDismissUndoToast(dismissedIds, count, batchKey, graceEndsAt);
     }
     notifyCommentWatchUpdated();
     await load(current);
@@ -741,6 +749,7 @@ async function undoApproveBatch(batch) {
       {
         commentIds: batch.commentIds,
         opType: "approve",
+        batchKey: batch.batchKey,
       },
       {
         signal: current.controller.signal,
@@ -777,6 +786,7 @@ async function undoDismissToast(toast) {
       {
         commentIds: toast.commentIds,
         opType: "dismiss",
+        batchKey: toast.batchKey,
       },
       {
         signal: current.controller.signal,
