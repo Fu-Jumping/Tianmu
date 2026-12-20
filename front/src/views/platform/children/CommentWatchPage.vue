@@ -295,17 +295,23 @@ function closeReceiptToast(id) {
   receiptToasts.value = receiptToasts.value.filter((t) => t.id !== id);
 }
 
-function pushDismissUndoToast(commentIds, labelCount, batchKey = "", graceEndsAt = null) {
-  const ids = commentIds.map(String);
-  if (!ids.length) return;
-  const parsedEnd = graceEndsAt ? Date.parse(graceEndsAt) : NaN;
+function pushDismissUndoToast({ dismissedIds, batchKey, graceEndsAt } = {}) {
+  if (!dismissedIds?.length) {
+    pushReceiptToast("忽略未生效，评论状态已变化");
+    return;
+  }
+  const parsedEnd = Date.parse(graceEndsAt);
+  if (!batchKey || !(parsedEnd > Date.now())) {
+    pushReceiptToast(`已忽略 ${dismissedIds.length} 条，当前无法撤销`);
+    return;
+  }
   const id = `dundo_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   dismissUndoToasts.value.unshift({
     id,
-    batchKey: batchKey ? String(batchKey) : "",
-    commentIds: ids,
-    count: labelCount || ids.length,
-    expiresAt: Number.isFinite(parsedEnd) ? parsedEnd : Date.now() + 10000,
+    batchKey,
+    commentIds: dismissedIds.map(String),
+    count: dismissedIds.length,
+    expiresAt: parsedEnd,
   });
 }
 
@@ -627,12 +633,7 @@ async function dismissSingleItem(item) {
     if (session !== current) return;
     selectedManualIds.delete(cid);
     selectedDraftIds.delete(cid);
-    const dismissedIds = Array.isArray(res?.data?.dismissedIds) && res.data.dismissedIds.length
-      ? res.data.dismissedIds.map(String)
-      : [cid];
-    const batchKey = res?.data?.batchKey || res?.data?.graceEndsAt || "";
-    const graceEndsAt = res?.data?.graceEndsAt || null;
-    pushDismissUndoToast(dismissedIds, Number(res?.data?.dismissedCount) || dismissedIds.length, batchKey, graceEndsAt);
+    pushDismissUndoToast(res?.data ?? {});
     notifyCommentWatchUpdated();
     await load(current);
   } catch (failure) {
@@ -664,20 +665,12 @@ async function batchDismissSelected(mode) {
       authUserId: current.actor,
     });
     if (session !== current) return;
-    const dismissedIds = Array.isArray(res?.data?.dismissedIds)
-      ? res.data.dismissedIds.map(String)
-      : ids;
-    const count = Number(res?.data?.dismissedCount) || dismissedIds.length;
     if (mode === "manual") selectedManualIds.clear();
     else {
       selectedDraftIds.clear();
       uncheckOverrideIds.clear();
     }
-    if (dismissedIds.length > 0) {
-      const batchKey = res?.data?.batchKey || res?.data?.graceEndsAt || "";
-      const graceEndsAt = res?.data?.graceEndsAt || null;
-      pushDismissUndoToast(dismissedIds, count, batchKey, graceEndsAt);
-    }
+    pushDismissUndoToast(res?.data ?? {});
     notifyCommentWatchUpdated();
     await load(current);
   } catch (failure) {
@@ -739,6 +732,15 @@ async function confirmBatchApprove() {
   }
 }
 
+function showUndoReceipt(result, dismiss = false) {
+  const { revertedCount = 0, alreadySentCount = 0, skippedCount = 0 } = result ?? {};
+  const action = dismiss ? "撤销忽略" : "撤回";
+  const parts = [revertedCount ? `已${action} ${revertedCount} 条` : `${action}未生效`];
+  if (alreadySentCount) parts.push(`${alreadySentCount} 条已发出`);
+  if (skippedCount) parts.push(`${skippedCount} 条已过期或状态已变化`);
+  pushReceiptToast(parts.join("，"));
+}
+
 async function undoApproveBatch(batch) {
   if (!session || !batch || undoingKeys.has(batch.batchKey)) return;
   const current = session;
@@ -758,13 +760,7 @@ async function undoApproveBatch(batch) {
     );
     if (session !== current) return;
     closedBatchKeys.delete(batch.batchKey);
-    const reverted = Number(res?.data?.revertedCount) || 0;
-    const alreadySent = Number(res?.data?.alreadySentCount) || 0;
-    if (alreadySent > 0) {
-      pushReceiptToast(`已撤回 ${reverted} 条，另有 ${alreadySent} 条已发出`);
-    } else {
-      pushReceiptToast(`已撤回 ${reverted} 条回复，已改字内容已完整保留`);
-    }
+    showUndoReceipt(res?.data);
     notifyCommentWatchUpdated();
     await load(current);
   } catch (failure) {
@@ -795,8 +791,7 @@ async function undoDismissToast(toast) {
     );
     if (session !== current) return;
     closeDismissUndoToast(toast.id);
-    const reverted = Number(res?.data?.revertedCount) || 0;
-    pushReceiptToast(`已撤销忽略，${reverted} 条记录已还原到原队列`);
+    showUndoReceipt(res?.data, true);
     notifyCommentWatchUpdated();
     await load(current);
   } catch (failure) {
@@ -871,7 +866,7 @@ onMounted(() => {
   }
   tickTimer = setInterval(() => {
     nowMs.value = Date.now();
-    if (hadActiveServerBatches && liveBatches.value.length === 0 && session && !saving.value) {
+    if (hadActiveServerBatches && liveBatches.value.length === 0 && session && !saving.value && !loading.value) {
       hadActiveServerBatches = false;
       notifyCommentWatchUpdated();
       load(session, true);

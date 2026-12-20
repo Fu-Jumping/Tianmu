@@ -994,7 +994,7 @@ test('PlatformManage preserves DANMAKU mode, renders composite watch badges only
   }
 })
 
-test('CommentWatchPage covers 4 queues, keyboard nav, no batch-send in manual/failed, retry, playerReplied >80-char expand, draft selection/edit/undo retention, anchored popover, multi-batch countdown/skip toasts, history backup undo, and stop-watch pause flow', async () => {
+test('CommentWatchPage covers 4 queues, keyboard nav, no batch-send in manual/failed, retry, playerReplied >80-char expand, draft selection/edit/undo retention, anchored popover, multi-batch countdown/skip toasts, history backup undo, and stop-watch pause flow', async (t) => {
   const env = installDomEnv()
   let app = null
   try {
@@ -1003,6 +1003,11 @@ test('CommentWatchPage covers 4 queues, keyboard nav, no batch-send in manual/fa
     const grace1 = new Date(Date.now() + 8000).toISOString()
     const grace2 = new Date(Date.now() + 9000).toISOString()
     let activeBatches = []
+    let tick
+    t.mock.method(globalThis, 'setInterval', (fn, ms) => {
+      if (ms === 1000) tick = fn
+    })
+    let dismissSkipped = false
 
     const longPlayerReply =
       '测试统一固定中增益 60% 音量，完整对比表已补在置顶评论里；高码率模式下地铁低频稳噪提升大概 15%，如果平时只是日常语音通话选标准档更省电而且发热更低，非常感谢大家仔细对比支持！'
@@ -1146,7 +1151,7 @@ test('CommentWatchPage covers 4 queues, keyboard nav, no batch-send in manual/fa
       if (cfg.url === '/creator/videos/9001/comment-watch/batch-approve' && cfg.method === 'POST') {
         activeBatches = [
           { batchKey: 'b1', graceEndsAt: grace1, commentIds: ['501'], count: 1 },
-          { batchKey: 'b2', graceEndsAt: grace2, commentIds: ['502'], count: 1 },
+          { batchKey: 'b2', graceEndsAt: grace2, commentIds: ['502', '503', '504'], count: 3 },
         ]
         return Promise.resolve({
           code: 200,
@@ -1164,12 +1169,16 @@ test('CommentWatchPage covers 4 queues, keyboard nav, no batch-send in manual/fa
       if (cfg.url === '/creator/videos/9001/comment-watch/batch-undo' && cfg.method === 'POST') {
         if (cfg.data.opType === 'approve') {
           activeBatches = activeBatches.filter((b) => b.batchKey !== cfg.data.batchKey)
-          return Promise.resolve({ code: 200, data: { revertedCount: 1, alreadySentCount: 0, skippedCount: 0 } })
+          if (cfg.data.batchKey === 'b2') {
+            return Promise.resolve({ code: 200, data: { revertedCount: 1, alreadySentCount: 1, skippedCount: 1 } })
+          }
+          return Promise.resolve({ code: 200, data: { revertedCount: 0, alreadySentCount: 0, skippedCount: 1 } })
         }
-        return Promise.resolve({ code: 200, data: { revertedCount: cfg.data.commentIds.length, alreadySentCount: 0, skippedCount: 0 } })
+        return Promise.resolve({ code: 200, data: { revertedCount: 0, alreadySentCount: 0, skippedCount: 1 } })
       }
       if (cfg.url === '/creator/videos/9001/comment-watch/batch-dismiss' && cfg.method === 'POST') {
         const dGrace = new Date(Date.now() + 9000).toISOString()
+        if (dismissSkipped) return Promise.resolve({ code: 200, data: { dismissedCount: 0, dismissedIds: [], batchKey: null } })
         return Promise.resolve({
           code: 200,
           data: { dismissedCount: cfg.data.commentIds.length, dismissedIds: cfg.data.commentIds, batchKey: dGrace, graceEndsAt: dGrace },
@@ -1299,6 +1308,13 @@ test('CommentWatchPage covers 4 queues, keyboard nav, no batch-send in manual/fa
       )
     )
 
+    assert.match(root.textContent, /撤销忽略未生效/)
+    dismissSkipped = true
+    Array.from(root.querySelectorAll('.comment-row button')).find(b => b.textContent.trim() === '忽略').click()
+    await flushUi()
+    assert.match(root.textContent, /忽略未生效，评论状态已变化/)
+    assert.doesNotMatch(root.querySelector('.wb-toast-stack').textContent, /已忽略/)
+
     // 3. Switch via ArrowRight from 'manual' (1) -> 'draft' (2)
     root.querySelectorAll('.queue-btn')[1].dispatchEvent(
       new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })
@@ -1390,7 +1406,7 @@ test('CommentWatchPage covers 4 queues, keyboard nav, no batch-send in manual/fa
     // Bottom-right toast stack shows 2 active 10s batch countdown toasts + partial-skip receipt toast!
     const stackText = root.querySelector('.wb-toast-stack').textContent
     assert.match(stackText, /第 1 批（1 条）/)
-    assert.match(stackText, /第 2 批（1 条）/)
+    assert.match(stackText, /第 2 批（3 条）/)
     assert.match(stackText, /已排队 2 条，跳过 2 条（已删 1 · 播放页已回 1）/)
 
     // Close batch 1 toast via × button -> batch 1 toast disappears from bottom-right, but remains in 已处理 backup undo!
@@ -1426,6 +1442,22 @@ test('CommentWatchPage covers 4 queues, keyboard nav, no batch-send in manual/fa
           c.data.batchKey === 'b1'
       )
     )
+
+    assert.match(root.textContent, /撤回未生效/)
+    // Expiry during a tab change must not abort the foreground request.
+    const clock = t.mock.method(Date, 'now', () => Date.parse(grace2) + 1)
+    root.querySelectorAll('.queue-btn')[2].click()
+    const foreground = calls.at(-1)
+    assert.equal(foreground.params.tab, 'draft')
+    tick()
+    await flushUi()
+    assert.equal(foreground.signal.aborted, false)
+    clock.mock.restore()
+    root.querySelectorAll('.queue-btn')[3].click()
+    await flushUi()
+    root.querySelector('.history-grace-banner button').click()
+    await flushUi()
+    assert.match(root.textContent, /已撤回 1 条，1 条已发出，1 条已过期或状态已变化/)
 
     // 5. Stop Watch modal & PAUSED flow
     const stopBtn = Array.from(root.querySelectorAll('.wb-top-actions button')).find(
