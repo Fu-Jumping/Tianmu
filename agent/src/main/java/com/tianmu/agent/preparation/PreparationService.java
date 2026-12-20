@@ -322,6 +322,7 @@ public class PreparationService implements AutoCloseable {
             return new Result(Route.HARNESS, new PreparedRequest(run.message, query, Emotion.UNKNOWN, degraded, skipped,
                     known, specification, recognition, resolution), null, null);
         }
+        authorizeTask(specification, run.owner);
         Instant end = deadline(run, runPolicy.understandingTimeout());
         Instant intentEnd = deadline(run, runPolicy.intentTimeout());
         Instant emotionEnd = deadline(run, runPolicy.emotionTimeout());
