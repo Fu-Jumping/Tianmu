@@ -60,8 +60,8 @@ class AgentRuntimeTest {
         assertEquals("danmaku.overview",snapshot.task().specification().type());
         var q=((com.tianmu.agent.core.TaskConditions.Report)snapshot.task().specification().typed()).query();
         assertTrue(q.allTime());assertEquals(com.tianmu.agent.core.DanmakuTypes.ALL_TIME_START,q.start());
-        assertEquals(1,snapshot.preparationCalls());assertFalse(snapshot.answer().evidenceIds().isEmpty());
-        assertTrue(snapshot.preparation().skippedStages().contains("emotion"));
+        assertEquals(3,snapshot.preparationCalls());assertFalse(snapshot.answer().evidenceIds().isEmpty());
+        assertEquals(com.tianmu.agent.core.PreparationTypes.Emotion.NEUTRAL, snapshot.preparation().emotion());
     }
     @Test void serviceEntryPassesPreparedQueryToHarnessWithOwnedEvidence() throws Exception {
         String message = "  查询视频1001昨天的弹幕数  ";

@@ -42,6 +42,7 @@
 
 > 「刚才查了多少条？」可以复用结果。「那前天呢？」只沿用视频和指标，按新日期重新查询。
 
+- **三路并行识别** — 需要模型理解请求时，同时判断用户意图、情绪和是否需要澄清。情绪识别超时不影响任务继续执行。
 - **联合识别** — 用一次模型请求识别主意图、关联任务和缺失信息。服务端校验意图候选和澄清问题，再决定下一步。
 - **追问解析** — 先确定用户指的是哪个视频，再判断能否复用结果。复述前重新核对权限、目标和查询凭据，条件不足时向用户澄清。
 - **执行预算** — 分别限制工具连续失败次数、模型调用次数和总时长。调用前预留 Token，返回后按实际用量结算。
@@ -118,7 +119,7 @@ flowchart TB
     Scope --> Route{"请求如何处理？"}
     Route -->|DIRECT / FAQ| Direct["直接确认或回答常见问题"]
     Route -->|已绑定的指标追问| Follow["校验视频、日期和上轮凭据<br/>区分复述与改期"]
-    Route -->|其他请求| Parse["解析意图与缺失条件<br/>按策略启用联合识别"]
+    Route -->|其他请求| Parse["三路并行识别<br/>意图 · 情绪 · 澄清"]
     Follow --> Ready{"任务条件齐全？"}
     Parse --> Ready
     Ready -->|CLARIFY| Clarify["提出澄清问题<br/>用户补充后发起新请求"]
@@ -201,6 +202,15 @@ java -jar agent/target/operations-agent-0.7.0-SNAPSHOT.jar
 | [系统架构](docs/ARCHITECTURE.md) | 服务边界、业务流程与数据同步 |
 | [Agent 开发指南](agent/README.md) | 决策机制、上下文管理与执行流程 |
 | [部署指南](deploy/site/README.md) | 站点部署与环境配置 |
+
+## Star History
+
+<a href="https://www.star-history.com/?repos=Hanaroku152%2FEchoFrame&type=date&legend=top-left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=Hanaroku152/EchoFrame&type=date&theme=dark&legend=top-left" />
+    <img alt="EchoFrame GitHub Star 趋势图" src="https://api.star-history.com/chart?repos=Hanaroku152/EchoFrame&type=date&legend=top-left" />
+  </picture>
+</a>
 
 ## License
 
