@@ -77,8 +77,8 @@ def catalog():
               "| `agent.compaction.enabled` | true（仅 MySQL 生效） | AGENT_COMPACTION_ENABLED。启动生效，启用需要 MySQL；后台摘要生成需要记忆模型。 |",
               "| `agent.memory.embedding.enabled` | auto | AGENT_MEMORY_EMBEDDING_ENABLED。个人记忆开启且配置独立 endpoint、token-file、revision 后启动；缺少配置时使用关键词召回。显式 true/false 可覆盖。 |", ""]
     lines += ["## agent.preparation 开场规划与报告工具", "", "| 属性键 | 默认值 | 消费及生效语义 |", "|---|---|---|",
-              "| `agent.preparation.mode` | ai-first | 枚举 ai-first / legacy-rules / rule-only，别名 `AGENT_PREPARATION_MODE`。PreparationPolicy → PreparationService。启动绑定，受理时冻结到快照。已有快照缺字段时按旧开场策略处理。显式 deterministic-routing 仍优先。 |",
-              "| `agent.preparation.emotion-enabled` | false | 布尔值，别名 `AGENT_PREPARATION_EMOTION_ENABLED`。启用时另开独立情绪识别调用；全规则模式仍跳过。受理新 Run 时捕获。 |",
+              "| `agent.preparation.mode` | legacy-rules | 枚举 ai-first / legacy-rules / rule-only，别名 `AGENT_PREPARATION_MODE`。PreparationPolicy → PreparationService。启动绑定，受理时冻结到快照。已有快照缺字段时按旧开场策略处理。显式 deterministic-routing 仍优先。 |",
+              "| `agent.preparation.emotion-enabled` | true | 布尔值，别名 `AGENT_PREPARATION_EMOTION_ENABLED`。默认与意图、澄清识别并行，联合识别 V2 可合并调用。FAQ 命中时跳过。受理新 Run 时捕获。 |",
               "| `agent.preparation.report-rule-routing` | true | 布尔值，别名 `AGENT_PREPARATION_REPORT_RULE_ROUTING`。控制 legacy-rules 下已确认的报告和澄清是否走规则快路径。受理新 Run 时捕获。 |",
               "| `agent.preparation.report-execution-acceleration` | true | 布尔值，别名 `AGENT_PREPARATION_REPORT_EXECUTION_ACCELERATION`。BusinessTaskExecutionPolicy 为已锁定代表材料的报告预读技能并缩小工具目录。受理时冻结；历史快照缺字段沿用其旧 reportRuleRouting 值。 |", ""]
     lines += ["## agent.context 投影顺序", "", "| 属性键 | 默认值 | 消费及生效语义 |", "|---|---|---|",

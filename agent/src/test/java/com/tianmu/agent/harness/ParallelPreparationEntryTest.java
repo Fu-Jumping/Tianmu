@@ -40,15 +40,15 @@ class ParallelPreparationEntryTest {
         }
     }
     private PreparationPolicy policy() {
-        return new Binder(new MapConfigurationPropertySource(Map.of("agent.preparation.faq-timeout","300ms",
-                "agent.preparation.mode","legacy-rules","agent.preparation.emotion-enabled","true")))
+        return new Binder(new MapConfigurationPropertySource(Map.of("agent.preparation.faq-timeout","300ms")))
                 .bind("agent.preparation",Bindable.of(PreparationPolicy.class)).get();
     }
     @Test void modelFirstEntryRunsAllThreeBranchesOnTheSameSnapshotBeforeAnyLoopTurn() {
-        var bound=policy(); assertFalse(bound.deterministicRouting()); assertTrue(bound.emotionEnabled());
-        assertTrue(bound.reportRuleRouting());
-        var policy=new PreparationPolicy(bound.faqTimeout(),bound.understandingTimeout(),bound.emotionTimeout(),
-                bound.intentTimeout(),false,true,false);
+        var policy = policy();
+        assertFalse(policy.deterministicRouting());
+        assertFalse(policy.aiFirst());
+        assertTrue(policy.emotionEnabled());
+        assertTrue(policy.reportRuleRouting());
         var barrier=new CyclicBarrier(3); var inputs=new ConcurrentLinkedQueue<Input>();
         try(var f=new HarnessLifecycleTest.Fixture();var preparation=new PreparationService((i,c)->Optional.empty(),new PreparationFlowTest.Model(){
             void meet(Input input){inputs.add(input);try{barrier.await(2,TimeUnit.SECONDS);}catch(Exception e){throw new IllegalStateException(e);}}

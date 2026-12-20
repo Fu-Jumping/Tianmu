@@ -351,9 +351,8 @@ public class PreparationService implements AutoCloseable {
                 c -> model.clarification(contextInput, specification, required.isPresent(), c));
         Branch<IntentRecognition> intent = combined?null:submit(run, "intent", intentEnd, contextInput,
                 c -> IntentCandidateCatalog.validate(contextInput,model.recognizeIntent(contextInput,c)));
-        boolean typedWork = runPolicy.reportRuleRouting() && !resourceLookup && !specification.type().equals("unclassified");
-        if (!runPolicy.emotionEnabled() || typedWork) skipEmotion(run, typedWork ? "RULE_TASK" : "CONFIG_DISABLED");
-        Branch<Emotion> emotion = !unified && runPolicy.emotionEnabled() && !typedWork
+        if (!runPolicy.emotionEnabled()) skipEmotion(run, "CONFIG_DISABLED");
+        Branch<Emotion> emotion = !unified && runPolicy.emotionEnabled()
                 ? submit(run, "emotion", emotionEnd, contextInput, c -> model.emotion(contextInput, c)) : null;
         final var initialRequired=required;
         return harness.stage(run,"agent.prepare.merge",null,null,Map.of("node.type","ROUTING"),()->{
