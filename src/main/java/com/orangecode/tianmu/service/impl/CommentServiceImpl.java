@@ -59,7 +59,11 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
         long commentId = snowflake.nextId();
         CommentResponse response = createAuthorComment(createCommentRequest, commentId);
         if (createCommentRequest.getParentCommentId() == null || createCommentRequest.getParentCommentId() == 0L) {
-            commentWatchInbox.capture(createCommentRequest.getVideoId(), commentId, createCommentRequest.getUserId());
+            commentWatchInbox.capture(
+                createCommentRequest.getVideoId(),
+                commentId,
+                createCommentRequest.getUserId(),
+                createCommentRequest.getContent());
         }
         return response;
     }
@@ -72,6 +76,35 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
                 || createCommentRequest.getContent()==null || createCommentRequest.getContent().isBlank()
                 || createCommentRequest.getContent().length()>4096,ErrorCode.PARAMS_ERROR);
         videoLookup.lockExisting(createCommentRequest.getVideoId());
+
+        long expectedParentId = createCommentRequest.getParentCommentId() == null ? 0L : createCommentRequest.getParentCommentId();
+        Comment existing = this.getById(stableId);
+        if (existing != null) {
+            boolean sameTarget = Objects.equals(existing.getVideoId(), createCommentRequest.getVideoId())
+                    && Objects.equals(existing.getUserId(), createCommentRequest.getUserId())
+                    && Objects.equals(existing.getParentCommentId() == null ? 0L : existing.getParentCommentId(), expectedParentId);
+            ThrowUtils.throwIf(!sameTarget, ErrorCode.CREATE_COMMENT_ERROR);
+            CommentResponse replayResp = new CommentResponse();
+            BeanUtil.copyProperties(existing, replayResp);
+            if (expectedParentId > 0L) {
+                Comment parentComment = this.getOne(new QueryWrapper<Comment>()
+                        .eq("comment_id", expectedParentId)
+                        .eq("video_id", createCommentRequest.getVideoId()));
+                if (parentComment != null) {
+                    User parentUser = userService.lambdaQuery().eq(User::getUserId, parentComment.getUserId()).one();
+                    if (parentUser != null) {
+                        replayResp.setToUserId(parentUser.getUserId());
+                        replayResp.setToNickname(parentUser.getNickname());
+                    }
+                }
+            }
+            User existingAuthor = userService.lambdaQuery().eq(User::getUserId, existing.getUserId()).one();
+            if (existingAuthor != null) {
+                replayResp.setNickname(existingAuthor.getNickname());
+                replayResp.setAvatar(existingAuthor.getAvatar());
+            }
+            return replayResp;
+        }
 
         CommentResponse commentResponse = new CommentResponse();
         // 创建评论
@@ -93,8 +126,10 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
             ThrowUtils.throwIf(parentComment==null,ErrorCode.PARENT_COMMENT_NOT_EXISTS);
             comment.setParentCommentId(createCommentRequest.getParentCommentId());
             User parentUser = userService.lambdaQuery().eq(User::getUserId, parentComment.getUserId()).one();
-            commentResponse.setToUserId(parentUser.getUserId());
-            commentResponse.setToNickname(parentUser.getNickname());
+            if (parentUser != null) {
+                commentResponse.setToUserId(parentUser.getUserId());
+                commentResponse.setToNickname(parentUser.getNickname());
+            }
         }
 
         // 保存评论
@@ -113,8 +148,10 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
         commentResponse.setCreateTime(commentCreate.getCreateTime());
         // 获取评论的用户信息
         User user = userService.lambdaQuery().eq(User::getUserId, comment.getUserId()).one();
-        commentResponse.setNickname(user.getNickname());
-        commentResponse.setAvatar(user.getAvatar());
+        if (user != null) {
+            commentResponse.setNickname(user.getNickname());
+            commentResponse.setAvatar(user.getAvatar());
+        }
         return commentResponse;
     }
 
@@ -157,12 +194,15 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
         // 第一遍遍历：初始化所有评论对象
         for (Comment comment : comments) {
             Long parentId = comment.getParentCommentId();
+            User author = userMap.get(comment.getUserId());
             if (isRootParent(parentId)) {
                 // 顶级评论 -> TMCommentVideoResponse
                 CommentVideoResponse response = new CommentVideoResponse();
                 BeanUtil.copyProperties(comment, response);
-                response.setNickname(userMap.get(comment.getUserId()).getNickname());
-                response.setAvatar(userMap.get(comment.getUserId()).getAvatar());
+                if (author != null) {
+                    response.setNickname(author.getNickname());
+                    response.setAvatar(author.getAvatar());
+                }
                 response.setChildren(new ArrayList<>());
                 videoResponseMap.put(comment.getCommentId(), response);
                 rootComments.add(response);
@@ -170,8 +210,10 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
                 // 子评论 -> TMCommentResponse
                 CommentResponse response = new CommentResponse();
                 BeanUtil.copyProperties(comment, response);
-                response.setNickname(userMap.get(comment.getUserId()).getNickname());
-                response.setAvatar(userMap.get(comment.getUserId()).getAvatar());
+                if (author != null) {
+                    response.setNickname(author.getNickname());
+                    response.setAvatar(author.getAvatar());
+                }
                 commentResponseMap.put(comment.getCommentId(), response);
             }
         }

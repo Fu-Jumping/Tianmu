@@ -27,7 +27,11 @@ public class CommentWatchController {
     public record Reply(String text) {}
     public record CommentReplyRequest(String videoId, String content) {}
     public record BatchApproveRequest(List<CommentWatch.BatchApproveInput> items) {}
-    public record BatchDismissRequest(List<String> commentIds) {}
+    public record BatchDismissRequest(List<String> commentIds, Boolean dismissChatAll) {
+        public BatchDismissRequest(List<String> commentIds) {
+            this(commentIds, null);
+        }
+    }
     public record BatchUndoRequest(List<String> commentIds, String opType, String batchKey) {
         public BatchUndoRequest(List<String> commentIds, String opType) {
             this(commentIds, opType, null);
@@ -101,7 +105,7 @@ public class CommentWatchController {
             @RequestBody BatchDismissRequest request) {
         long actor = user.requireUserId();
         if (request == null) throw new BusinessException(ErrorCode.PARAMS_ERROR);
-        return ResultUtils.success(watch.batchDismiss(actor, videoId, request.commentIds()));
+        return ResultUtils.success(watch.batchDismiss(actor, videoId, request.commentIds(), request.dismissChatAll()));
     }
 
     @PostMapping("/videos/{videoId}/comment-watch/batch-undo")
@@ -132,6 +136,12 @@ public class CommentWatchController {
         long actor = user.requireUserId();
         if (reply == null) throw new BusinessException(ErrorCode.PARAMS_ERROR);
         return ResultUtils.success(watch.retry(actor, videoId, commentId, reply.text()));
+    }
+
+    @PostMapping("/videos/{videoId}/comment-watch/items/{commentId}/archive")
+    public BaseResponse<Boolean> archive(@PathVariable long videoId, @PathVariable long commentId) {
+        watch.archivePlayerReplied(user.requireUserId(), videoId, commentId);
+        return ResultUtils.success(true);
     }
 
     @GetMapping("/comment-watch/adoption-summary")

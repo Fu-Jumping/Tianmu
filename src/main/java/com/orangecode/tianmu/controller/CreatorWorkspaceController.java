@@ -11,14 +11,21 @@ public class CreatorWorkspaceController {
     private final CreatorWorkspace workspace;
     private final CurrentUser user;
     public CreatorWorkspaceController(CreatorWorkspace workspace,CurrentUser user) { this.workspace=workspace; this.user=user; }
-    public record StatusChange(int expectedStatus,int status) {}
+    public record StatusChange(Integer expectedStatus, Integer status) {}
     @GetMapping("/videos")
     public BaseResponse<?> videos(@RequestParam(defaultValue="1") int page,
                                   @RequestParam(required=false) Integer status) {
         return ResultUtils.success(workspace.videos(user.requireUserId(), page, status));
     }
     @PatchMapping("/videos/{id}") public BaseResponse<?> edit(@PathVariable long id,@RequestBody CreatorWorkspace.Edit input) { workspace.edit(user.requireUserId(),id,input); return ResultUtils.success(true); }
-    @PutMapping("/videos/{id}/status") public BaseResponse<?> status(@PathVariable long id,@RequestBody StatusChange input) { workspace.status(user.requireUserId(),id,input.expectedStatus(),input.status()); return ResultUtils.success(true); }
+    @PutMapping("/videos/{id}/status")
+    public BaseResponse<?> status(@PathVariable long id, @RequestBody StatusChange input) {
+        if (input == null || input.expectedStatus() == null || input.status() == null) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR);
+        }
+        workspace.status(user.requireUserId(), id, input.expectedStatus(), input.status());
+        return ResultUtils.success(true);
+    }
     @DeleteMapping("/videos/{id}") public BaseResponse<?> delete(@PathVariable long id) { workspace.deleteVideo(user.requireUserId(),id); return ResultUtils.success(true); }
     @GetMapping("/feedback")
     public BaseResponse<?> feedback(@RequestParam String source,
