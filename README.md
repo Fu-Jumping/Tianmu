@@ -203,6 +203,15 @@ java -jar agent/target/operations-agent-0.7.0-SNAPSHOT.jar
 | [Agent 开发指南](agent/README.md) | 决策机制、上下文管理与执行流程 |
 | [部署指南](deploy/site/README.md) | 站点部署与环境配置 |
 
+## Star History
+
+<a href="https://www.star-history.com/?repos=Hanaroku152%2FEchoFrame&type=date&legend=top-left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=Hanaroku152/EchoFrame&type=date&theme=dark&legend=top-left" />
+    <img alt="EchoFrame GitHub Star 趋势图" src="https://api.star-history.com/chart?repos=Hanaroku152/EchoFrame&type=date&legend=top-left" />
+  </picture>
+</a>
+
 ## License
 
 代码采用 [MIT License](LICENSE)，第三方组件及素材保留各自权利。参与开发请参阅[贡献指南](CONTRIBUTING.md)。
