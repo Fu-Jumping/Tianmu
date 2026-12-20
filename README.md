@@ -90,85 +90,158 @@
 
 ## 系统架构
 
-视频社区采用模块化单体，负责内容、互动和权限。Agent 作为独立服务运行，通过业务接口读取当前用户有权访问的数据。
+### 业务后端与数据同步
 
-```mermaid
-flowchart LR
-    UI["Vue 3 视频社区"] --> Gateway["Nginx"]
-    Gateway -->|HTTP| Business["Spring Boot 业务服务"]
-    Gateway -->|WebSocket| Live["Netty 弹幕服务"]
-    Gateway -->|HTTP / SSE| Agent["Agent 服务"]
-    Live --> MQ["RocketMQ"]
-    MQ --> Worker["弹幕消费者"]
-    Worker --> DB[("业务 MySQL")]
-    Business --> DB
-    Business --> Media["MinIO 媒体存储"]
-    Agent -->|授权工具| Business
-    Agent --> Model["模型服务"]
-    Agent --> State[("任务与记忆存储")]
-    Agent -.-> Trace["Trace 文件或查询服务"]
-```
-
-### 前置处理 · 从用户消息到执行任务
-
-常见问答可以直接返回。遇到「那前天呢？」这类追问，助手先确定要沿用哪个视频，再用新日期准备查询任务。
+视频社区和 Agent 分开运行。助手查询视频数据时，仍要通过业务接口校验当前用户的访问范围。
 
 ```mermaid
 flowchart TB
-    Input["用户消息 · 当前页面 · 会话"] --> Scope["校验执行策略与访问范围<br/>加载本轮会话上下文"]
-    Scope --> Route{"请求如何处理？"}
-    Route -->|DIRECT / FAQ| Direct["直接确认或回答常见问题"]
-    Route -->|已绑定的指标追问| Follow["校验视频、日期和上轮凭据<br/>区分复述与改期"]
-    Route -->|其他请求| Parse["三路并行识别<br/>意图 · 情绪 · 澄清"]
-    Follow --> Ready{"任务条件齐全？"}
-    Parse --> Ready
-    Ready -->|CLARIFY| Clarify["提出澄清问题<br/>用户补充后发起新请求"]
-    Ready -->|HARNESS| Task["召回并筛选记忆，组装任务<br/>按需附加已核验的查询结果"]
-    Task --> Next["PreparedTask<br/>进入 Harness Loop"]
-
-    classDef preparation fill:#e8f1ff,stroke:#4f7db8,color:#1c3555
-    classDef decision fill:#fff4de,stroke:#b99340,color:#58451d
-    classDef result fill:#e6f5ef,stroke:#55977d,color:#234b3d
-    class Input,Scope,Follow,Parse,Task preparation
-    class Route,Ready decision
-    class Direct,Clarify,Next result
+    UI["Vue 3 视频社区"] --> G["Nginx"]
+    G -->|WebSocket| N["Netty 弹幕服务"]
+    G -->|HTTP| B["Spring Boot 业务接口"]
+    G -->|HTTP / SSE| A["创作者助手"]
+    A -->|授权工具| B
+    A --> M["模型服务"]
+    A --> S[("任务与记忆")]
+    N --> Q["RocketMQ"]
+    Q --> W["弹幕消费者"]
+    W --> DB[("MySQL 业务数据")]
+    B --> DB
+    B --> O[("MinIO 视频与封面")]
+    DB -->|Binlog| C["Canal"]
+    C --> R[("Redis 缓存")]
+    C --> E[("Elasticsearch 索引")]
 ```
 
-### Harness Loop · 模型决策与工具执行
+### 弹幕从发送到回放
 
-系统先检查已有证据，能复述已核验的结果时可跳过模型调用。需要新数据时，在轮次、时限和 Token 预算内调用模型和工具。
+同一条弹幕有两条路径。房间里的观众可以先看到它，刷新后能否读到则取决于落库和缓存同步进度。
 
 ```mermaid
 flowchart TB
-    Task["PreparedTask · 已有证据"] --> Initial{"已有结果可交付？"}
-    Initial -->|是| Delivery
-    Initial -->|否| Context
-    subgraph Loop[" "]
-        Context["构建本轮上下文<br/>任务、历史、工具与证据"] --> Decision{"模型决策"}
-        Decision -->|TOOL| Tools["校验权限与参数<br/>单次或批量执行"]
-        Decision -->|CLARIFY| Ask["调用澄清工具"]
-        Tools --> Observe["按调用顺序接收结果<br/>更新证据与执行状态"]
-        Ask --> Observe
-        Decision -->|ANSWER| Check{"核验候选回答与证据"}
-        Observe --> Check
-        Check -->|继续下一轮| Context
-    end
-    Check -->|交付或澄清| Delivery["SSE 交付<br/>回答、报告或澄清问题"]
-    Check -->|等待| Wait["等待异步操作<br/>完成后恢复任务"]
-    Check -->|拒绝| Reject["终止并记录原因"]
-
-    classDef core fill:#f0ecff,stroke:#8971bc,color:#382b59
-    classDef tool fill:#e6f5ef,stroke:#55977d,color:#234b3d
-    classDef result fill:#e8f1ff,stroke:#4f7db8,color:#1c3555
-    class Initial,Context,Decision,Check core
-    class Tools,Ask,Observe tool
-    class Task,Delivery,Wait,Reject result
-    style Loop fill:#fffde7,stroke:#c7bd76,color:#58451d
+    Send["播放器发送弹幕"] --> Check["Netty 校验身份与内容"]
+    Check --> MQ["RocketMQ 接收消息"]
+    MQ -->|发送确认| Broadcast["按房间批量广播"]
+    Broadcast --> Live["在线观众实时看到弹幕"]
+    MQ -->|消费消息| Queue["按视频分队列"]
+    Queue --> Write["按弹幕 ID 幂等写入"]
+    Write -->|成功| DB[("MySQL 弹幕记录")]
+    Write -->|失败| Retry["交回消息队列重试"]
+    DB -->|Binlog| Canal["Canal 更新播放缓存"]
+    Canal --> Replay["后续播放读取弹幕"]
 ```
 
-达到轮次上限时，若已有证据且策略允许，系统会禁用工具并请求最终回答。否则任务以 `STEP_LIMIT` 结束。
+### 一次请求如何进入 Agent
 
-> 图中包含可选路径。自适应路由、联合识别、动态压缩和稳定前缀默认关闭。持久化会话摘要需要 MySQL。
+常见问题命中 FAQ 时可以直接回答。需要模型识别时，三个分支读取同一份请求快照。情绪识别超时会降级为未知，任务仍可继续。
+
+```mermaid
+flowchart TB
+    Input["用户消息、页面与会话"] --> Route{"能否直接回答？"}
+    Route -->|FAQ 或记忆总览| Direct["直接返回结果"]
+    Route -->|否| Resolve["解析视频指代与时间范围"]
+    Resolve --> Check{"规则能否确定下一步？"}
+    Check -->|可以| Merge["核对条件与权限"]
+    Check -->|需要识别| Snapshot["核验权限，固定请求快照"]
+    Snapshot --> Intent["意图识别"]
+    Snapshot --> Mood["情绪识别"]
+    Snapshot --> Clarify["澄清识别"]
+    Intent --> Join["汇合识别结果"]
+    Mood --> Join
+    Clarify --> Join
+    Join --> Merge
+    Merge -->|缺少条件| Ask["向用户提问，等待补充"]
+    Merge -->|条件齐全| Task["组装任务与上下文"]
+```
+
+### Agent 如何决定调用工具还是直接回答
+
+“刚才查到多少条？”可以复用上轮已核验的结果。“那前天呢？”改变了日期，需要保留视频编号并重新查询。每轮执行都受轮次、时限和 Token 预算约束。
+
+```mermaid
+flowchart TB
+    Task["已确认的任务与已有证据"] --> Ready{"证据足够交付？"}
+    Ready -->|是| Direct["直接交付已核验结果"]
+    Ready -->|否| Budget["检查执行预算"]
+    Budget --> Context["选择历史、工具与证据"]
+    Context --> Model{"模型决策"}
+    Model -->|调用工具| Gate["校验权限与参数"]
+    Gate --> Serial["单次或串行执行"]
+    Gate -->|可安全并行| Parallel["并行执行"]
+    Serial --> Results["按调用顺序回填结果"]
+    Parallel --> Results
+    Results --> Judge{"完成条件与证据核验"}
+    Model -->|回答或澄清| Judge
+    Judge -->|通过| Deliver["通过 SSE 交付"]
+    Judge -->|还需信息| Budget
+    Judge -->|异步任务| Wait["保存进度，等待异步结果"]
+    Wait -->|恢复并补入结果| Judge
+    Judge -->|拒绝| Stop["终止并记录原因"]
+```
+
+同一工具连续失败达到上限后，系统停止派发，将批次中尚未启动的调用标记为未执行。恢复任务时，系统从已保存的调用记录重建失败计数。
+
+### 观众反馈如何变成报告
+
+以“观众对哪一段有意见”为例，评论和弹幕提供原话，视频采样提供画面与时间点。材料超过直接阅读预算时，系统按语义聚类，筛选代表性原话。
+
+```mermaid
+flowchart TB
+    Request["确认视频与分析范围"] --> Snapshot["冻结反馈快照"]
+    Snapshot --> Clean["清洗、去重，保留来源 ID"]
+    Clean --> Fit{"能否直接阅读？"}
+    Fit -->|能| Direct["直接阅读原始材料"]
+    Fit -->|不能| Cluster["按语义聚类"]
+    Cluster --> Select["筛选原话与相关回复"]
+    Direct --> Topic["确认主题与证据引用"]
+    Select --> Topic
+    Request -->|需要画面| Video["视频采样与时间点分析"]
+    Video -->|画面概览| Topic
+    Video -->|时间点与观察结果| Write["撰写报告"]
+    Topic --> Write
+    Write --> Verify["核对主题、引用与计数"]
+    Verify --> Report["网页预览与 HTML 下载"]
+```
+
+### 长期记忆如何写入
+
+开启长期记忆后，用户可以明确要求保存偏好，也可以开启自动整理。后台任务在写入前再次确认授权，避免把已经撤回的内容写回记忆。
+
+```mermaid
+flowchart TB
+    Explicit["用户明确要求保存"] --> Job["保存后台整理任务"]
+    Auto["已开启自动整理"] --> Filter{"值得长期保留？"}
+    Filter -->|是| Job
+    Filter -->|否| End["本轮不写入"]
+    Job --> Extract["从原文提取候选事实"]
+    Extract --> Check["复核来源、授权与重复项"]
+    Check --> DB[("MySQL 保存记忆版本与来源")]
+    DB --> Index["异步生成向量索引"]
+    Index --> Vector[("保存版本对应的向量")]
+```
+
+### 下一轮如何召回记忆
+
+“你记得我什么？”直接读取可用的记忆原文。普通问题只带入相关内容。用户修改或删除记忆后，即使检索命中旧向量，也不能引用旧内容。
+
+```mermaid
+flowchart TB
+    Request["新一轮请求"] --> Scope{"允许读取哪些记忆？"}
+    Scope -->|暂停| Off["不读取记忆"]
+    Scope -->|查看记忆| List["分页读取可用原文"]
+    Scope -->|需要相关记忆| Plan["确定本轮可见范围"]
+    Plan --> Core["核心偏好"]
+    Plan --> Words["关键词检索"]
+    Plan -->|向量可用| Semantic["语义检索"]
+    Words --> Rank["融合排序"]
+    Semantic --> Rank
+    Rank --> Select["去重并限制条数与字节数"]
+    Core --> Select
+    Select --> Guard["复核当前版本、来源与权限"]
+    Guard --> Context["选中的事实进入模型上下文"]
+```
+
+> 图中展示默认三路识别和典型业务路径。Planner、联合识别与自适应路由可按需切换。长期记忆写入与召回需要持久化存储。
 
 ## 技术栈
 
