@@ -143,6 +143,10 @@ public class VideoServiceImpl extends ServiceImpl<VideoMapper, Video>
         video.setFileUrl(fileUrl);
         video.setTags(tags);
         video.setVideoId(snowflake.nextId());
+        // Match CommentServiceImpl: write wall-clock timestamps via JDBC storage zone instead of DB CURRENT_TIMESTAMP (UTC).
+        Date now = new Date();
+        video.setCreateTime(now);
+        video.setUpdateTime(now);
 
         // 保存视频
         boolean resultVideo = this.save(video);

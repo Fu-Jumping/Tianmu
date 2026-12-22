@@ -2,6 +2,8 @@ package com.orangecode.tianmu.application;
 
 import com.orangecode.tianmu.common.ErrorCode;
 import com.orangecode.tianmu.exception.BusinessException;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
@@ -9,16 +11,34 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
 
 @Service
 public class CreatorWorkspace {
+    private static final ZoneId DEFAULT_STORAGE_ZONE = ZoneId.of("Asia/Shanghai");
     private final JdbcTemplate db;
     private final StringRedisTemplate redis;
     private final CommentWatchInbox watchInbox;
+    private final ZoneId storageZone;
+
     public CreatorWorkspace(JdbcTemplate db, StringRedisTemplate redis, CommentWatchInbox watchInbox) {
-        this.db=db; this.redis=redis; this.watchInbox=watchInbox;
+        this(db, redis, watchInbox, DEFAULT_STORAGE_ZONE);
+    }
+
+    CreatorWorkspace(JdbcTemplate db, StringRedisTemplate redis, CommentWatchInbox watchInbox, ZoneId storageZone) {
+        this.db = db;
+        this.redis = redis;
+        this.watchInbox = watchInbox;
+        this.storageZone = storageZone == null ? DEFAULT_STORAGE_ZONE : storageZone;
+    }
+
+    @Autowired
+    public CreatorWorkspace(JdbcTemplate db, StringRedisTemplate redis, CommentWatchInbox watchInbox,
+                            @Value("${agent.bridge.datetime-storage-zone:Asia/Shanghai}") String storageZone) {
+        this(db, redis, watchInbox, parseStorageZone(storageZone));
     }
     public record Page<T>(List<T> items, boolean hasMore) {}
     public record VideoItem(String videoId, String title, String description, int status, String coverUrl,
@@ -26,14 +46,15 @@ public class CreatorWorkspace {
                             int watchPendingCount, int watchUrgentCount) {}
     public record FeedbackItem(String itemId, String videoId, String title, String content, String nickname,
                                String createdAt, Double positionSeconds, String authorReplyText,
-                               String watchState, String watchItemState, String watchCategory) {}
+                               String watchState, String watchItemState, String watchCategory,
+                               String watchPrimaryReason, int videoStatus) {}
     public record Edit(String title,String description,String expectedTitle,String expectedDescription) {}
     private record RawVideo(long videoId, String title, String description, int status, String coverUrl, String updatedAt) {}
     private record WatchPlanMeta(String state, String endsAt) {}
     private record WatchCounts(int pending, int urgent) {}
     private record RawFeedback(long itemId, long videoId, int videoStatus, String title, String content,
                                String nickname, String createdAt, Double positionSeconds) {}
-    private record WatchItemMeta(String state, String category) {}
+    private record WatchItemMeta(String state, String category, String primaryReason) {}
     private static BusinessException missing() { return new BusinessException(ErrorCode.NOT_FOUND_ERROR); }
     private static int offset(int page) {
         if (page<1 || page>10000) throw new BusinessException(ErrorCode.PARAMS_ERROR);
@@ -50,6 +71,18 @@ public class CreatorWorkspace {
     }
     private static String formatUtc(LocalDateTime dt) {
         return dt == null ? null : dt.toInstant(ZoneOffset.UTC).toString();
+    }
+    private static ZoneId parseStorageZone(String rawZone) {
+        if (rawZone == null || rawZone.isBlank()) {
+            return DEFAULT_STORAGE_ZONE;
+        }
+        return ZoneId.of(rawZone.strip());
+    }
+    private LocalDateTime storageNow() {
+        return LocalDateTime.now(storageZone).truncatedTo(ChronoUnit.MILLIS);
+    }
+    private String formatStorageTime(LocalDateTime stored) {
+        return stored == null ? null : stored.atZone(storageZone).toInstant().toString();
     }
     private Map<String,Object> owned(long actor,long video) {
         var rows=db.queryForList("SELECT * FROM video WHERE video_id=? AND user_id=? AND is_delete=0 FOR UPDATE",video,actor);
@@ -101,14 +134,17 @@ public class CreatorWorkspace {
                     },
                     planArgs.toArray());
                 db.query(
-                    "SELECT video_id, COUNT(*) AS pending_count, " +
-                    "SUM(CASE WHEN state='FAILED' OR (state='REVIEW' AND category='MANUAL') THEN 1 ELSE 0 END) AS urgent_count " +
-                    "FROM comment_watch_item WHERE video_id IN (" + inClause + ") AND state IN ('REVIEW','FAILED') GROUP BY video_id",
+                    "SELECT wi.video_id, COUNT(*) AS pending_count, " +
+                    "SUM(CASE WHEN wi.state='FAILED' OR (wi.state='REVIEW' AND wi.category='MANUAL') THEN 1 ELSE 0 END) AS urgent_count " +
+                    "FROM comment_watch_item wi " +
+                    "WHERE wi.video_id IN (" + inClause + ") AND wi.state IN ('REVIEW','FAILED') " +
+                    "AND NOT EXISTS (SELECT 1 FROM comment r WHERE r.video_id=wi.video_id AND r.parent_comment_id=wi.comment_id AND r.user_id=? AND (wi.reply_id IS NULL OR r.comment_id <> wi.reply_id)) " +
+                    "GROUP BY wi.video_id",
                     rs -> {
                         countMap.put(rs.getLong("video_id"),
                             new WatchCounts(rs.getInt("pending_count"), rs.getInt("urgent_count")));
                     },
-                    publishedIds.toArray());
+                    concatArgs(publishedIds, actor));
             }
         }
         List<VideoItem> items = new ArrayList<>(slice.size());
@@ -136,7 +172,7 @@ public class CreatorWorkspace {
         var old=owned(actor,video);
         if(!Objects.equals(old.get("title"),input.expectedTitle()) || !Objects.equals(Objects.toString(old.get("description"),""),input.expectedDescription()))
             throw new BusinessException(ErrorCode.OPERATION_ERROR,"稿件已更新，请刷新后编辑");
-        db.update("UPDATE video SET title=?,description=?,status=CASE WHEN status=2 THEN 1 ELSE status END,update_time=GREATEST(CURRENT_TIMESTAMP(3),TIMESTAMPADD(MICROSECOND,1000,update_time)) WHERE video_id=?",input.title().trim(),input.description(),video);
+        db.update("UPDATE video SET title=?,description=?,status=CASE WHEN status=2 THEN 1 ELSE status END,update_time=GREATEST(?,TIMESTAMPADD(MICROSECOND,1000,update_time)) WHERE video_id=?",input.title().trim(),input.description(),storageNow(),video);
         if (((Number) old.get("status")).intValue() == 2) watchInbox.stop(video);
         invalidate(video);
     }
@@ -146,14 +182,14 @@ public class CreatorWorkspace {
         int current=((Number)old.get("status")).intValue();
         if(current!=expected || !(current==2 && target==0 || current==0 && target==1))
             throw new BusinessException(ErrorCode.OPERATION_ERROR,"稿件状态已变化，请刷新后重试");
-        db.update("UPDATE video SET status=?,update_time=GREATEST(CURRENT_TIMESTAMP(3),TIMESTAMPADD(MICROSECOND,1000,update_time)) WHERE video_id=?",target,video);
+        db.update("UPDATE video SET status=?,update_time=GREATEST(?,TIMESTAMPADD(MICROSECOND,1000,update_time)) WHERE video_id=?",target,storageNow(),video);
         if (current == 2) watchInbox.stop(video);
         invalidate(video);
     }
     @Transactional
     public void deleteVideo(long actor,long video) {
         owned(actor,video);
-        db.update("UPDATE video SET is_delete=1,update_time=GREATEST(CURRENT_TIMESTAMP(3),TIMESTAMPADD(MICROSECOND,1000,update_time)) WHERE video_id=?",video);
+        db.update("UPDATE video SET is_delete=1,update_time=GREATEST(?,TIMESTAMPADD(MICROSECOND,1000,update_time)) WHERE video_id=?",storageNow(),video);
         watchInbox.stop(video);
         if(db.update("UPDATE user_stats SET video_count=video_count-1 WHERE user_id=? AND video_count>0",actor)!=1)
             throw new BusinessException(ErrorCode.OPERATION_ERROR,"投稿统计异常，请联系管理员");
@@ -193,7 +229,9 @@ public class CreatorWorkspace {
                 case "unreplied" -> sql.append(
                     " AND NOT EXISTS (SELECT 1 FROM comment r WHERE r.video_id=f.video_id AND r.parent_comment_id=f.comment_id AND r.user_id=v.user_id)");
                 case "draft" -> sql.append(
-                    " AND EXISTS (SELECT 1 FROM comment_watch_item wi WHERE wi.video_id=f.video_id AND wi.comment_id=f.comment_id AND wi.state='REVIEW' AND wi.category IN ('SUGGESTED','THANKS'))");
+                    " AND v.status=2"
+                    + " AND EXISTS (SELECT 1 FROM comment_watch_item wi WHERE wi.video_id=f.video_id AND wi.comment_id=f.comment_id AND wi.state='REVIEW' AND wi.category IN ('SUGGESTED','THANKS')"
+                    + " AND NOT EXISTS (SELECT 1 FROM comment r WHERE r.video_id=wi.video_id AND r.parent_comment_id=wi.comment_id AND r.user_id=v.user_id AND (wi.reply_id IS NULL OR r.comment_id <> wi.reply_id)))");
                 default -> {}
             }
         }
@@ -210,10 +248,12 @@ public class CreatorWorkspace {
         sql.append(" ORDER BY f.create_time DESC,f.").append(id).append(" DESC LIMIT 21 OFFSET ?");
         args.add(off);
 
+        boolean isComment = source.equals("COMMENT");
         List<RawFeedback> raw = db.query(sql.toString(),
             (r, n) -> new RawFeedback(r.getLong("item_id"), r.getLong("video_id"), r.getInt("video_status"),
                 r.getString("title"), r.getString("content"), r.getString("nickname"),
-                r.getString("create_time"), (Double) r.getObject("position_seconds")),
+                isComment ? formatStorageTime(r.getObject("create_time", LocalDateTime.class)) : r.getString("create_time"),
+                (Double) r.getObject("position_seconds")),
             args.toArray());
         boolean hasMore = raw.size() > 20;
         List<RawFeedback> slice = raw.subList(0, Math.min(20, raw.size()));
@@ -221,19 +261,23 @@ public class CreatorWorkspace {
         if (!source.equals("COMMENT") || slice.isEmpty()) {
             List<FeedbackItem> items = slice.stream()
                 .map(r -> new FeedbackItem(Long.toString(r.itemId()), Long.toString(r.videoId()), r.title(),
-                    r.content(), r.nickname(), r.createdAt(), r.positionSeconds(), null, null, null, null))
+                    r.content(), r.nickname(), r.createdAt(), r.positionSeconds(), null, null, null, null, null,
+                    r.videoStatus()))
                 .toList();
             return new Page<>(items, hasMore);
         }
 
+        List<Long> videoIds = slice.stream().map(RawFeedback::videoId).distinct().toList();
+        String videoIn = placeholders(videoIds.size());
         List<Long> commentIds = slice.stream().map(RawFeedback::itemId).distinct().toList();
         Map<Long, String> authorReplies = new HashMap<>();
         String commentIn = placeholders(commentIds.size());
         List<Object> replyArgs = new ArrayList<>();
-        replyArgs.add(actor);
+        replyArgs.addAll(videoIds);
         replyArgs.addAll(commentIds);
+        replyArgs.add(actor);
         db.query(
-            "SELECT parent_comment_id,content FROM comment WHERE user_id=? AND parent_comment_id IN (" + commentIn + ") ORDER BY create_time DESC,comment_id DESC",
+            "SELECT parent_comment_id,content FROM comment WHERE video_id IN (" + videoIn + ") AND parent_comment_id IN (" + commentIn + ") AND user_id=? ORDER BY create_time DESC,comment_id DESC",
             rs -> {
                 authorReplies.putIfAbsent(rs.getLong("parent_comment_id"), rs.getString("content"));
             },
@@ -242,8 +286,6 @@ public class CreatorWorkspace {
         Map<Long, String> watchPlanStates = new HashMap<>();
         Map<Long, WatchItemMeta> watchItems = new HashMap<>();
         if (watchInbox.enabled()) {
-            List<Long> videoIds = slice.stream().map(RawFeedback::videoId).distinct().toList();
-            String videoIn = placeholders(videoIds.size());
             List<Object> planArgs = new ArrayList<>();
             planArgs.add(actor);
             planArgs.addAll(videoIds);
@@ -254,9 +296,10 @@ public class CreatorWorkspace {
                 },
                 planArgs.toArray());
             db.query(
-                "SELECT comment_id,state,category FROM comment_watch_item WHERE comment_id IN (" + commentIn + ")",
+                "SELECT comment_id,state,category,primary_reason FROM comment_watch_item WHERE comment_id IN (" + commentIn + ")",
                 rs -> {
-                    watchItems.put(rs.getLong("comment_id"), new WatchItemMeta(rs.getString("state"), rs.getString("category")));
+                    watchItems.put(rs.getLong("comment_id"),
+                        new WatchItemMeta(rs.getString("state"), rs.getString("category"), rs.getString("primary_reason")));
                 },
                 commentIds.toArray());
         }
@@ -266,7 +309,7 @@ public class CreatorWorkspace {
             String watchState = (!watchInbox.enabled() || r.videoStatus() != 2)
                 ? "NONE"
                 : watchPlanStates.getOrDefault(r.videoId(), "NONE");
-            WatchItemMeta meta = watchInbox.enabled() ? watchItems.get(r.itemId()) : null;
+            WatchItemMeta meta = (watchInbox.enabled() && r.videoStatus() == 2) ? watchItems.get(r.itemId()) : null;
             items.add(new FeedbackItem(
                 Long.toString(r.itemId()),
                 Long.toString(r.videoId()),
@@ -278,7 +321,9 @@ public class CreatorWorkspace {
                 authorReplies.get(r.itemId()),
                 watchState,
                 meta == null ? null : meta.state(),
-                meta == null ? null : meta.category()
+                meta == null ? null : meta.category(),
+                meta == null ? null : meta.primaryReason(),
+                r.videoStatus()
             ));
         }
         return new Page<>(List.copyOf(items), hasMore);
@@ -321,8 +366,16 @@ public class CreatorWorkspace {
                 (org.springframework.jdbc.core.RowCallbackHandler) row -> remaining.incrementAndGet(), video);
         if(db.update("UPDATE video_stats SET "+count+"=?"+(source.equals("DANMAKU")?",bullet_revision=bullet_revision+1":"")+" WHERE video_id=?",remaining.get(),video)!=1)
             throw new BusinessException(ErrorCode.SYSTEM_ERROR);
-        db.update("UPDATE video SET update_time=GREATEST(CURRENT_TIMESTAMP(3),TIMESTAMPADD(MICROSECOND,1000,update_time)) WHERE video_id=?",video);
+        db.update("UPDATE video SET update_time=GREATEST(?,TIMESTAMPADD(MICROSECOND,1000,update_time)) WHERE video_id=?",storageNow(),video);
         invalidate(video);
+    }
+    private static Object[] concatArgs(List<Long> ids, long actor) {
+        Object[] args = new Object[ids.size() + 1];
+        for (int i = 0; i < ids.size(); i++) {
+            args[i] = ids.get(i);
+        }
+        args[ids.size()] = actor;
+        return args;
     }
     private void invalidate(long video) {
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {

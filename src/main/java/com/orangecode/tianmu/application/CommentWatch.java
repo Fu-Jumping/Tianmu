@@ -7,13 +7,20 @@ import com.orangecode.tianmu.exception.BusinessException;
 import com.orangecode.tianmu.model.dto.video.CreateCommentRequest;
 import com.orangecode.tianmu.model.vo.video.CommentResponse;
 import com.orangecode.tianmu.service.CommentService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -32,9 +39,11 @@ import java.util.regex.Pattern;
 
 @Service
 public class CommentWatch {
+    private static final Logger log = LoggerFactory.getLogger(CommentWatch.class);
     private static final int BATCH_SIZE = 32;
     private static final int PAGE_SIZE = 20;
     private static final int MAX_BATCH_MUTATION = 20;
+    private static final int MAX_BATCH_DISMISS_ALL = 200;
     private static final Duration WINDOW = Duration.ofHours(72);
     private static final Duration GRACE_WINDOW = Duration.ofSeconds(10);
     private static final Set<String> THANKS = Set.of(
@@ -44,37 +53,22 @@ public class CommentWatch {
     private static final Pattern TRAILING_PUNCT = Pattern.compile("[\\p{P}\\p{Z}]+$");
     private static final String MANUAL_PRIORITY_ORDER = """
         CASE
-            WHEN (LOWER(COALESCE(c.content,'')) LIKE '%http%'
-                OR LOWER(COALESCE(c.content,'')) LIKE '%微信%'
-                OR LOWER(COALESCE(c.content,'')) LIKE '%vx%'
-                OR LOWER(COALESCE(c.content,'')) LIKE '%v信%'
-                OR LOWER(COALESCE(c.content,'')) LIKE '%虚高%'
-                OR LOWER(COALESCE(c.content,'')) LIKE '%差评%'
-                OR LOWER(COALESCE(c.content,'')) LIKE '%垃圾%'
-                OR LOWER(COALESCE(c.content,'')) LIKE '%退%'
-                OR LOWER(COALESCE(c.content,'')) LIKE '%骗%'
-                OR LOWER(COALESCE(c.content,'')) LIKE '%投诉%'
-                OR LOWER(COALESCE(c.content,'')) LIKE '%举报%') THEN 1
-            WHEN (COALESCE(c.content,'') LIKE '%?%'
-                OR COALESCE(c.content,'') LIKE '%？%'
-                OR COALESCE(c.content,'') LIKE '%吗%'
-                OR COALESCE(c.content,'') LIKE '%怎么%'
-                OR COALESCE(c.content,'') LIKE '%请问%'
-                OR COALESCE(c.content,'') LIKE '%为什么%'
-                OR COALESCE(c.content,'') LIKE '%哪里%'
-                OR COALESCE(c.content,'') LIKE '%求%'
-                OR COALESCE(c.content,'') LIKE '%多少%') THEN 2
-            WHEN CHAR_LENGTH(COALESCE(c.content,'')) > 600 THEN 3
+            WHEN i.primary_reason IN ('SAFETY','NEGATIVE') THEN 1
+            WHEN i.primary_reason = 'QUESTION' THEN 2
+            WHEN i.primary_reason IS NULL THEN 3
+            WHEN i.primary_reason = 'UNDECIDED' THEN 4
+            WHEN i.primary_reason = 'CHAT' THEN 5
             ELSE 4
         END ASC, i.comment_id DESC""";
 
-    public record Counts(int failed, int manual, int draft, int history, int pending) {}
+    public record Counts(int failed, int manual, int draft, int history, int pending, int chat, int playerReplied) {}
     public record GraceBatch(String batchKey, String graceEndsAt, List<String> commentIds, int count) {}
     public record Item(String commentId, String content, String state, String category,
                        String draft, String approvedText, String replyId,
                        String authorNickname, String createdAt,
                        boolean playerReplied, String playerReplyText, String playerReplyAt,
-                       int sendAttempts, String failReason, String sendAfter) {}
+                       int sendAttempts, String failReason, String sendAfter,
+                       String primaryReason, String secondaryReason) {}
     public record Page(boolean available, String videoTitle, boolean published, String state,
                        String endsAt, String nextRunAt, List<Item> items, String nextBefore,
                        String activeTab, Counts counts, List<GraceBatch> activeBatches,
@@ -121,40 +115,74 @@ public class CommentWatch {
     private record Video(long ownerId, String title, String description, int status, boolean deleted) {
         boolean published() { return status == 2 && !deleted; }
     }
-    private record Plan(long ownerId, String state, LocalDateTime startedAt, LocalDateTime endsAt, LocalDateTime nextRunAt) {
+    private record Plan(long ownerId, String state, LocalDateTime startedAt, LocalDateTime endsAt,
+                        LocalDateTime nextRunAt, String videoStance, String videoContextNote, String videoBanWords) {
         boolean active() { return state.equals("ACTIVE"); }
     }
-    record VideoContext(String title, String description) {}
+    record VideoContext(String title, String description, String persona) {
+        VideoContext(String title, String description) {
+            this(title, description, null);
+        }
+    }
+    private record AutoEnableState(boolean enabled, LocalDateTime since) {}
     record Pending(long commentId, String content) {}
-    record ReviewBatch(LocalDateTime startedAt, LocalDateTime nextRunAt, VideoContext video, List<Pending> items) {}
+    record ReviewBatch(long ownerId, LocalDateTime startedAt, LocalDateTime nextRunAt, VideoContext video, List<Pending> items) {}
     enum SuggestionType { REPLY, MANUAL }
-    record Suggestion(SuggestionType type, String draft) {}
+    record Suggestion(SuggestionType type, String draft, String primaryReason, String secondaryReason) {
+        Suggestion(SuggestionType type, String draft) {
+            this(type, draft, null, null);
+        }
+    }
     private record Approval(String state, String category, String text, Long replyId, int attempts, LocalDateTime sendAfter) {}
     private record RawItem(long commentId, String content, String state, String category,
                            String draft, String approvedText, Long replyId,
                            int sendAttempts, LocalDateTime sendAfter,
-                           String authorNickname, LocalDateTime createdAt) {}
+                           String authorNickname, LocalDateTime createdAt,
+                           String primaryReason, String secondaryReason) {}
     private record OwnerReply(long replyId, String content, LocalDateTime createdAt) {}
     private record ParsedApprove(long commentId, String reply) {}
     private record VideoOverviewRow(long videoId, String title, String coverUrl, double duration,
                                     String watchState, LocalDateTime watchEndsAt) {}
     private record VideoItemAgg(int failed, int manual, int draft, long latestPendingId, LocalDateTime latestAt) {}
 
-    private static final class InvalidatedCommentException extends BusinessException {
+    static final class InvalidatedCommentException extends BusinessException {
         InvalidatedCommentException(String message) {
             super(ErrorCode.OPERATION_ERROR, message);
         }
     }
 
+    private record RetryableFailureState(int count, LocalDateTime lastAt) {}
     private final JdbcTemplate db;
     private final CommentWatchInbox inbox;
     private final CommentService comments;
+    private final CommentWatchModel model;
+    private final ZoneId commentStorageZone;
+    private final ConcurrentHashMap<Long, RetryableFailureState> unsavedZeroTokenFailures = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, LocalDateTime> lastAllocatedGraceEnd = new ConcurrentHashMap<>();
 
     public CommentWatch(JdbcTemplate db, CommentWatchInbox inbox, CommentService comments) {
+        this(db, inbox, comments, null, ZoneOffset.UTC);
+    }
+
+    public CommentWatch(JdbcTemplate db, CommentWatchInbox inbox, CommentService comments,
+                        @Nullable CommentWatchModel model) {
+        this(db, inbox, comments, model, ZoneOffset.UTC);
+    }
+
+    CommentWatch(JdbcTemplate db, CommentWatchInbox inbox, CommentService comments,
+                 @Nullable CommentWatchModel model, ZoneId commentStorageZone) {
         this.db = db;
         this.inbox = inbox;
         this.comments = comments;
+        this.model = model;
+        this.commentStorageZone = commentStorageZone == null ? ZoneOffset.UTC : commentStorageZone;
+    }
+
+    @Autowired
+    public CommentWatch(JdbcTemplate db, CommentWatchInbox inbox, CommentService comments,
+                        @Nullable CommentWatchModel model,
+                        @Value("${agent.bridge.datetime-storage-zone:Asia/Shanghai}") String commentStorageZone) {
+        this(db, inbox, comments, model, parseStorageZone(commentStorageZone));
     }
 
     public Page view(long actor, long videoId, Long before) {
@@ -167,19 +195,20 @@ public class CommentWatch {
         Plan plan = inbox.enabled() ? plan(videoId) : null;
         if (plan == null || plan.ownerId() != actor) {
             return new Page(inbox.enabled(), video.title(), video.published(), "NONE", null, null,
-                List.of(), null, "manual", new Counts(0, 0, 0, 0, 0), List.of(), false, 1);
+                List.of(), null, "manual", new Counts(0, 0, 0, 0, 0, 0, 0), List.of(), false, 1);
         }
 
-        Counts counts = countsForVideo(videoId);
+        Counts counts = countsForVideo(videoId, video.ownerId());
         List<GraceBatch> activeBatches = activeBatchesForVideo(videoId);
         String activeTab = resolveTab(tab, counts);
 
         List<RawItem> rawRows;
         int pageNum = 1;
-        if (tab == null && page == null) {
+        if (tab == null && page == null && (before != null
+                || (!Boolean.TRUE.equals(hidePlayerReplied) && (historyFilter == null || historyFilter.isBlank())))) {
             rawRows = db.query("""
                 SELECT i.comment_id,c.content,i.state,i.category,i.draft,i.approved_text,i.reply_id,
-                       i.send_attempts,i.send_after,u.nickname,c.create_time
+                       i.send_attempts,i.send_after,u.nickname,c.create_time,i.primary_reason,i.secondary_reason
                 FROM comment_watch_item i
                 LEFT JOIN comment c ON c.comment_id=i.comment_id AND c.video_id=i.video_id
                 LEFT JOIN `user` u ON u.user_id=c.user_id
@@ -195,7 +224,9 @@ public class CommentWatch {
         boolean hasMore = rawRows.size() > PAGE_SIZE;
         List<RawItem> slice = rawRows.subList(0, Math.min(PAGE_SIZE, rawRows.size()));
         List<Item> items = enrichItems(videoId, video.ownerId(), slice);
-        String next = hasMore ? items.get(PAGE_SIZE - 1).commentId() : null;
+        boolean cursorMode = tab == null && page == null && (before != null
+                || (!Boolean.TRUE.equals(hidePlayerReplied) && (historyFilter == null || historyFilter.isBlank())));
+        String next = (cursorMode && hasMore) ? items.get(PAGE_SIZE - 1).commentId() : null;
         return new Page(true, video.title(), video.published(), plan.state(),
             formatUtc(plan.endsAt()),
             plan.active() ? formatUtc(plan.nextRunAt()) : null,
@@ -213,7 +244,14 @@ public class CommentWatch {
             WHERE v.user_id=? AND v.is_delete=0 AND v.status=2
               AND (p.state='ACTIVE'
                    OR (p.state IN ('ENDED','PAUSED','STOPPED')
-                       AND EXISTS (SELECT 1 FROM comment_watch_item wi WHERE wi.video_id=v.video_id AND wi.state IN ('REVIEW','FAILED'))))
+                       AND EXISTS (
+                           SELECT 1 FROM comment_watch_item wi
+                           WHERE wi.video_id=v.video_id AND wi.state IN ('REVIEW','FAILED')
+                             AND NOT EXISTS (
+                                 SELECT 1 FROM comment r
+                                 WHERE r.video_id=wi.video_id AND r.parent_comment_id=wi.comment_id AND r.user_id=v.user_id
+                                   AND (wi.reply_id IS NULL OR r.comment_id <> wi.reply_id)
+                             ))))
             """, (r, n) -> new VideoOverviewRow(
             r.getLong("video_id"),
             r.getString("title"),
@@ -229,17 +267,35 @@ public class CommentWatch {
         List<Long> videoIds = videos.stream().map(VideoOverviewRow::videoId).toList();
         Map<Long, VideoItemAgg> aggMap = new HashMap<>();
         String inClause = placeholders(videoIds.size());
+        List<Object> aggArgs = new ArrayList<>();
+        aggArgs.add(actor);
+        aggArgs.addAll(videoIds);
         db.query("""
-            SELECT i.video_id,
-                   SUM(CASE WHEN i.state='FAILED' THEN 1 ELSE 0 END) AS failed_count,
-                   SUM(CASE WHEN i.state='REVIEW' AND i.category='MANUAL' THEN 1 ELSE 0 END) AS manual_count,
-                   SUM(CASE WHEN i.state='REVIEW' AND i.category IN ('SUGGESTED','THANKS') THEN 1 ELSE 0 END) AS draft_count,
-                   MAX(CASE WHEN i.state IN ('REVIEW','FAILED') THEN i.comment_id ELSE NULL END) AS latest_pending_id,
-                   MAX(CASE WHEN i.state IN ('REVIEW','FAILED') THEN c.create_time ELSE NULL END) AS latest_pending_at,
-                   MAX(c.create_time) AS latest_any_at
-            FROM comment_watch_item i
-            LEFT JOIN comment c ON c.comment_id=i.comment_id AND c.video_id=i.video_id
-            WHERE i.video_id IN (""" + inClause + ") GROUP BY i.video_id",
+            SELECT t.video_id,
+                   SUM(CASE WHEN t.state='FAILED' AND t.has_owner_reply=0
+                        THEN 1 ELSE 0 END) AS failed_count,
+                   SUM(CASE WHEN t.state='REVIEW' AND t.category='MANUAL' AND t.has_owner_reply=0
+                        THEN 1 ELSE 0 END) AS manual_count,
+                   SUM(CASE WHEN t.state='REVIEW' AND t.category IN ('SUGGESTED','THANKS') AND t.has_owner_reply=0
+                        THEN 1 ELSE 0 END) AS draft_count,
+                   MAX(CASE WHEN t.state IN ('REVIEW','FAILED') AND t.has_owner_reply=0
+                        THEN t.comment_id ELSE NULL END) AS latest_pending_id,
+                   MAX(CASE WHEN t.state IN ('REVIEW','FAILED') AND t.has_owner_reply=0
+                        THEN t.create_time ELSE NULL END) AS latest_pending_at,
+                   MAX(t.create_time) AS latest_any_at
+            FROM (
+                SELECT i.video_id, i.state, i.category, i.comment_id, c.create_time,
+                       CASE WHEN EXISTS (
+                           SELECT 1 FROM comment r
+                           WHERE r.video_id=i.video_id AND r.parent_comment_id=i.comment_id AND r.user_id=?
+                             AND (i.reply_id IS NULL OR r.comment_id <> i.reply_id)
+                       ) THEN 1 ELSE 0 END AS has_owner_reply
+                FROM comment_watch_item i
+                LEFT JOIN comment c ON c.comment_id=i.comment_id AND c.video_id=i.video_id
+                WHERE i.video_id IN (""" + inClause + """
+                )
+            ) t
+            GROUP BY t.video_id""",
             rs -> {
                 LocalDateTime pendingAt = rs.getObject("latest_pending_at", LocalDateTime.class);
                 LocalDateTime anyAt = rs.getObject("latest_any_at", LocalDateTime.class);
@@ -251,7 +307,7 @@ public class CommentWatch {
                     latestPendingId == null ? 0L : latestPendingId,
                     pendingAt != null ? pendingAt : anyAt));
             },
-            videoIds.toArray());
+            aggArgs.toArray());
 
         record SortEntry(WatchedVideoItem item, int rank, long latestPendingId, long videoId) {}
         List<SortEntry> entries = new ArrayList<>(videos.size());
@@ -275,7 +331,7 @@ public class CommentWatch {
                 agg.failed(),
                 agg.manual(),
                 agg.draft(),
-                formatUtc(agg.latestAt()));
+                formatCommentTime(agg.latestAt()));
             entries.add(new SortEntry(item, priorityRank(agg.failed(), agg.manual(), agg.draft()), agg.latestPendingId(), v.videoId()));
         }
         entries.sort(Comparator.comparingInt(SortEntry::rank)
@@ -312,23 +368,32 @@ public class CommentWatch {
     @Transactional
     public void setEnabled(long actor, long videoId, boolean enabled) {
         requireFeature();
-        Video video = requireOwner(videoId, actor, true);
-        Plan current = plan(videoId);
-        if (current != null && current.ownerId() != actor) throw missing();
         if (!enabled) {
+            requireOwner(videoId, actor, true);
+            Plan current = plan(videoId, false);
+            if (current == null) return;
+            if (current.ownerId() != actor) throw missing();
             inbox.stop(videoId);
             return;
         }
-        if (!video.published()) throw operation("只有公开稿件可以开启评论值守");
         LocalDateTime now = now();
+        Video video = requireOwner(videoId, actor, true);
+        Plan current = plan(videoId, false);
+        if (current != null && current.ownerId() != actor) throw missing();
+        if (!video.published()) throw operation("只有公开稿件可以开启评论值守");
         if (current != null && current.active() && now.isBefore(current.endsAt())) return;
         LocalDateTime end = now.plus(WINDOW);
         LocalDateTime firstRun = now.plusMinutes(5);
         if (current == null) {
-            db.update("""
-                INSERT INTO comment_watch_plan(video_id,owner_id,state,started_at,ends_at,next_run_at)
+            int inserted = db.update("""
+                INSERT IGNORE INTO comment_watch_plan(video_id,owner_id,state,started_at,ends_at,next_run_at)
                 VALUES (?,?,'ACTIVE',?,?,?)
                 """, videoId, actor, now, end, firstRun);
+            if (inserted == 0) {
+                db.update("""
+                    UPDATE comment_watch_plan SET state='ACTIVE',started_at=?,ends_at=?,next_run_at=? WHERE video_id=?
+                    """, now, end, firstRun, videoId);
+            }
         } else {
             db.update("""
                 UPDATE comment_watch_plan SET state='ACTIVE',started_at=?,ends_at=?,next_run_at=? WHERE video_id=?
@@ -336,7 +401,7 @@ public class CommentWatch {
         }
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = InvalidatedCommentException.class)
     public void approve(long actor, long videoId, long commentId, String text) {
         requireFeature();
         Video video = requireOwner(videoId, actor, true);
@@ -352,6 +417,14 @@ public class CommentWatch {
             throw operation("这条评论当前无法确认");
         }
         if (!video.published() || plan.state().equals("STOPPED")) throw operation("这条评论当前无法发送");
+        if (!commentExists(videoId, commentId)) {
+            inbox.commentDeleted(videoId, commentId);
+            throw new InvalidatedCommentException("原评论已删除，无法发送");
+        }
+        if (ownerReplied(videoId, commentId, video.ownerId(), item.replyId())) {
+            inbox.commentDeleted(videoId, commentId);
+            throw new InvalidatedCommentException("该评论已在播放页回复，无需重复发送");
+        }
         long replyId = item.replyId() != null ? item.replyId() : nextId();
         LocalDateTime sendAt = now();
         if (item.sendAfter() != null && sendAt.equals(item.sendAfter().truncatedTo(ChronoUnit.MILLIS))) {
@@ -369,10 +442,42 @@ public class CommentWatch {
         requireOwner(videoId, actor, true);
         Plan plan = plan(videoId);
         if (plan == null || plan.ownerId() != actor) throw missing();
+        Long ownerVideoId = db.queryForList(
+            "SELECT video_id FROM comment_watch_item WHERE comment_id=?",
+            Long.class, commentId).stream().findFirst().orElse(null);
+        if (ownerVideoId == null || ownerVideoId != videoId) {
+            throw missing();
+        }
         if (db.update("""
             UPDATE comment_watch_item SET state='DISMISSED',send_after=NULL
             WHERE video_id=? AND comment_id=? AND state IN ('REVIEW','FAILED')
             """, videoId, commentId) == 0) throw operation("这条评论当前无法忽略");
+    }
+
+    @Transactional
+    public void archivePlayerReplied(long actor, long videoId, long commentId) {
+        requireFeature();
+        Video video = requireOwner(videoId, actor, true);
+        Plan plan = plan(videoId);
+        if (plan == null || plan.ownerId() != actor) throw missing();
+        Approval item = approval(videoId, commentId);
+        if (item == null) throw missing();
+        if ("INVALID".equals(item.state())) {
+            if (!ownerReplied(videoId, commentId, video.ownerId(), item.replyId()) && commentExists(videoId, commentId)) {
+                throw operation("仅待处理的评论可归档");
+            }
+            return;
+        }
+        if (!"REVIEW".equals(item.state()) && !"FAILED".equals(item.state())) {
+            throw operation("仅待处理的评论可归档");
+        }
+        if (!ownerReplied(videoId, commentId, video.ownerId(), item.replyId()) && commentExists(videoId, commentId)) {
+            throw operation("仅已回复或已删除的评论可归档");
+        }
+        db.update("""
+            UPDATE comment_watch_item SET state='INVALID'
+            WHERE video_id=? AND comment_id=? AND state IN ('REVIEW','FAILED')
+            """, videoId, commentId);
     }
 
     @Transactional
@@ -409,9 +514,21 @@ public class CommentWatch {
                 skippedItems.add(new SkippedItem(Long.toString(entry.commentId()), "DELETED"));
                 continue;
             }
-            if (ownerReplied(videoId, entry.commentId(), video.ownerId())) {
+            if ("SENT".equals(item.state())) {
+                skippedItems.add(new SkippedItem(Long.toString(entry.commentId()), "ALREADY_SENT"));
+                continue;
+            }
+            if (ownerReplied(videoId, entry.commentId(), video.ownerId(), item.replyId())) {
                 inbox.commentDeleted(videoId, entry.commentId());
                 skippedItems.add(new SkippedItem(Long.toString(entry.commentId()), "PLAYER_REPLIED"));
+                continue;
+            }
+            if ("APPROVED".equals(item.state())) {
+                skippedItems.add(new SkippedItem(Long.toString(entry.commentId()), "ALREADY_QUEUED"));
+                continue;
+            }
+            if ("DISMISSED".equals(item.state()) || "INVALID".equals(item.state())) {
+                skippedItems.add(new SkippedItem(Long.toString(entry.commentId()), "STATE_CHANGED"));
                 continue;
             }
             if (!"REVIEW".equals(item.state()) || !Set.of("SUGGESTED", "THANKS").contains(item.category())) {
@@ -439,8 +556,50 @@ public class CommentWatch {
 
     @Transactional
     public BatchDismissResult batchDismiss(long actor, long videoId, List<String> commentIds) {
+        return batchDismiss(actor, videoId, commentIds, Boolean.FALSE);
+    }
+
+    @Transactional
+    public BatchDismissResult batchDismiss(long actor, long videoId, List<String> commentIds, Boolean dismissChatAll) {
         requireFeature();
-        List<Long> ids = parseBatchIds(commentIds);
+        if (Boolean.TRUE.equals(dismissChatAll)) {
+            Video video = requireOwner(videoId, actor, true);
+            Plan plan = plan(videoId);
+            if (plan == null || plan.ownerId() != actor) throw missing();
+            List<Long> chatIds = db.queryForList("""
+                SELECT i.comment_id FROM comment_watch_item i
+                WHERE i.video_id=? AND i.state='REVIEW' AND i.category='MANUAL' AND i.primary_reason='CHAT'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM comment r
+                      WHERE r.video_id=i.video_id AND r.parent_comment_id=i.comment_id AND r.user_id=?
+                        AND (i.reply_id IS NULL OR r.comment_id <> i.reply_id)
+                  )
+                ORDER BY i.comment_id DESC LIMIT ?
+                """, Long.class, videoId, video.ownerId(), MAX_BATCH_DISMISS_ALL);
+            if (chatIds.isEmpty()) {
+                return new BatchDismissResult(0, List.of());
+            }
+            LocalDateTime dismissGraceEnd = allocateUniqueGraceEnd(videoId, now());
+            List<String> dismissedIds = new ArrayList<>(chatIds.size());
+            for (long commentId : chatIds) {
+                int updated = db.update("""
+                    UPDATE comment_watch_item SET state='DISMISSED',send_after=?
+                    WHERE video_id=? AND comment_id=? AND state='REVIEW' AND category='MANUAL' AND primary_reason='CHAT'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM comment r
+                          WHERE r.video_id=comment_watch_item.video_id AND r.parent_comment_id=comment_watch_item.comment_id AND r.user_id=?
+                            AND (comment_watch_item.reply_id IS NULL OR r.comment_id <> comment_watch_item.reply_id)
+                      )
+                    """, dismissGraceEnd, videoId, commentId, video.ownerId());
+                if (updated > 0) {
+                    dismissedIds.add(Long.toString(commentId));
+                }
+            }
+            String graceToken = dismissedIds.isEmpty() ? null : formatUtc(dismissGraceEnd);
+            return new BatchDismissResult(dismissedIds.size(), List.copyOf(dismissedIds), graceToken, graceToken);
+        }
+
+        List<Long> ids = parseBatchIds(commentIds, MAX_BATCH_MUTATION);
         requireOwner(videoId, actor, true);
         Plan plan = plan(videoId);
         if (plan == null || plan.ownerId() != actor) throw missing();
@@ -448,6 +607,12 @@ public class CommentWatch {
         LocalDateTime dismissGraceEnd = allocateUniqueGraceEnd(videoId, now());
         List<String> dismissedIds = new ArrayList<>();
         for (long commentId : ids) {
+            Long ownerVideoId = db.queryForList(
+                "SELECT video_id FROM comment_watch_item WHERE comment_id=?",
+                Long.class, commentId).stream().findFirst().orElse(null);
+            if (ownerVideoId == null || ownerVideoId != videoId) {
+                continue;
+            }
             int updated = db.update("""
                 UPDATE comment_watch_item SET state='DISMISSED',send_after=?
                 WHERE video_id=? AND comment_id=? AND state IN ('REVIEW','FAILED')
@@ -463,11 +628,12 @@ public class CommentWatch {
     @Transactional
     public BatchUndoResult batchUndo(long actor, long videoId, List<String> commentIds, String opType, String batchKey) {
         requireFeature();
-        List<Long> ids = parseBatchIds(commentIds);
         String op = opType == null ? "" : opType.strip().toLowerCase(Locale.ROOT);
         if (!op.equals("approve") && !op.equals("dismiss")) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "不支持的撤销类型");
         }
+        int maxIds = op.equals("dismiss") ? MAX_BATCH_DISMISS_ALL : MAX_BATCH_MUTATION;
+        List<Long> ids = parseBatchIds(commentIds, maxIds);
         LocalDateTime expectedGraceEnd = parseRequiredBatchKey(batchKey);
         requireOwner(videoId, actor, true);
         Plan plan = plan(videoId);
@@ -521,11 +687,22 @@ public class CommentWatch {
                     skipped++;
                     continue;
                 }
+                if (!commentExists(videoId, commentId)) {
+                    db.update("""
+                        UPDATE comment_watch_item SET state='INVALID',send_after=NULL
+                        WHERE video_id=? AND comment_id=? AND state='DISMISSED'
+                          AND send_after=? AND send_after>?
+                          AND (primary_reason IS NULL OR primary_reason NOT IN ('AUTO_AT_CHAT','FAST_PRAISE_IGNORE'))
+                        """, videoId, commentId, expectedGraceEnd, now);
+                    skipped++;
+                    continue;
+                }
                 String restoredState = item.attempts() >= 3 ? "FAILED" : "REVIEW";
                 int updated = db.update("""
                     UPDATE comment_watch_item SET state=?,send_after=NULL
                     WHERE video_id=? AND comment_id=? AND state='DISMISSED'
                       AND send_after=? AND send_after>?
+                      AND (primary_reason IS NULL OR primary_reason NOT IN ('AUTO_AT_CHAT','FAST_PRAISE_IGNORE'))
                     """, restoredState, videoId, commentId, expectedGraceEnd, now);
                 if (updated > 0) {
                     reverted++;
@@ -544,9 +721,15 @@ public class CommentWatch {
         Plan plan = plan(videoId);
         if (plan == null || plan.ownerId() != actor) return new PendingImpact(0);
         Integer count = db.queryForObject("""
-            SELECT COUNT(*) FROM comment_watch_item
-            WHERE video_id=? AND state IN ('PENDING','REVIEW','APPROVED','FAILED')
-            """, Integer.class, videoId);
+            SELECT COUNT(*) FROM comment_watch_item i
+            WHERE i.video_id=? AND i.state IN ('PENDING','REVIEW','APPROVED','FAILED')
+              AND (i.state NOT IN ('REVIEW','FAILED')
+                   OR NOT EXISTS (
+                       SELECT 1 FROM comment r
+                       WHERE r.video_id=i.video_id AND r.parent_comment_id=i.comment_id AND r.user_id=?
+                         AND (i.reply_id IS NULL OR r.comment_id <> i.reply_id)
+                   ))
+            """, Integer.class, videoId, actor);
         return new PendingImpact(count == null ? 0 : count);
     }
 
@@ -561,9 +744,14 @@ public class CommentWatch {
 
         inbox.pause(videoId);
         Integer preserved = db.queryForObject("""
-            SELECT COUNT(*) FROM comment_watch_item
-            WHERE video_id=? AND state IN ('REVIEW','FAILED')
-            """, Integer.class, videoId);
+            SELECT COUNT(*) FROM comment_watch_item i
+            WHERE i.video_id=? AND i.state IN ('REVIEW','FAILED')
+              AND NOT EXISTS (
+                  SELECT 1 FROM comment r
+                  WHERE r.video_id=i.video_id AND r.parent_comment_id=i.comment_id AND r.user_id=?
+                    AND (i.reply_id IS NULL OR r.comment_id <> i.reply_id)
+              )
+            """, Integer.class, videoId, actor);
         Integer batches = db.queryForObject("""
             SELECT COUNT(DISTINCT send_after) FROM comment_watch_item
             WHERE video_id=? AND state='APPROVED' AND send_attempts=0 AND send_after>?
@@ -588,7 +776,7 @@ public class CommentWatch {
             inbox.commentDeleted(videoId, commentId);
             throw new InvalidatedCommentException("原评论已删除，无法重新发送");
         }
-        if (ownerReplied(videoId, commentId, video.ownerId())) {
+        if (ownerReplied(videoId, commentId, video.ownerId(), item.replyId())) {
             inbox.commentDeleted(videoId, commentId);
             throw new InvalidatedCommentException("该评论已在播放页回复，无需重新发送");
         }
@@ -617,7 +805,11 @@ public class CommentWatch {
         };
 
         StringBuilder sql = new StringBuilder("""
-            SELECT i.state,i.draft,i.approved_text
+            SELECT i.state,
+                   CASE WHEN i.draft IS NOT NULL AND i.approved_text IS NOT NULL
+                             AND REGEXP_REPLACE(i.draft, '^[ \\t\\r\\n\u000B\u000C\u001C-\u001F\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+|[ \\t\\r\\n\u000B\u000C\u001C-\u001F\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+$', '')
+                               = REGEXP_REPLACE(i.approved_text, '^[ \\t\\r\\n\u000B\u000C\u001C-\u001F\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+|[ \\t\\r\\n\u000B\u000C\u001C-\u001F\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+$', '')
+                        THEN 1 ELSE 0 END AS direct_match
             FROM comment_watch_item i
             JOIN comment_watch_plan p ON p.video_id=i.video_id
             LEFT JOIN comment c ON c.comment_id=i.comment_id AND c.video_id=i.video_id
@@ -629,7 +821,8 @@ public class CommentWatch {
             args.add(videoId);
         }
         if (cutoff != null) {
-            sql.append(" AND COALESCE(c.create_time,p.started_at)>=?");
+            sql.append(" AND ((c.create_time IS NOT NULL AND c.create_time >= ?) OR (c.create_time IS NULL AND p.started_at >= ?))");
+            args.add(utcToStorage(cutoff));
             args.add(cutoff);
         }
 
@@ -638,16 +831,10 @@ public class CommentWatch {
             String state = rs.getString("state");
             if ("DISMISSED".equals(state)) {
                 counters[2]++;
+            } else if (rs.getInt("direct_match") != 0) {
+                counters[0]++;
             } else {
-                String draft = rs.getString("draft");
-                String approved = rs.getString("approved_text");
-                String d = draft == null ? "" : draft.strip();
-                String a = approved == null ? "" : approved.strip();
-                if (d.equals(a)) {
-                    counters[0]++;
-                } else {
-                    counters[1]++;
-                }
+                counters[1]++;
             }
         }, args.toArray());
 
@@ -669,6 +856,236 @@ public class CommentWatch {
             false);
     }
 
+    @Transactional
+    public boolean tryAutoEnableForVideo(long videoId) {
+        if (!inbox.enabled()) {
+            return false;
+        }
+        LocalDateTime now = now();
+        long offsetSeconds = storageOffsetSeconds(now);
+        StringBuilder sql = new StringBuilder("""
+            SELECT v.user_id
+            FROM video v
+            JOIN comment_watch_creator_config cfg ON cfg.user_id = v.user_id
+            WHERE v.video_id = ?
+              AND v.status = 2
+              AND v.is_delete = 0
+              AND cfg.auto_enable_new_video = 1
+              AND cfg.auto_enable_since IS NOT NULL
+            """);
+        List<Object> args = new ArrayList<>();
+        args.add(videoId);
+        if (offsetSeconds == 0) {
+            sql.append("  AND v.create_time >= cfg.auto_enable_since\n");
+        } else {
+            sql.append("  AND v.create_time >= TIMESTAMPADD(SECOND, ?, cfg.auto_enable_since)\n");
+            args.add(offsetSeconds);
+        }
+        sql.append("  AND NOT EXISTS (SELECT 1 FROM comment_watch_plan p WHERE p.video_id = v.video_id)");
+        List<Long> ownerIds = db.queryForList(sql.toString(), Long.class, args.toArray());
+        if (ownerIds.isEmpty()) {
+            return false;
+        }
+        long ownerId = ownerIds.get(0);
+        // Re-check creator config with lock before locking video to keep global lock order (creator_config -> video).
+        if (!isAutoEnableStillEligible(ownerId, videoId, offsetSeconds, false)) {
+            return false;
+        }
+        Video locked = video(videoId, " FOR UPDATE SKIP LOCKED");
+        if (locked == null || !locked.published() || locked.ownerId() != ownerId) {
+            return false;
+        }
+        int inserted = db.update("""
+            INSERT IGNORE INTO comment_watch_plan(video_id, owner_id, state, started_at, ends_at, next_run_at)
+            VALUES (?, ?, 'ACTIVE', ?, ?, ?)
+            """, videoId, ownerId, now, now.plus(WINDOW), now.plusMinutes(5));
+        return inserted > 0;
+    }
+
+    private boolean isAutoEnableStillEligible(long ownerId, long videoId, long offsetSeconds, boolean skipLocked) {
+        String lockClause = skipLocked ? " FOR UPDATE SKIP LOCKED" : " FOR UPDATE";
+        AutoEnableState state = db.query("""
+            SELECT auto_enable_new_video, auto_enable_since
+            FROM comment_watch_creator_config
+            WHERE user_id=?""" + lockClause, (r, n) -> new AutoEnableState(
+                r.getInt("auto_enable_new_video") != 0,
+                r.getObject("auto_enable_since", LocalDateTime.class)), ownerId)
+            .stream().findFirst().orElse(new AutoEnableState(false, null));
+        if (!state.enabled() || state.since() == null) {
+            return false;
+        }
+        LocalDateTime threshold = offsetSeconds == 0 ? state.since() : state.since().plusSeconds(offsetSeconds);
+        Integer matched = db.queryForObject("""
+            SELECT COUNT(*) FROM video
+            WHERE video_id=? AND user_id=? AND status=2 AND is_delete=0 AND create_time >= ?
+            """, Integer.class, videoId, ownerId, threshold);
+        return matched != null && matched > 0;
+    }
+
+    @Transactional
+    public int autoEnableNewPublishedVideos() {
+        if (!inbox.enabled()) {
+            return 0;
+        }
+        LocalDateTime now = now();
+        long offsetSeconds = storageOffsetSeconds(now);
+        record Candidate(long videoId, long ownerId) {}
+        StringBuilder sql = new StringBuilder("""
+            SELECT v.video_id, v.user_id
+            FROM video v
+            JOIN comment_watch_creator_config cfg ON cfg.user_id = v.user_id
+            WHERE v.status = 2
+              AND v.is_delete = 0
+              AND cfg.auto_enable_new_video = 1
+              AND cfg.auto_enable_since IS NOT NULL
+            """);
+        List<Object> args = new ArrayList<>();
+        if (offsetSeconds == 0) {
+            sql.append("  AND v.create_time >= cfg.auto_enable_since\n");
+        } else {
+            sql.append("  AND v.create_time >= TIMESTAMPADD(SECOND, ?, cfg.auto_enable_since)\n");
+            args.add(offsetSeconds);
+        }
+        sql.append("""
+              AND NOT EXISTS (SELECT 1 FROM comment_watch_plan p WHERE p.video_id = v.video_id)
+            ORDER BY v.create_time ASC, v.video_id ASC
+            LIMIT 32""");
+        List<Candidate> candidates = new ArrayList<>(db.query(
+            sql.toString(),
+            (r, n) -> new Candidate(r.getLong("video_id"), r.getLong("user_id")),
+            args.toArray()));
+        if (candidates.isEmpty()) {
+            return 0;
+        }
+        // Sort by (ownerId, videoId) before locking to avoid cross-owner deadlocks across concurrent workers.
+        candidates.sort(Comparator.comparingLong(Candidate::ownerId).thenComparingLong(Candidate::videoId));
+        LocalDateTime endsAt = now.plus(WINDOW);
+        LocalDateTime firstRun = now.plusMinutes(5);
+        int enabledCount = 0;
+        for (Candidate c : candidates) {
+            // Re-check creator config with SKIP LOCKED before locking video to avoid cross-owner blocking/deadlock.
+            if (!isAutoEnableStillEligible(c.ownerId(), c.videoId(), offsetSeconds, true)) {
+                continue;
+            }
+            Video locked = video(c.videoId(), " FOR UPDATE SKIP LOCKED");
+            if (locked == null || !locked.published() || locked.ownerId() != c.ownerId()) {
+                continue;
+            }
+            int inserted = db.update("""
+                INSERT IGNORE INTO comment_watch_plan(video_id, owner_id, state, started_at, ends_at, next_run_at)
+                VALUES (?, ?, 'ACTIVE', ?, ?, ?)
+                """, c.videoId(), c.ownerId(), now, endsAt, firstRun);
+            if (inserted > 0) {
+                enabledCount++;
+            }
+        }
+        return enabledCount;
+    }
+
+    public boolean shouldBackoffRetryableReview(long videoId) {
+        LocalDateTime recentCutoff = now().minusMinutes(30);
+        record UsageAttemptRow(LocalDateTime createdAt, boolean zeroTokenFailure) {}
+        List<UsageAttemptRow> recent = db.query("""
+            SELECT created_at, fallback_used, prompt_tokens, completion_tokens
+            FROM comment_watch_usage_log
+            WHERE video_id=? AND created_at >= ?
+            ORDER BY created_at DESC, id DESC
+            LIMIT 20
+            """, (r, n) -> new UsageAttemptRow(
+                r.getObject("created_at", LocalDateTime.class),
+                r.getInt("fallback_used") != 0
+                    && r.getInt("prompt_tokens") == 0
+                    && r.getInt("completion_tokens") == 0), videoId, recentCutoff);
+        // Group consecutive rows sharing created_at (one recordUsageLogs batch) so mixed
+        // [chunk1 success, chunk2 retryable failure] runs never loop infinitely.
+        int consecutiveZeroTokenFailures = 0;
+        int idx = 0;
+        while (idx < recent.size()) {
+            LocalDateTime groupTime = recent.get(idx).createdAt();
+            int groupFailures = 0;
+            do {
+                if (recent.get(idx).zeroTokenFailure()) {
+                    groupFailures++;
+                }
+                idx++;
+            } while (idx < recent.size() && groupTime != null && groupTime.equals(recent.get(idx).createdAt()));
+            if (groupFailures == 0) {
+                break;
+            }
+            consecutiveZeroTokenFailures += groupFailures;
+            if (consecutiveZeroTokenFailures >= 3) {
+                unsavedZeroTokenFailures.remove(videoId);
+                return false;
+            }
+        }
+        RetryableFailureState unsaved = unsavedZeroTokenFailures.get(videoId);
+        int unsavedCount = 0;
+        if (unsaved != null) {
+            if (unsaved.lastAt().isBefore(recentCutoff)) {
+                unsavedZeroTokenFailures.remove(videoId, unsaved);
+            } else {
+                unsavedCount = unsaved.count();
+            }
+        }
+        if (consecutiveZeroTokenFailures + unsavedCount >= 3) {
+            unsavedZeroTokenFailures.remove(videoId);
+            return false;
+        }
+        return true;
+    }
+
+    public void recordUsageLogs(long videoId, long ownerId, List<CommentWatchModel.UsageRecord> usageLogs) {
+        if (usageLogs == null || usageLogs.isEmpty()) {
+            return;
+        }
+        LocalDateTime createdAt = now();
+        LocalDateTime recentCutoff = createdAt.minusMinutes(30);
+        if (unsavedZeroTokenFailures.size() > 1024) {
+            unsavedZeroTokenFailures.entrySet().removeIf(e -> e.getValue().lastAt().isBefore(recentCutoff));
+        }
+        boolean sawZeroTokenFailure = false;
+        boolean sawNonZeroOrOkWrite = false;
+        for (CommentWatchModel.UsageRecord usage : usageLogs) {
+            if (usage == null) continue;
+            boolean zeroTokenFailure = usage.fallbackUsed()
+                && usage.promptTokens() == 0
+                && usage.completionTokens() == 0;
+            if (zeroTokenFailure) {
+                sawZeroTokenFailure = true;
+            }
+            try {
+                db.update("""
+                    INSERT INTO comment_watch_usage_log
+                        (id, video_id, owner_id, batch_size, prompt_tokens, completion_tokens, duration_ms, fallback_used, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    nextId(),
+                    videoId,
+                    ownerId,
+                    usage.batchSize(),
+                    usage.promptTokens(),
+                    usage.completionTokens(),
+                    usage.durationMs(),
+                    usage.fallbackUsed() ? 1 : 0,
+                    createdAt);
+                if (!zeroTokenFailure) {
+                    sawNonZeroOrOkWrite = true;
+                }
+            } catch (RuntimeException e) {
+                if (zeroTokenFailure) {
+                    unsavedZeroTokenFailures.compute(videoId, (k, prev) -> {
+                        int base = (prev == null || prev.lastAt().isBefore(recentCutoff)) ? 0 : prev.count();
+                        return new RetryableFailureState(base + 1, createdAt);
+                    });
+                }
+                log.warn("comment_watch_usage_log_failed videoId={} ownerId={}", videoId, ownerId, e);
+            }
+        }
+        if (!sawZeroTokenFailure && sawNonZeroOrOkWrite) {
+            unsavedZeroTokenFailures.remove(videoId);
+        }
+    }
+
     public List<Long> dueVideos() {
         return db.queryForList("""
             SELECT video_id FROM comment_watch_plan WHERE state='ACTIVE' AND next_run_at<=?
@@ -681,17 +1098,79 @@ public class CommentWatch {
         if (plan == null || !plan.active() || now().isBefore(plan.nextRunAt())) return null;
         Video video = video(videoId, "");
         if (video == null || !video.published() || video.ownerId() != plan.ownerId()) return null;
-        return new ReviewBatch(plan.startedAt(), plan.nextRunAt(), new VideoContext(video.title(), video.description()), pending(videoId, BATCH_SIZE));
+        return new ReviewBatch(plan.ownerId(), plan.startedAt(), plan.nextRunAt(),
+            new VideoContext(video.title(), video.description(), null),
+            pending(videoId, BATCH_SIZE));
+    }
+
+    Duration reviewLeaseDuration() {
+        long timeoutSeconds = model == null ? 35L : Math.max(0, model.timeoutSeconds());
+        return Duration.ofSeconds(Math.max(180L, 2L * (timeoutSeconds + 5L) + 60L));
+    }
+
+    @Transactional
+    public ReviewBatch claimReviewBatch(long videoId) {
+        Video video = video(videoId, " FOR UPDATE SKIP LOCKED");
+        if (video == null) return null;
+        Plan plan = plan(videoId);
+        if (plan == null || !plan.active()) return null;
+        if (!video.published() || video.ownerId() != plan.ownerId()) {
+            inbox.stop(videoId);
+            return null;
+        }
+        LocalDateTime now = now();
+        if (now.isBefore(plan.nextRunAt())) return null;
+        LocalDateTime leaseUntil = now.plus(reviewLeaseDuration());
+        int claimed = db.update("""
+            UPDATE comment_watch_plan SET next_run_at=?
+            WHERE video_id=? AND state='ACTIVE' AND started_at=? AND next_run_at=?
+            """, leaseUntil, videoId, plan.startedAt(), plan.nextRunAt());
+        if (claimed == 0) return null;
+        return new ReviewBatch(plan.ownerId(), plan.startedAt(), leaseUntil,
+            new VideoContext(video.title(), video.description(), null),
+            pending(videoId, BATCH_SIZE));
+    }
+
+    @Transactional
+    public void backoffReview(long videoId) {
+        backoffReview(videoId, null);
+    }
+
+    @Transactional
+    public void backoffReview(long videoId, @Nullable LocalDateTime claimedNextRunAt) {
+        LocalDateTime now = now();
+        LocalDateTime retryAt = now.plusMinutes(1);
+        if (claimedNextRunAt != null) {
+            db.update("""
+                UPDATE comment_watch_plan SET next_run_at=?
+                WHERE video_id=? AND state='ACTIVE' AND next_run_at=?
+                """, retryAt, videoId, claimedNextRunAt);
+            return;
+        }
+        db.update("""
+            UPDATE comment_watch_plan SET next_run_at=?
+            WHERE video_id=? AND state='ACTIVE' AND next_run_at<=?
+            """, retryAt, videoId, now);
     }
 
     @Transactional
     public void process(long videoId) {
-        process(videoId, null, Map.of());
+        processInternal(videoId, null, Map.of(), false);
     }
 
     @Transactional
     public void process(long videoId, ReviewBatch reviewed, Map<Long, Suggestion> suggestions) {
-        Video video = video(videoId, " FOR UPDATE SKIP LOCKED");
+        processInternal(videoId, reviewed, suggestions, false);
+    }
+
+    @Transactional
+    public void processPartialAndBackoff(long videoId, ReviewBatch reviewed, Map<Long, Suggestion> suggestions) {
+        processInternal(videoId, reviewed, suggestions, true);
+    }
+
+    private void processInternal(long videoId, ReviewBatch reviewed, Map<Long, Suggestion> suggestions,
+                                 boolean skipMissingAndBackoff) {
+        Video video = video(videoId, reviewed != null ? " FOR UPDATE" : " FOR UPDATE SKIP LOCKED");
         if (video == null) return;
         Plan plan = plan(videoId);
         if (plan == null || !plan.active()) return;
@@ -700,9 +1179,10 @@ public class CommentWatch {
             return;
         }
         LocalDateTime now = now();
-        if (now.isBefore(plan.nextRunAt())) return;
+        if (reviewed == null && now.isBefore(plan.nextRunAt())) return;
         if (reviewed != null && (!reviewed.startedAt().equals(plan.startedAt())
                 || !reviewed.nextRunAt().equals(plan.nextRunAt()))) return;
+        List<String> banWords = loadMergedBanWords(plan.ownerId(), plan.videoBanWords());
         List<Pending> batch = pending(videoId, BATCH_SIZE + 1);
         Map<Long, String> reviewedContent = new HashMap<>();
         if (reviewed != null) {
@@ -719,23 +1199,155 @@ public class CommentWatch {
                 remaining = true;
                 continue;
             }
-            Suggestion suggestion = suggestions.get(item.commentId());
+            Suggestion suggestion = suggestions == null ? null : suggestions.get(item.commentId());
+            if (skipMissingAndBackoff && suggestion == null) {
+                remaining = true;
+                continue;
+            }
             String category;
             String draft;
+            String primaryReason;
+            String secondaryReason;
             if (suggestion != null) {
-                category = suggestion.type() == SuggestionType.REPLY ? "SUGGESTED" : "MANUAL";
-                draft = suggestion.draft();
+                if (suggestion.type() == SuggestionType.REPLY) {
+                    String candidateDraft = suggestion.draft() == null ? null : CommentWatchGuard.stripInvisible(suggestion.draft())
+                        .replace('\u00A0', ' ')
+                        .replace('\u2007', ' ')
+                        .replace('\u202F', ' ')
+                        .strip();
+                    if (CommentWatchGuard.containsBanWord(item.content(), banWords)
+                            || CommentWatchGuard.isPromptInjectionAttempt(item.content())
+                            || CommentWatchGuard.hasUnsafeComment(item.content())
+                            || CommentWatchGuard.isPromptInjectionAttempt(candidateDraft)
+                            || CommentWatchGuard.hasUnsafeDraft(candidateDraft, banWords)) {
+                        category = "MANUAL";
+                        draft = null;
+                        primaryReason = "SAFETY";
+                        secondaryReason = null;
+                    } else if (CommentWatchGuard.containsHostileEmoji(item.content())
+                            || CommentWatchFastPath.hasAbusiveAtMention(item.content())) {
+                        category = "MANUAL";
+                        draft = null;
+                        primaryReason = "NEGATIVE";
+                        secondaryReason = null;
+                    } else if (CommentWatchGuard.containsQuestionMarkOrEmoji(item.content())
+                            || CommentWatchFastPath.hasExplicitQuestionCue(item.content())) {
+                        category = "MANUAL";
+                        draft = null;
+                        primaryReason = "QUESTION";
+                        secondaryReason = null;
+                    } else if (CommentWatchGuard.isSymbolOrEmojiOnly(item.content())) {
+                        category = "MANUAL";
+                        draft = null;
+                        primaryReason = "CHAT";
+                        secondaryReason = null;
+                    } else if (candidateDraft == null || candidateDraft.isEmpty() || candidateDraft.length() > 100) {
+                        category = "MANUAL";
+                        draft = null;
+                        primaryReason = "UNDECIDED";
+                        secondaryReason = null;
+                    } else {
+                        category = "SUGGESTED";
+                        draft = candidateDraft;
+                        primaryReason = null;
+                        secondaryReason = null;
+                    }
+                } else {
+                    category = "MANUAL";
+                    draft = null;
+                    if (CommentWatchGuard.isPromptInjectionAttempt(item.content())) {
+                        primaryReason = "SAFETY";
+                        secondaryReason = null;
+                    } else if (CommentWatchGuard.containsBanWord(item.content(), banWords)
+                            || CommentWatchGuard.hasUnsafeComment(item.content())) {
+                        primaryReason = "SAFETY";
+                        String candidate = !"SAFETY".equals(suggestion.primaryReason())
+                            ? suggestion.primaryReason()
+                            : suggestion.secondaryReason();
+                        secondaryReason = (candidate != null
+                            && !"SAFETY".equals(candidate)
+                            && !"UNDECIDED".equals(candidate)) ? candidate : null;
+                    } else {
+                        String modelPrimary = suggestion.primaryReason();
+                        String modelSecondary = suggestion.secondaryReason();
+                        if ((CommentWatchGuard.containsHostileEmoji(item.content())
+                                    || CommentWatchFastPath.hasAbusiveAtMention(item.content()))
+                                && !"SAFETY".equals(modelPrimary)
+                                && !"NEGATIVE".equals(modelPrimary)) {
+                            primaryReason = "NEGATIVE";
+                            secondaryReason = (modelPrimary != null
+                                && !"CHAT".equals(modelPrimary)
+                                && !"UNDECIDED".equals(modelPrimary)
+                                && !"NEGATIVE".equals(modelPrimary)) ? modelPrimary : null;
+                        } else if ((CommentWatchGuard.containsQuestionMarkOrEmoji(item.content())
+                                    || CommentWatchFastPath.hasExplicitQuestionCue(item.content()))
+                                && (modelPrimary == null
+                                    || "UNDECIDED".equals(modelPrimary)
+                                    || "CHAT".equals(modelPrimary))) {
+                            primaryReason = "QUESTION";
+                            secondaryReason = (modelSecondary != null
+                                && !"CHAT".equals(modelSecondary)
+                                && !"UNDECIDED".equals(modelSecondary)
+                                && !"QUESTION".equals(modelSecondary)) ? modelSecondary : null;
+                        } else {
+                            primaryReason = modelPrimary;
+                            secondaryReason = modelSecondary;
+                        }
+                    }
+                }
             } else {
-                String normalized = TRAILING_PUNCT.matcher(item.content().strip().toLowerCase(Locale.ROOT)).replaceAll("");
-                boolean thanks = THANKS.contains(normalized);
-                category = thanks ? "THANKS" : "MANUAL";
-                draft = thanks ? THANKS_DRAFT : null;
+                if (CommentWatchGuard.isPromptInjectionAttempt(item.content())
+                        || CommentWatchGuard.hasUnsafeComment(item.content())
+                        || CommentWatchGuard.containsBanWord(item.content(), banWords)) {
+                    category = "MANUAL";
+                    draft = null;
+                    primaryReason = "SAFETY";
+                    secondaryReason = null;
+                } else if (item.content().length() > 600) {
+                    category = "MANUAL";
+                    draft = null;
+                    primaryReason = "UNDECIDED";
+                    secondaryReason = null;
+                } else if (CommentWatchGuard.isSymbolOrEmojiOnly(item.content())) {
+                    category = "MANUAL";
+                    draft = null;
+                    primaryReason = "CHAT";
+                    secondaryReason = null;
+                } else {
+                    String normalized = TRAILING_PUNCT.matcher(item.content().strip().toLowerCase(Locale.ROOT)).replaceAll("");
+                    boolean lockedOut = CommentWatchFastPath.hasNegativeSafetyLock(item.content(), banWords)
+                        || CommentWatchGuard.containsHostileOrQuestionEmoji(item.content());
+                    boolean thanks = !lockedOut && THANKS.contains(normalized);
+                    if (thanks && !CommentWatchGuard.hasUnsafeDraft(THANKS_DRAFT, banWords)) {
+                        category = "THANKS";
+                        draft = THANKS_DRAFT;
+                        primaryReason = null;
+                        secondaryReason = null;
+                    } else if (thanks) {
+                        category = "MANUAL";
+                        draft = null;
+                        primaryReason = "SAFETY";
+                        secondaryReason = null;
+                    } else {
+                        category = "MANUAL";
+                        draft = null;
+                        primaryReason = "UNDECIDED";
+                        secondaryReason = null;
+                    }
+                }
             }
-            updates.add(new Object[]{category, draft, item.commentId()});
+            updates.add(new Object[]{category, draft, primaryReason, secondaryReason, item.commentId()});
         }
         if (!updates.isEmpty()) {
-            db.batchUpdate("UPDATE comment_watch_item SET state='REVIEW',category=?,draft=? WHERE comment_id=?", updates);
+            db.batchUpdate(
+                "UPDATE comment_watch_item SET state='REVIEW',category=?,draft=?,primary_reason=?,secondary_reason=? WHERE comment_id=? AND state='PENDING'",
+                updates);
         }
+        if (skipMissingAndBackoff) {
+            db.update("UPDATE comment_watch_plan SET next_run_at=? WHERE video_id=?", now.plusMinutes(1), videoId);
+            return;
+        }
+        unsavedZeroTokenFailures.remove(videoId);
         if (remaining) {
             // Leave this video due but let earlier videos make progress too.
             db.update("UPDATE comment_watch_plan SET next_run_at=? WHERE video_id=?", now, videoId);
@@ -771,9 +1383,8 @@ public class CommentWatch {
         Video video = video(videoId, " FOR UPDATE SKIP LOCKED");
         if (video == null) return;
         Approval item = approval(videoId, commentId);
-        LocalDateTime now = now();
         if (item == null || !item.state().equals("APPROVED") || item.attempts() != delivery.attempts()
-                || item.sendAfter() == null || item.sendAfter().isAfter(now)) return;
+                || item.sendAfter() == null || item.sendAfter().isAfter(now())) return;
         if (delivery.sendAfter() != null
                 && !item.sendAfter().truncatedTo(ChronoUnit.MILLIS).equals(delivery.sendAfter().truncatedTo(ChronoUnit.MILLIS))) {
             return;
@@ -785,7 +1396,7 @@ public class CommentWatch {
         }
         var parent = db.queryForList("SELECT user_id FROM comment WHERE video_id=? AND comment_id=?", Long.class, videoId, commentId);
         if (parent.isEmpty() || parent.get(0) == video.ownerId()
-                || ownerReplied(videoId, commentId, video.ownerId())) {
+                || ownerReplied(videoId, commentId, video.ownerId(), item.replyId())) {
             inbox.commentDeleted(videoId, commentId);
             return;
         }
@@ -818,21 +1429,51 @@ public class CommentWatch {
             now.plusSeconds(15L * attempts), job.videoId(), job.commentId(), job.attempts(), now);
     }
 
-    private Counts countsForVideo(long videoId) {
+    private List<String> loadMergedBanWords(long ownerId, String videoBanWordsRaw) {
+        LinkedHashSet<String> merged = new LinkedHashSet<>();
+        try {
+            List<String> rows = db.queryForList(
+                "SELECT custom_ban_words FROM comment_watch_creator_config WHERE user_id=?",
+                String.class, ownerId);
+            if (!rows.isEmpty() && rows.get(0) != null) {
+                merged.addAll(CommentWatchGuard.parseWordList(rows.get(0)));
+            }
+        } catch (DataAccessException e) {
+            log.warn("comment_watch_load_ban_words_failed ownerId={}", ownerId, e);
+        }
+        merged.addAll(CommentWatchGuard.parseWordList(videoBanWordsRaw));
+        return List.copyOf(merged);
+    }
+
+    private Counts countsForVideo(long videoId, long ownerId) {
         return db.query("""
             SELECT
-                COALESCE(SUM(CASE WHEN state='FAILED' THEN 1 ELSE 0 END), 0) AS failed_cnt,
-                COALESCE(SUM(CASE WHEN state='REVIEW' AND category='MANUAL' THEN 1 ELSE 0 END), 0) AS manual_cnt,
-                COALESCE(SUM(CASE WHEN state='REVIEW' AND category IN ('SUGGESTED','THANKS') THEN 1 ELSE 0 END), 0) AS draft_cnt,
-                COALESCE(SUM(CASE WHEN state IN ('SENT','DISMISSED','INVALID','APPROVED') THEN 1 ELSE 0 END), 0) AS history_cnt,
-                COALESCE(SUM(CASE WHEN state='PENDING' THEN 1 ELSE 0 END), 0) AS pending_cnt
-            FROM comment_watch_item WHERE video_id=?
+                COALESCE(SUM(CASE WHEN t.state='FAILED' AND t.has_owner_reply=0 THEN 1 ELSE 0 END), 0) AS failed_cnt,
+                COALESCE(SUM(CASE WHEN t.state='REVIEW' AND t.category='MANUAL' AND t.has_owner_reply=0 THEN 1 ELSE 0 END), 0) AS manual_cnt,
+                COALESCE(SUM(CASE WHEN t.state='REVIEW' AND t.category IN ('SUGGESTED','THANKS') AND t.has_owner_reply=0 THEN 1 ELSE 0 END), 0) AS draft_cnt,
+                COALESCE(SUM(CASE WHEN t.state IN ('SENT','DISMISSED','INVALID','APPROVED') THEN 1 ELSE 0 END), 0) AS history_cnt,
+                COALESCE(SUM(CASE WHEN t.state='PENDING' THEN 1 ELSE 0 END), 0) AS pending_cnt,
+                COALESCE(SUM(CASE WHEN t.state='REVIEW' AND t.category='MANUAL' AND t.primary_reason='CHAT' AND t.has_owner_reply=0 THEN 1 ELSE 0 END), 0) AS chat_cnt,
+                COALESCE(SUM(CASE WHEN t.state IN ('REVIEW','FAILED') AND t.has_owner_reply=1 THEN 1 ELSE 0 END), 0) AS player_replied_cnt
+            FROM (
+                SELECT i.state, i.category, i.primary_reason,
+                       CASE WHEN EXISTS (
+                           SELECT 1 FROM comment r
+                           WHERE r.video_id=i.video_id AND r.parent_comment_id=i.comment_id AND r.user_id=?
+                             AND (i.reply_id IS NULL OR r.comment_id <> i.reply_id)
+                       ) THEN 1 ELSE 0 END AS has_owner_reply
+                FROM comment_watch_item i
+                WHERE i.video_id=?
+            ) t
             """, (r, n) -> new Counts(
             r.getInt("failed_cnt"),
             r.getInt("manual_cnt"),
             r.getInt("draft_cnt"),
             r.getInt("history_cnt"),
-            r.getInt("pending_cnt")), videoId).stream().findFirst().orElse(new Counts(0, 0, 0, 0, 0));
+            r.getInt("pending_cnt"),
+            r.getInt("chat_cnt"),
+            r.getInt("player_replied_cnt")), ownerId, videoId)
+            .stream().findFirst().orElse(new Counts(0, 0, 0, 0, 0, 0, 0));
     }
 
     private List<GraceBatch> activeBatchesForVideo(long videoId) {
@@ -859,7 +1500,7 @@ public class CommentWatch {
                                         String historyFilter, int offset) {
         StringBuilder sql = new StringBuilder("""
             SELECT i.comment_id,c.content,i.state,i.category,i.draft,i.approved_text,i.reply_id,
-                   i.send_attempts,i.send_after,u.nickname,c.create_time
+                   i.send_attempts,i.send_after,u.nickname,c.create_time,i.primary_reason,i.secondary_reason
             FROM comment_watch_item i
             LEFT JOIN comment c ON c.comment_id=i.comment_id AND c.video_id=i.video_id
             LEFT JOIN `user` u ON u.user_id=c.user_id
@@ -867,24 +1508,40 @@ public class CommentWatch {
         List<Object> args = new ArrayList<>();
         args.add(videoId);
 
+        String notOwnerReplied = " AND NOT EXISTS (SELECT 1 FROM comment r WHERE r.video_id=i.video_id AND r.parent_comment_id=i.comment_id AND r.user_id=? AND (i.reply_id IS NULL OR r.comment_id <> i.reply_id))";
         switch (activeTab) {
-            case "failed" -> sql.append(" AND i.state='FAILED' ORDER BY i.comment_id DESC");
+            case "failed" -> {
+                sql.append(" AND i.state='FAILED'");
+                if (hidePlayerReplied) {
+                    sql.append(notOwnerReplied);
+                    args.add(ownerId);
+                }
+                sql.append(" ORDER BY i.comment_id DESC");
+            }
             case "manual" -> {
                 sql.append(" AND i.state='REVIEW' AND i.category='MANUAL'");
                 if (hidePlayerReplied) {
-                    sql.append(" AND NOT EXISTS (SELECT 1 FROM comment r WHERE r.video_id=i.video_id AND r.parent_comment_id=i.comment_id AND r.user_id=?)");
+                    sql.append(notOwnerReplied);
                     args.add(ownerId);
                 }
                 sql.append(" ORDER BY ").append(MANUAL_PRIORITY_ORDER);
             }
-            case "draft" -> sql.append(" AND i.state='REVIEW' AND i.category IN ('SUGGESTED','THANKS') ORDER BY i.comment_id DESC");
+            case "draft" -> {
+                sql.append(" AND i.state='REVIEW' AND i.category IN ('SUGGESTED','THANKS')");
+                if (hidePlayerReplied) {
+                    sql.append(notOwnerReplied);
+                    args.add(ownerId);
+                }
+                sql.append(" ORDER BY i.comment_id DESC");
+            }
             case "history" -> {
                 String hf = (historyFilter == null || historyFilter.isBlank()) ? "all" : historyFilter.strip().toLowerCase(Locale.ROOT);
                 switch (hf) {
                     case "all" -> sql.append(" AND i.state IN ('SENT','DISMISSED','INVALID','APPROVED')");
                     case "pending_send" -> sql.append(" AND i.state='APPROVED'");
                     case "sent" -> sql.append(" AND i.state='SENT'");
-                    case "dismissed" -> sql.append(" AND i.state='DISMISSED'");
+                    case "dismissed" -> sql.append(" AND i.state='DISMISSED' AND (i.primary_reason IS NULL OR i.primary_reason NOT IN ('AUTO_AT_CHAT','FAST_PRAISE_IGNORE'))");
+                    case "auto_filtered" -> sql.append(" AND i.state='DISMISSED' AND i.primary_reason IN ('AUTO_AT_CHAT','FAST_PRAISE_IGNORE')");
                     case "invalid" -> sql.append(" AND i.state='INVALID'");
                     default -> throw new BusinessException(ErrorCode.PARAMS_ERROR);
                 }
@@ -946,13 +1603,15 @@ public class CommentWatch {
                 raw.approvedText(),
                 raw.replyId() == null ? null : Long.toString(raw.replyId()),
                 raw.authorNickname(),
-                formatUtc(raw.createdAt()),
+                formatCommentTime(raw.createdAt()),
                 playerReply != null,
                 playerReply == null ? null : playerReply.content(),
-                playerReply == null ? null : formatUtc(playerReply.createdAt()),
+                playerReply == null ? null : formatCommentTime(playerReply.createdAt()),
                 raw.sendAttempts(),
                 failReason,
-                "APPROVED".equals(raw.state()) ? formatUtc(raw.sendAfter()) : null));
+                "APPROVED".equals(raw.state()) ? formatUtc(raw.sendAfter()) : null,
+                raw.primaryReason(),
+                raw.secondaryReason()));
         }
         return List.copyOf(result);
     }
@@ -969,7 +1628,9 @@ public class CommentWatch {
             r.getInt("send_attempts"),
             r.getObject("send_after", LocalDateTime.class),
             r.getString("nickname"),
-            r.getObject("create_time", LocalDateTime.class));
+            r.getObject("create_time", LocalDateTime.class),
+            r.getString("primary_reason"),
+            r.getString("secondary_reason"));
     }
 
     private static String resolveTab(String tab, Counts counts) {
@@ -998,11 +1659,25 @@ public class CommentWatch {
     }
 
     private boolean ownerReplied(long videoId, long commentId, long ownerId) {
-        return !db.queryForList("SELECT comment_id FROM comment WHERE video_id=? AND parent_comment_id=? AND user_id=? LIMIT 1",
-            Long.class, videoId, commentId, ownerId).isEmpty();
+        return ownerReplied(videoId, commentId, ownerId, null);
+    }
+
+    private boolean ownerReplied(long videoId, long commentId, long ownerId, Long excludeReplyId) {
+        if (excludeReplyId == null) {
+            return !db.queryForList("SELECT comment_id FROM comment WHERE video_id=? AND parent_comment_id=? AND user_id=? LIMIT 1",
+                Long.class, videoId, commentId, ownerId).isEmpty();
+        }
+        return !db.queryForList("SELECT comment_id FROM comment WHERE video_id=? AND parent_comment_id=? AND user_id=? AND comment_id<>? LIMIT 1",
+            Long.class, videoId, commentId, ownerId, excludeReplyId).isEmpty();
     }
 
     private Approval approval(long videoId, long commentId) {
+        Long ownerVideoId = db.queryForList(
+            "SELECT video_id FROM comment_watch_item WHERE comment_id=?",
+            Long.class, commentId).stream().findFirst().orElse(null);
+        if (ownerVideoId == null || ownerVideoId != videoId) {
+            return null;
+        }
         return db.query("""
             SELECT state,category,approved_text,reply_id,send_attempts,send_after FROM comment_watch_item WHERE video_id=? AND comment_id=? FOR UPDATE
             """, (r, n) -> new Approval(r.getString(1), r.getString(2), r.getString(3), r.getObject(4, Long.class),
@@ -1052,9 +1727,18 @@ public class CommentWatch {
     }
 
     private Plan plan(long videoId) {
-        return db.query("SELECT owner_id,state,started_at,ends_at,next_run_at FROM comment_watch_plan WHERE video_id=?",
+        return plan(videoId, false);
+    }
+
+    private Plan plan(long videoId, boolean lock) {
+        String lockClause = lock ? " FOR UPDATE" : "";
+        return db.query("""
+            SELECT owner_id,state,started_at,ends_at,next_run_at,video_stance,video_context_note,video_ban_words
+            FROM comment_watch_plan WHERE video_id=?""" + lockClause,
             (r, n) -> new Plan(r.getLong(1), r.getString(2), r.getObject(3, LocalDateTime.class),
-                r.getObject(4, LocalDateTime.class), r.getObject(5, LocalDateTime.class)), videoId).stream().findFirst().orElse(null);
+                r.getObject(4, LocalDateTime.class), r.getObject(5, LocalDateTime.class),
+                r.getString(6), r.getString(7), r.getString(8)), videoId)
+            .stream().findFirst().orElse(null);
     }
 
     private Video video(long videoId, String lockClause) {
@@ -1070,8 +1754,12 @@ public class CommentWatch {
     }
 
     private static String validateReplyText(String text) {
-        String reply = text == null ? "" : text.strip();
-        if (reply.isBlank() || reply.length() > 500) {
+        String reply = text == null ? "" : CommentWatchGuard.stripInvisible(text)
+            .replace('\u00A0', ' ')
+            .replace('\u2007', ' ')
+            .replace('\u202F', ' ')
+            .strip();
+        if (CommentWatchGuard.isInvisibleOrBlank(reply) || reply.length() > 500) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "回复须填写 1 至 500 个字符");
         }
         return reply;
@@ -1086,9 +1774,9 @@ public class CommentWatch {
         }
     }
 
-    private static List<Long> parseBatchIds(List<String> commentIds) {
-        if (commentIds == null || commentIds.isEmpty() || commentIds.size() > MAX_BATCH_MUTATION) {
-            throw new BusinessException(ErrorCode.PARAMS_ERROR, "批量操作每次须选择 1 至 20 条评论");
+    private static List<Long> parseBatchIds(List<String> commentIds, int maxSize) {
+        if (commentIds == null || commentIds.isEmpty() || commentIds.size() > maxSize) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "批量操作每次须选择 1 至 " + maxSize + " 条评论");
         }
         Set<Long> unique = new LinkedHashSet<>();
         for (String raw : commentIds) {
@@ -1107,6 +1795,40 @@ public class CommentWatch {
 
     private static double roundOneDecimal(double value) {
         return Math.round(value * 10.0) / 10.0;
+    }
+
+    private static ZoneId parseStorageZone(String rawZone) {
+        if (rawZone == null || rawZone.isBlank()) {
+            return ZoneId.of("Asia/Shanghai");
+        }
+        return ZoneId.of(rawZone.strip());
+    }
+
+    private LocalDateTime storageToUtc(LocalDateTime stored) {
+        if (stored == null || ZoneOffset.UTC.equals(commentStorageZone)) {
+            return stored;
+        }
+        return LocalDateTime.ofInstant(stored.atZone(commentStorageZone).toInstant(), ZoneOffset.UTC);
+    }
+
+    private LocalDateTime utcToStorage(LocalDateTime utc) {
+        if (utc == null || ZoneOffset.UTC.equals(commentStorageZone)) {
+            return utc;
+        }
+        return LocalDateTime.ofInstant(utc.toInstant(ZoneOffset.UTC), commentStorageZone);
+    }
+
+    private String formatCommentTime(LocalDateTime stored) {
+        return stored == null ? null : stored.atZone(commentStorageZone).toInstant().toString();
+    }
+
+
+    private long storageOffsetSeconds(LocalDateTime utcNow) {
+        if (ZoneOffset.UTC.equals(commentStorageZone)) {
+            return 0L;
+        }
+        Instant instant = utcNow.toInstant(ZoneOffset.UTC);
+        return commentStorageZone.getRules().getOffset(instant).getTotalSeconds();
     }
 
     private static String formatUtc(LocalDateTime dt) {
