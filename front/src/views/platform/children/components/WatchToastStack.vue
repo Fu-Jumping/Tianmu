@@ -10,6 +10,7 @@ defineProps({
   receiptToasts: { type: Array, default: () => [] },
   saving: { type: Boolean, default: false },
   undoingKeys: { type: Object, required: true },
+  drawerShifted: { type: Boolean, default: false },
 });
 
 const emit = defineEmits([
@@ -43,6 +44,7 @@ defineExpose({
     "
     ref="toastStackRef"
     class="wb-toast-stack"
+    :class="{ 'drawer-shifted': drawerShifted }"
     role="region"
     aria-label="操作反馈与撤回通知"
   >
@@ -172,6 +174,20 @@ defineExpose({
   max-width: calc(100vw - 32px);
   pointer-events: none;
   transition: transform 150ms ease;
+}
+.wb-toast-stack.drawer-shifted {
+  transform: translateX(-540px);
+  z-index: 1210;
+}
+@media (max-width: 1080px) {
+  .wb-toast-stack.drawer-shifted {
+    transform: none;
+    top: auto;
+    bottom: 16px;
+    left: 16px;
+    right: 16px;
+    width: auto;
+  }
 }
 .toast-card {
   pointer-events: auto;
