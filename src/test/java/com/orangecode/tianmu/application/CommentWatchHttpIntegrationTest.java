@@ -42,7 +42,8 @@ class CommentWatchHttpIntegrationTest {
         "org.apache.rocketmq.spring.autoconfigure.RocketMQAutoConfiguration"
     })
     @MapperScan("com.orangecode.tianmu.mapper")
-    @Import({CommentWatch.class, CommentWatchInbox.class, CommentWatchController.class, CommentWatchModel.class,
+    @Import({CommentWatch.class, CommentWatchInbox.class, CommentWatchController.class,
+        com.orangecode.tianmu.controller.CommentWatchAdminController.class, CommentWatchModel.class,
         CommentServiceImpl.class, VideoStatsServiceImpl.class, UserServiceImpl.class, VideoLookup.class,
         CurrentUser.class, SessionAuthentication.class, JWTInterceptor.class, WebConfig.class,
         com.orangecode.tianmu.config.CorsConfig.class, com.orangecode.tianmu.config.JsonConfig.class,
@@ -165,13 +166,59 @@ class CommentWatchHttpIntegrationTest {
             .andExpect(jsonPath("$.data.denominator").value(1))
             .andExpect(jsonPath("$.data.sampleInsufficient").value(true));
 
-        // P1-B HTTP routes + CorsConfig PATCH preflight + empty batch-dismiss / invalid archive / batch-undo with batchKey
+        // Creator/admin config, preview & monitor routes + CorsConfig PATCH preflight + empty batch-dismiss / invalid archive / batch-undo with batchKey
         mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options("/creator/videos/10")
                 .header("Origin", "https://example.com")
                 .header("Access-Control-Request-Method", "PATCH"))
             .andExpect(status().isOk())
             .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
                 .string("Access-Control-Allow-Credentials", "true"));
+        mvc.perform(get("/creator/comment-watch/config").header("Authorization", author))
+            .andExpect(status().isOk())
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header().string("Cache-Control", "no-store"))
+            .andExpect(jsonPath("$.data.available").value(true));
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put("/creator/comment-watch/config")
+                .header("Authorization", author).contentType("application/json")
+                .content("{\"toneStyle\":\"WARM\",\"fastPraiseMode\":\"PHRASE_POOL\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.toneStyle").value("WARM"));
+        mvc.perform(get("/creator/comment-watch/config").header("Authorization", author))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.toneStyle").value("WARM"))
+            .andExpect(jsonPath("$.data.fastPraiseMode").value("PHRASE_POOL"));
+        mvc.perform(get("/creator/videos/10/comment-watch/config").header("Authorization", author))
+            .andExpect(status().isOk())
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header().string("Cache-Control", "no-store"))
+            .andExpect(jsonPath("$.data.available").value(true));
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put("/creator/videos/10/comment-watch/config")
+                .header("Authorization", author).contentType("application/json")
+                .content("{\"videoStance\":\"TUTORIAL\",\"videoContextNote\":\"教程说明\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.videoStance").value("TUTORIAL"));
+        mvc.perform(get("/creator/videos/10/comment-watch/config").header("Authorization", author))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.videoStance").value("TUTORIAL"))
+            .andExpect(jsonPath("$.data.videoContextNote").value("教程说明"));
+        mvc.perform(post("/creator/comment-watch/preview").header("Authorization", author)
+                .contentType("application/json").content("{\"videoId\":\"10\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.mode").value("RULE_DEMO"))
+            .andExpect(jsonPath("$.data.remainingToday").value(9))
+            .andExpect(jsonPath("$.data.samples.length()").value(3));
+        mvc.perform(get("/admin/comment-watch/monitor").param("range", "7d").param("groupBy", "day").header("Authorization", author))
+            .andExpect(jsonPath("$.code").value(40101));
+        mvc.perform(get("/admin/comment-watch/monitor").param("range", "7d").param("groupBy", "day").header("Authorization", admin))
+            .andExpect(status().isOk())
+            .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header().string("Cache-Control", "no-store"))
+            .andExpect(jsonPath("$.data.available").value(true))
+            .andExpect(jsonPath("$.data.groupBy").value("day"))
+            .andExpect(jsonPath("$.data.summary.totalPrimaryComments").value(2))
+            .andExpect(jsonPath("$.data.rows[0].key").value(org.hamcrest.Matchers.matchesPattern("\\d{4}-\\d{2}-\\d{2}")));
+        mvc.perform(get("/admin/comment-watch/monitor").param("range", "7d").param("groupBy", "video").header("Authorization", admin))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.groupBy").value("video"))
+            .andExpect(jsonPath("$.data.rows[0].videoId").value("10"))
+            .andExpect(jsonPath("$.data.rows[0].totalPrimaryComments").value(2));
         mvc.perform(post("/creator/videos/10/comment-watch/batch-dismiss").header("Authorization", author)
                 .contentType("application/json").content("{\"dismissChatAll\":true}"))
             .andExpect(status().isOk())
