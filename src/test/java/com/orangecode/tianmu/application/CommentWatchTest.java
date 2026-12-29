@@ -1599,12 +1599,19 @@ class CommentWatchTest {
         assertTrue(CommentWatchGuard.isSymbolOrEmojiOnly("┏┓┏┓"));
         assertTrue(CommentWatchGuard.isSymbolOrEmojiOnly("[打call]"));
         assertTrue(CommentWatchGuard.isSymbolOrEmojiOnly("[打call][点赞] 👏"));
+        assertTrue(CommentWatchGuard.isSymbolOrEmojiOnly("[打call] 👏🏻 ❤️"));
         assertFalse(CommentWatchGuard.isSymbolOrEmojiOnly("？？？"));
         assertFalse(CommentWatchGuard.isSymbolOrEmojiOnly("[doge]"));
         assertFalse(CommentWatchGuard.isSymbolOrEmojiOnly("[吐]"));
         assertFalse(CommentWatchGuard.isSymbolOrEmojiOnly("[问号]"));
         assertFalse(CommentWatchGuard.isSymbolOrEmojiOnly("[微信123]"));
         assertFalse(CommentWatchGuard.isSymbolOrEmojiOnly("[]"));
+        assertFalse(CommentWatchGuard.isSymbolOrEmojiOnly("[点赞]😩"));
+        assertFalse(CommentWatchGuard.isSymbolOrEmojiOnly("[点赞]😾"));
+        assertFalse(CommentWatchGuard.isSymbolOrEmojiOnly("[点赞]😖"));
+        assertFalse(CommentWatchGuard.isSymbolOrEmojiOnly("[点赞]]"));
+        assertFalse(CommentWatchGuard.isSymbolOrEmojiOnly("[点赞]😡"));
+        assertFalse(CommentWatchGuard.isSymbolOrEmojiOnly("[[点赞]]"));
         assertFalse(CommentWatchGuard.isSymbolOrEmojiOnly("交作业[打call]"));
         assertFalse(CommentWatchGuard.isSymbolOrEmojiOnly("赞 👍"));
 
@@ -1612,17 +1619,19 @@ class CommentWatchTest {
         post(9801L, 2L, "   👏🔥❤️   ");
         post(9802L, 2L, "？？？");
         post(9804L, 2L, "[打call]");
+        post(9805L, 2L, "[点赞]😩");
         db.update("UPDATE comment_watch_plan SET next_run_at=? WHERE video_id=10", past());
 
         var sentToModel = new AtomicReference<String>("");
         try (var provider = modelStub("""
-            {"items":[{"index":1,"type":"MANUAL","draft":null,"reason":"QUESTION"}]}
+            {"items":[{"index":1,"type":"MANUAL","draft":null,"reason":"QUESTION"},{"index":2,"type":"MANUAL","draft":null,"reason":"NEGATIVE"}]}
             """, () -> {}, sentToModel)) {
             provider.worker().review();
         }
         assertFalse(sentToModel.get().contains("👏"), "Pure emoji comment should bypass LLM directly into MANUAL/CHAT");
         assertFalse(sentToModel.get().contains("打call"), "Pure allowlisted bracket emote should bypass LLM directly into MANUAL/CHAT");
         assertTrue(sentToModel.get().contains("？？？"), "Pure question marks must still be classified as QUESTION");
+        assertTrue(sentToModel.get().contains("😩"), "Allowlisted bracket emote mixed with negative emoji must still go to LLM");
 
         var emojiItem = item(9801L);
         assertEquals("MANUAL", emojiItem.category());
@@ -1633,6 +1642,11 @@ class CommentWatchTest {
         assertEquals("MANUAL", bracketEmoteItem.category());
         assertEquals("CHAT", bracketEmoteItem.primaryReason());
         assertNull(bracketEmoteItem.draft());
+
+        var mixedNegativeItem = item(9805L);
+        assertEquals("MANUAL", mixedNegativeItem.category());
+        assertEquals("NEGATIVE", mixedNegativeItem.primaryReason());
+        assertNull(mixedNegativeItem.draft());
 
         var qItem = item(9802L);
         assertEquals("MANUAL", qItem.category());
