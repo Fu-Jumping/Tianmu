@@ -601,6 +601,7 @@ test('CommentManagePortal supports underline tabs, floating video picker, AbortC
     delButtons[1].click()
     await flushUi()
     const modalText = root.querySelector('.modal-overlay').textContent
+    assert.match(modalText, /该评论及其所有回复将被永久删除，无法恢复/)
     assert.match(modalText, /路过观众/)
     assert.match(modalText, /这款电容麦今年还推荐入手吗/)
     Array.from(root.querySelectorAll('.modal-overlay button'))
@@ -3822,6 +3823,87 @@ test('BroadcastChannel closes on postMessage error, preserves localStorage descr
   } finally {
     globalThis.setInterval = savedSetInterval
     globalThis.clearInterval = origClearInterval
+    if (app) app.unmount()
+    root.remove()
+    env.restore()
+  }
+})
+
+test('CommentWatchPage hides stale page preview when chatCount exceeds 200 on the last page', async () => {
+  const env = installDomEnv()
+  const root = document.createElement('div')
+  document.body.appendChild(root)
+  const calls = []
+  let app = null
+  try {
+    const api = loadApiModule((cfg) => {
+      calls.push({ url: cfg.url, method: cfg.method, data: cfg.data, params: cfg.params })
+      if (cfg.url.endsWith('/batch-dismiss') && cfg.method === 'POST') {
+        return Promise.resolve({ code: 200, data: { dismissedCount: 200, dismissedIds: [] } })
+      }
+      if (cfg.url.includes('/comment-watch')) {
+        return Promise.resolve({
+          code: 200,
+          data: {
+            available: true,
+            videoTitle: '超长闲聊测试视频',
+            published: true,
+            state: 'ACTIVE',
+            endsAt: new Date(Date.now() + 3600000).toISOString(),
+            activeTab: 'manual',
+            counts: { failed: 0, manual: 300, draft: 0, history: 0, pending: 0, chat: 300, playerReplied: 0 },
+            activeBatches: [],
+            hasMore: false,
+            page: 15,
+            items: [
+              { commentId: '1002', content: '最旧闲聊分页内容A', state: 'REVIEW', category: 'MANUAL', primaryReason: 'CHAT', playerReplied: false, authorNickname: '早期观众甲', createdAt: '2026-12-01T10:00:00Z' },
+              { commentId: '1001', content: '最旧闲聊分页内容B', state: 'REVIEW', category: 'MANUAL', primaryReason: 'CHAT', playerReplied: false, authorNickname: '早期观众乙', createdAt: '2026-12-01T09:59:00Z' },
+            ],
+          },
+        })
+      }
+      return Promise.resolve({ code: 200, data: {} })
+    })
+    const WatchPage = loadVueSfc('../src/views/platform/children/CommentWatchPage.vue', {
+      vue: Vue,
+      'vue-router': { useRoute: () => Vue.reactive({ params: { videoId: '999' }, query: { queue: 'manual', page: '15' } }), useRouter: () => ({ push() {}, replace() { return Promise.resolve() } }) },
+      'element-plus': { ElMessage: { success() {}, error() {}, warning() {} } },
+      '@/store/user': { useUserStore: () => Vue.reactive({ isLogin: true, user: { userId: '1' } }) },
+      '@/api/commentWatch': api,
+    })
+    app = Vue.createApp(WatchPage, { videoId: '999' })
+    app.mount(root)
+    await flushUi()
+
+    const clearChatBtn = [...root.querySelectorAll('.wb-command-bar button')].find((b) =>
+      b.textContent.includes('清闲聊')
+    )
+    assert.ok(clearChatBtn, '清闲聊 button should exist')
+    assert.equal(clearChatBtn.textContent.trim(), '清闲聊 (300)')
+    clearChatBtn.click()
+    await flushUi()
+
+    const chatModal = root.querySelector('.clear-chat-modal')
+    assert.ok(chatModal)
+    assert.equal(chatModal.querySelector('.dialog-preview-list'), null, 'Preview list must be hidden when chatCount > 200')
+    assert.doesNotMatch(chatModal.textContent, /最旧闲聊分页内容A/)
+    assert.doesNotMatch(chatModal.textContent, /最旧闲聊分页内容B/)
+    assert.match(chatModal.querySelector('#clear-chat-modal-title').textContent, /一键忽略最新 200 条纯闲聊？/)
+    assert.match(chatModal.textContent, /本次将忽略最新 200 条符合条件的闲聊/)
+    assert.match(chatModal.textContent, /剩余 100 条/)
+
+    const confirmBtn = [...chatModal.querySelectorAll('button')].find((b) =>
+      b.textContent.includes('确认忽略最新 200 条')
+    )
+    assert.ok(confirmBtn, 'Confirm button should reference latest 200')
+    confirmBtn.click()
+    await flushUi()
+    const clearCall = calls.find((c) => c.url.endsWith('/batch-dismiss') && c.method === 'POST')
+    assert.ok(clearCall)
+    assert.deepEqual(clearCall.data, { dismissChatAll: true })
+    app.unmount()
+    app = null
+  } finally {
     if (app) app.unmount()
     root.remove()
     env.restore()

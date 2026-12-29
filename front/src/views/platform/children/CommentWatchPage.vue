@@ -141,7 +141,7 @@ const selectableManualItems = computed(() =>
 );
 
 const clearChatPreviewItems = computed(() =>
-  activeQueue.value === "manual"
+  activeQueue.value === "manual" && counts.value.chat <= 200
     ? items.value.filter((it) => it.primaryReason === "CHAT" && !it.playerReplied)
     : []
 );

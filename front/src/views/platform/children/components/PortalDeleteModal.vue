@@ -67,6 +67,7 @@ defineExpose({
         </button>
       </div>
       <div class="dialog-body">
+        <p class="dialog-warning-text">该评论及其所有回复将被永久删除，无法恢复</p>
         <div class="dialog-notice-box danger">
           <strong>{{ target.nickname }}：</strong>{{ excerptText(target.content) }}
         </div>
@@ -125,6 +126,7 @@ defineExpose({
 .dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 20px 12px; border-bottom: 1px solid #eef2f6; }
 .dialog-title { margin: 0; font-size: 16px; font-weight: 700; color: #991b1b; }
 .dialog-body { flex: 1; min-height: 0; padding: 14px 20px; overflow-y: auto; overscroll-behavior: contain; font-size: 13px; line-height: 1.55; }
+.dialog-warning-text { margin: 0 0 10px; color: #991b1b; font-weight: 600; font-size: 13px; }
 .dialog-notice-box { border-radius: 8px; padding: 10px 12px; background: #f8fafc; border: 1px solid #e2e8f0; overflow-wrap: anywhere; }
 .dialog-notice-box.danger { background: var(--red-soft); border-color: var(--red-border); color: #7f1d1d; }
 .dialog-inline-error { margin-top: 10px; border-radius: 6px; padding: 8px 10px; background: var(--red-soft); border: 1px solid #f5a8a1; color: #991b1b; font-size: 12.5px; overflow-wrap: anywhere; }

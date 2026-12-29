@@ -85,7 +85,11 @@ defineExpose({
       <div class="dialog-head">
         <div>
           <h2 id="clear-chat-modal-title" class="dialog-title">
-            一键忽略这 {{ clearChatActionLimit }} 条纯闲聊？
+            {{
+              chatCount > 200
+                ? `一键忽略最新 ${clearChatActionLimit} 条纯闲聊？`
+                : `一键忽略这 ${clearChatActionLimit} 条纯闲聊？`
+            }}
           </h2>
           <div class="dialog-sub">
             仅移入「已处理」归档，不会向观众公开发出回复
@@ -106,12 +110,17 @@ defineExpose({
       </div>
       <div class="dialog-body clear-chat-dialog-body">
         <div class="dialog-notice-box">
-          以下评论均被系统判定为无提问、无批评的纯闲聊，忽略后 <strong>10 秒内可通过右下角按钮一键撤销还原</strong>。
+          <template v-if="chatCount > 200">
+            本次将忽略最新 {{ clearChatActionLimit }} 条符合条件的闲聊（均被系统判定为无提问、无批评的纯闲聊），忽略后 <strong>10 秒内可通过右下角按钮一键撤销还原</strong>。
+          </template>
+          <template v-else>
+            以下评论均被系统判定为无提问、无批评的纯闲聊，忽略后 <strong>10 秒内可通过右下角按钮一键撤销还原</strong>。
+          </template>
         </div>
         <div v-if="clearChatError" class="conflict-box hard-red modal-inline-alert" role="alert">
           <span>{{ clearChatError }}</span>
         </div>
-        <ul v-if="clearChatPreviewItems.length > 0" class="dialog-preview-list">
+        <ul v-if="chatCount <= 200 && clearChatPreviewItems.length > 0" class="dialog-preview-list">
           <li
             v-for="chatItem in clearChatPreviewItems"
             :key="chatItem.commentId"
@@ -126,7 +135,7 @@ defineExpose({
         <div v-if="chatCount > clearChatPreviewItems.length || chatCount > 200" class="dialog-preview-more">
           {{
             chatCount > 200
-              ? `本次最多批量忽略 200 条，剩余 ${chatCount - 200} 条可在下一次继续清理。`
+              ? `当前共有 ${chatCount} 条纯闲聊，已隐藏当前页预览以避免展示非本次清理的分页内容；本次将忽略最新 200 条符合条件的闲聊，剩余 ${chatCount - 200} 条可在下一次继续清理。`
               : clearChatPreviewItems.length > 0
               ? `另有 ${chatCount - clearChatPreviewItems.length} 条纯闲聊位于其他分页，确认后将一并移入「已处理」。`
               : `共 ${chatCount} 条纯闲聊位于其他分页，确认后将一并移入「已处理」。`
@@ -149,7 +158,11 @@ defineExpose({
           :disabled="saving || undoingActive || chatCount === 0"
           @click="emit('confirm-clear-chat')"
         >
-          确认忽略这 {{ clearChatActionLimit }} 条
+          {{
+            chatCount > 200
+              ? `确认忽略最新 ${clearChatActionLimit} 条`
+              : `确认忽略这 ${clearChatActionLimit} 条`
+          }}
         </button>
       </div>
     </div>
