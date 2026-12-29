@@ -1256,9 +1256,35 @@ final class CommentWatchGuard {
         return collapsed.substring(0, end);
     }
 
+    private static final Set<String> SAFE_PURE_BRACKET_EMOTES = Set.of(
+        "打call", "点赞", "赞", "支持", "鼓掌", "比心", "星星眼", "加油",
+        "ok", "耶", "抱拳", "玫瑰", "爱心", "妙啊", "开心", "惊喜",
+        "呲牙", "哈哈", "干杯", "花花", "给心心",
+        "热词系列_好耶", "热词系列_妙啊", "热词系列_赞");
+
+    private static final Set<Integer> SAFE_BRACKET_MIX_EMOJIS = Set.of(
+        0x1F44F, 0x1F44D, 0x1F64C, 0x1F91D, 0x1F64F, 0x1F44C, 0x270C, 0x1F4AA,
+        0x1FAF6, 0x1F91F, 0x1F918, 0x1FAE1, 0x2764, 0x1F9E1, 0x1F49B, 0x1F49A,
+        0x1F499, 0x1F49C, 0x1FA77, 0x1F496, 0x1F497, 0x1F493, 0x1F495, 0x1F49E,
+        0x1F498, 0x1F49D, 0x1F525, 0x2728, 0x1F31F, 0x2B50, 0x1F389, 0x1F38A,
+        0x1F4AF, 0x1F490, 0x1F339, 0x1F338, 0x1F942, 0x1F37B, 0x1F604, 0x1F601,
+        0x1F606, 0x1F60A, 0x1F970, 0x1F60D, 0x1F929, 0x1F973, 0x1F917);
+
+    static String stripTrailingChinesePeriod(String draft) {
+        if (draft == null) {
+            return "";
+        }
+        String trimmed = draft.strip();
+        if (trimmed.endsWith("。") && !trimmed.endsWith("。。")) {
+            return trimmed.substring(0, trimmed.length() - 1).strip();
+        }
+        return trimmed;
+    }
+
     /**
-     * Returns true when non-blank text contains at least one non-hostile symbol/emoji code point
+     * Returns true when non-blank text contains only non-hostile symbols, emojis, or allowlisted bracket emotes
      * and contains no letters, digits, question marks/emojis, hostile emojis, currency, or enclosed numbers.
+     * When any bracket character appears, only allowlisted bracket emotes, whitespace, and explicitly safe emojis are accepted.
      */
     static boolean isSymbolOrEmojiOnly(String content) {
         if (content == null || isInvisibleOrBlank(content)) {
@@ -1266,6 +1292,9 @@ final class CommentWatchGuard {
         }
         if (containsHostileOrQuestionEmoji(content)) {
             return false;
+        }
+        if (content.indexOf('[') >= 0 || content.indexOf(']') >= 0) {
+            return isAllowlistedBracketEmoteMix(content);
         }
         boolean hasSymbol = false;
         for (int i = 0; i < content.length(); ) {
@@ -1283,5 +1312,62 @@ final class CommentWatchGuard {
             }
         }
         return hasSymbol;
+    }
+
+    private static boolean isAllowlistedBracketEmoteMix(String content) {
+        boolean hasBracketEmote = false;
+        boolean afterSafeEmoji = false;
+        boolean skinToneUsed = false;
+        boolean vs16Used = false;
+        for (int i = 0; i < content.length(); ) {
+            int cp = content.codePointAt(i);
+            if (cp == '[') {
+                int close = content.indexOf(']', i + 1);
+                if (close < 0 || close - i - 1 > 16) {
+                    return false;
+                }
+                String rawInner = content.substring(i + 1, close);
+                if (rawInner.indexOf('[') >= 0) {
+                    return false;
+                }
+                String token = WHITESPACE.matcher(rawInner)
+                    .replaceAll("").toLowerCase(Locale.ROOT);
+                if (token.isEmpty() || !SAFE_PURE_BRACKET_EMOTES.contains(token)) {
+                    return false;
+                }
+                hasBracketEmote = true;
+                afterSafeEmoji = false;
+                skinToneUsed = false;
+                vs16Used = false;
+                i = close + 1;
+                continue;
+            }
+            if (cp == ']') {
+                return false;
+            }
+            i += Character.charCount(cp);
+            if (Character.isWhitespace(cp) || Character.getType(cp) == Character.SPACE_SEPARATOR) {
+                afterSafeEmoji = false;
+                skinToneUsed = false;
+                vs16Used = false;
+                continue;
+            }
+            if (SAFE_BRACKET_MIX_EMOJIS.contains(cp)) {
+                afterSafeEmoji = true;
+                skinToneUsed = false;
+                vs16Used = false;
+                continue;
+            }
+            if (afterSafeEmoji && cp >= 0x1F3FB && cp <= 0x1F3FF && !skinToneUsed) {
+                skinToneUsed = true;
+                continue;
+            }
+            if (afterSafeEmoji && cp == 0xFE0F && !vs16Used) {
+                vs16Used = true;
+                continue;
+            }
+            return false;
+        }
+        return hasBracketEmote;
     }
 }
