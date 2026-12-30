@@ -8,10 +8,13 @@
           ><router-link to="/" class="entry"><ArrowLeft />返回主站</router-link>
         </div>
         <div class="right-block">
+          <span
+            v-if="isAdmin && isAdminMonitorActive"
+            class="admin-badge-pill"
+          >站点管理员</span>
           <span v-if="isLogin" class="creator-account-name">{{
             user.nickname
-          }}</span
-          ><VPopover v-if="isLogin" pop-style="padding-top:12px"
+          }}</span><VPopover v-if="isLogin" pop-style="padding-top:12px"
             ><template #reference
               ><div class="avatar">
                 <img
@@ -20,7 +23,7 @@
                   @error="platformAvatarFailed = true"
                 /></div></template
             ><template #content
-              ><button class="logout" type="button" @click="handleLogout">
+              ><button class="logout" type="button" :disabled="loggingOut" @click="handleLogout">
                 退出登录
               </button></template
             ></VPopover
@@ -47,9 +50,40 @@
       >
       <div class="navigation-divider" />
       <router-link to="/history"><Clock /><span>观看历史</span></router-link>
+      <div v-if="isAdmin" class="nav-admin-group">
+        <div class="nav-admin-label">
+          <span>站点管理</span>
+          <span>仅管理员</span>
+        </div>
+        <router-link
+          to="/platform/admin/comment-watch"
+          class="admin-nav-link"
+          :class="{ 'admin-active': isAdminMonitorActive }"
+          :aria-current="isAdminMonitorActive ? 'page' : undefined"
+        >
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+            width="18"
+            height="18"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M3 3v18h18" />
+            <path d="m7 14 4-4 4 3 5-6" />
+          </svg>
+          <span>系统监控·AI</span>
+        </router-link>
+      </div>
     </nav>
     <main class="platform-main">
-      <div class="content-body"><router-view /></div>
+      <div
+        class="content-body"
+        :class="{ 'content-body--canvas': isAdminMonitorActive }"
+      ><router-view /></div>
     </main>
   </div>
 </template>
@@ -69,10 +103,13 @@ import { useUserStore } from "@/store/user";
 import { mapState, mapActions } from "pinia";
 import { fetchLogout } from "@/api/user.js";
 import {
+  extractRequestError,
   fetchCommentWatchVideos,
   isAbortError,
-  WATCH_UPDATED_EVENT,
+  subscribeCommentWatchUpdates,
 } from "@/api/commentWatch";
+import { readStoredUser } from "@/lib/auth";
+import { shouldExpireSession } from "@/lib/auth-session.mjs";
 import { mediaUrl } from "@/lib/media";
 import defaultAvatar from "@/assets/img/default-avatar.svg";
 
@@ -90,13 +127,22 @@ export default {
   data() {
     return {
       platformAvatarFailed: false,
+      loggingOut: false,
+      logoutSeq: 0,
+      isUnmounted: false,
       totalPendingCount: 0,
+      isAdmin: false,
+      badgeLoaded: false,
       badgeController: null,
       badgeSeq: 0,
+      unsubscribeWatchUpdates: null,
     };
   },
   computed: {
     ...mapState(useUserStore, ["user", "isLogin"]),
+    authWatchKey() {
+      return `${this.isLogin ? 1 : 0}:${this.user?.userId ?? ""}:${this.user?.token ?? ""}`;
+    },
     platformAvatarUrl() {
       return this.user?.avatar && !this.platformAvatarFailed
         ? mediaUrl(this.user.avatar)
@@ -112,6 +158,14 @@ export default {
         path.startsWith("/platform/comment-watch/")
       );
     },
+    isAdminMonitorActive() {
+      const name = this.$route?.name;
+      const path = this.$route?.path || "";
+      return (
+        name === "CommentWatchAdmin" ||
+        path === "/platform/admin/comment-watch"
+      );
+    },
     pendingBadgeText() {
       const count = Number(this.totalPendingCount) || 0;
       if (count <= 0) return "";
@@ -119,35 +173,55 @@ export default {
     },
   },
   watch: {
-    isLogin() {
+    authWatchKey() {
+      this.platformAvatarFailed = false;
+      this.logoutSeq += 1;
+      this.loggingOut = false;
+      this.totalPendingCount = 0;
+      this.isAdmin = false;
+      this.badgeLoaded = false;
       this.refreshWatchBadge();
     },
-    "user.userId"() {
-      this.platformAvatarFailed = false;
-      this.refreshWatchBadge();
+    "$route.path"() {
+      if (this.isLogin && !this.badgeLoaded) {
+        this.refreshWatchBadge();
+      }
     },
   },
   mounted() {
-    if (typeof window !== "undefined") {
-      window.addEventListener(WATCH_UPDATED_EVENT, this.refreshWatchBadge);
+    this.unsubscribeWatchUpdates = subscribeCommentWatchUpdates(() => {
+      this.refreshWatchBadge();
+    });
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", this.handleVisibilityChange);
     }
     this.refreshWatchBadge();
   },
   beforeUnmount() {
+    this.isUnmounted = true;
     this.badgeSeq += 1;
     this.badgeController?.abort();
-    if (typeof window !== "undefined") {
-      window.removeEventListener(WATCH_UPDATED_EVENT, this.refreshWatchBadge);
+    this.unsubscribeWatchUpdates?.();
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", this.handleVisibilityChange);
     }
   },
   methods: {
     ...mapActions(useUserStore, ["logout"]),
+
+    handleVisibilityChange() {
+      if (typeof document !== "undefined" && !document.hidden && this.isLogin) {
+        this.refreshWatchBadge();
+      }
+    },
 
     async refreshWatchBadge() {
       this.badgeController?.abort();
       const seq = ++this.badgeSeq;
       if (!this.isLogin) {
         this.totalPendingCount = 0;
+        this.isAdmin = false;
+        this.badgeLoaded = false;
         return;
       }
       const controller = new AbortController();
@@ -157,8 +231,10 @@ export default {
           signal: controller.signal,
           authUserId: this.user?.userId,
         });
-        if (seq === this.badgeSeq) {
+        if (seq === this.badgeSeq && (!res || res.code === undefined || res.code === 200)) {
           this.totalPendingCount = Number(res?.data?.summary?.totalPendingCount) || 0;
+          this.isAdmin = Boolean(res?.data?.admin);
+          this.badgeLoaded = true;
         }
       } catch (err) {
         if (!isAbortError(err) && seq === this.badgeSeq) {
@@ -169,15 +245,39 @@ export default {
 
     // 退出登录
     async handleLogout() {
+      if (this.loggingOut) return;
+      const actor = this.user?.userId;
+      const token = this.user?.token;
+      const seq = ++this.logoutSeq;
+      this.loggingOut = true;
+      const isSameSession = () => {
+        if (String(this.user?.userId) !== String(actor)) return false;
+        if (token) {
+          return shouldExpireSession(token, this.user?.token, readStoredUser().token);
+        }
+        return !this.user?.token;
+      };
       try {
-        const res = await fetchLogout(this.user.userId);
+        const res = await fetchLogout(actor, token);
+        if (seq !== this.logoutSeq || !isSameSession()) return;
         if (res.code === 200) {
           this.logout();
-          this.totalPendingCount = 0;
+          if (!this.isUnmounted) {
+            this.badgeSeq += 1;
+            this.badgeController?.abort();
+            this.totalPendingCount = 0;
+            this.isAdmin = false;
+            this.badgeLoaded = false;
+          }
           ElMessage.success("退出成功");
         }
       } catch (error) {
-        ElMessage.error("退出失败：" + error);
+        if (this.isUnmounted || isAbortError(error) || seq !== this.logoutSeq || !isSameSession()) return;
+        ElMessage.error(extractRequestError(error, "退出失败，请重试"));
+      } finally {
+        if (!this.isUnmounted && seq === this.logoutSeq) {
+          this.loggingOut = false;
+        }
       }
     },
   },
@@ -188,6 +288,12 @@ export default {
 #app .platform-view .platform-header,
 #app .platform-view .content-body {
   background: #fff;
+}
+#app .platform-view .content-body.content-body--canvas {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  min-height: 0;
 }
 #app .platform-view {
   font-family: "Harmony Font", "Microsoft YaHei", sans-serif;
@@ -265,6 +371,16 @@ export default {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.admin-badge-pill {
+  background: #eef2ff;
+  color: #3730a3;
+  border: 1px solid #c7d2fe;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
 .avatar {
   height: 32px;
   width: 32px;
@@ -294,6 +410,10 @@ export default {
   border-color: #f0cfc3;
   background: #fdf2ee;
 }
+.logout:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
 .not-login-text {
   font-size: 12px;
   color: #727985;
@@ -308,6 +428,7 @@ export default {
   background: #fff;
   border-right: 1px solid #edf0f3;
   box-sizing: border-box;
+  overflow-y: auto;
   z-index: 800;
 }
 .navigation-section {
@@ -369,6 +490,34 @@ export default {
   background: #eef0f3;
   margin: 20px 16px;
 }
+.nav-admin-group {
+  margin-top: 14px;
+  padding: 10px 6px 6px;
+  border-top: 1px dashed #dce1ea;
+  border-radius: 8px;
+  background: #f8f9fc;
+}
+.nav-admin-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: #4f46e5;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 0 10px 6px;
+}
+.creator-navigation .admin-nav-link {
+  margin-bottom: 0;
+  padding: 0 10px;
+  border: 1px solid transparent;
+}
+.creator-navigation .admin-nav-link.router-link-active,
+.creator-navigation .admin-nav-link.admin-active {
+  background: #eef2ff;
+  color: #3730a3;
+  border-color: #c7d2fe;
+  font-weight: 600;
+}
 .platform-main {
   margin-left: 184px;
   padding: 88px 28px 32px;
@@ -391,6 +540,13 @@ export default {
   .creator-navigation {
     width: 160px;
     padding: 24px 8px;
+  }
+  .nav-admin-label {
+    padding: 0 6px 6px;
+  }
+  .creator-navigation .admin-nav-link {
+    gap: 8px;
+    padding: 0 8px;
   }
   .platform-main {
     margin-left: 160px;
@@ -425,6 +581,7 @@ export default {
   .entry {
     display: none;
   }
+  .admin-badge-pill,
   .creator-account-name {
     display: none;
   }
@@ -444,8 +601,18 @@ export default {
     border-bottom: 1px solid #edf0f3;
   }
   .navigation-section,
-  .navigation-divider {
+  .navigation-divider,
+  .nav-admin-label {
     display: none;
+  }
+  .nav-admin-group {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    display: flex;
+    align-items: center;
+    flex: none;
   }
   .creator-navigation a {
     height: 52px;
@@ -465,6 +632,21 @@ export default {
     border-bottom: 2px solid #b45538;
     background: none;
     box-sizing: border-box;
+  }
+  .creator-navigation .admin-nav-link {
+    padding: 0;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    box-sizing: border-box;
+  }
+  .creator-navigation .admin-nav-link.router-link-active,
+  .creator-navigation .admin-nav-link.admin-active {
+    background: none;
+    border-color: transparent;
+    border-bottom-color: #3730a3;
+  }
+  #app .platform-view .creator-navigation a:focus-visible {
+    outline-offset: -3px;
   }
   .platform-main {
     margin: 0;
