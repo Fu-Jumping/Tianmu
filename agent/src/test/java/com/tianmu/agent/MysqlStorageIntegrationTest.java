@@ -127,7 +127,15 @@ class MysqlStorageIntegrationTest {
         var inbox = new MysqlCompanionInbox(source,goal,reader,clock);
         assertTrue(inbox.refresh().values().stream().allMatch(item -> item.unread()==0));
         assertEquals(3,inbox.refresh().get(audio).comments());
+        when(reader.page(comment,0)).thenThrow(new IllegalStateException("unavailable"));
+        assertThrows(IllegalStateException.class,inbox::refresh);
+        doReturn(rows).when(reader).page(comment,0);
         when(clock.instant()).thenReturn(day);
+        doNothing().doNothing().doThrow(new SecurityException()).when(reader).verify();
+        assertThrows(SecurityException.class,inbox::refresh);
+        assertEquals(0,new JdbcTemplate(source).queryForObject(
+                "SELECT COUNT(*) FROM agent_companion_delivery WHERE goal_id=? AND state='UNREAD'",Integer.class,id.toString()));
+        doNothing().when(reader).verify();
         var active = inbox.refresh();
         assertEquals(3,active.size());
         assertEquals(1,active.values().stream().filter(MysqlCompanionInbox.Item::verifyOnly).count());
@@ -154,6 +162,9 @@ class MysqlStorageIntegrationTest {
         assertEquals(3,inbox.refresh().size());
         inbox.respond(audio,MysqlCompanionInbox.Response.MUTED,0);
         assertEquals(MysqlCompanionInbox.Response.MUTED,inbox.refresh().get(audio).response());
+        assertEquals(0,new JdbcTemplate(source).queryForObject(
+                "SELECT COUNT(*) FROM agent_companion_delivery WHERE goal_id=? AND state IN ('UNREAD','DEFERRED')",
+                Integer.class,id.toString()));
         when(reader.page(comment,0)).thenReturn(rows.subList(1,8));
         assertFalse(inbox.refresh().containsKey(audio));
         doThrow(new SecurityException()).when(reader).verify();
