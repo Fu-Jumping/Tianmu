@@ -243,6 +243,15 @@ export async function companionGoals(body, id, signal) {
   if (!body) return response.json()
 }
 
+export async function companionCheck(goal, signal, { requestId, finding } = {}) {
+  const base = '/api/agent/companion/' + encodeURIComponent(goal.id)
+  const path = requestId ? '/checks' : finding ? '/evidence/' + encodeURIComponent(finding) : ''
+  const query = new URLSearchParams({ version: goal.version })
+  if (requestId) query.set('request', requestId)
+  const result = await request(base + path + '?' + query, { signal, method: path ? 'POST' : 'GET' })
+  if (!requestId) return result.json()
+}
+
 export async function videoContentIndex(videoId, method = 'GET', signal) {
   if (!/^[1-9][0-9]{0,18}$/.test(videoId)) throw new Error('无效的视频 ID');
   return (await request('/api/agent/videos/' + videoId + '/index', { method, signal })).json();
