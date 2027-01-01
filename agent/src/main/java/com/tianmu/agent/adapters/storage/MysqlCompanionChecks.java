@@ -152,8 +152,7 @@ public final class MysqlCompanionChecks {
             }
             String outcome = more ? "MORE" : "DONE";
             if (!pending.isEmpty()) {
-                int calls = db.queryForObject("SELECT COUNT(*) FROM agent_companion_batch"+SCOPE+
-                        "AND created_at>=UTC_DATE()",Integer.class,tenant,user,goal);
+                int calls = callsToday(db,tenant,user,goal);
                 if (calls>=7) outcome="DEFERRED";
                 else if (reader.background() && calls>=6) outcome="AUTO_LIMIT";
                 else {
@@ -185,6 +184,13 @@ public final class MysqlCompanionChecks {
             finish(request,"FAILED",0,0);
             throw ex;
         }
+    }
+
+    static int callsToday(JdbcTemplate db,String tenant,String user,String goal) {
+        return db.queryForObject("SELECT (SELECT COUNT(*) FROM agent_companion_batch"+SCOPE+
+                "AND created_at>=UTC_DATE())+(SELECT COUNT(*) FROM agent_companion_followup"+SCOPE+
+                "AND started_ms>=TIMESTAMPDIFF(SECOND,'1970-01-01',UTC_DATE())*1000)",
+                Integer.class,tenant,user,goal,tenant,user,goal);
     }
 
     private void finish(String request,String outcome,int scanned,int pending) {

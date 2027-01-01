@@ -10,7 +10,7 @@
         <select v-if="active.length > 1" v-model="selected" aria-label="查看哪个目标">
           <option v-for="g in active" :key="g.id" :value="g.id">{{ g.title }} · {{ g.video }}</option>
         </select>
-        <CompanionFindings :key="current.id + ':' + current.version" :goal="current" :show-title="active.length === 1" />
+        <CompanionFindings :key="current.id + ':' + current.version" :goal="current" :goals="active" :show-title="active.length === 1" />
       </template>
       <p v-else class="empty">{{ goals.length ? '没有可检查的目标。请在设置里恢复目标或重新授权。' : '选择一期教程，看看观众在哪些地方遇到了问题。' }}</p>
     </template>

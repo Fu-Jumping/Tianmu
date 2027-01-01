@@ -27,6 +27,80 @@ import static org.mockito.Mockito.*;
 /** Opt-in real MySQL/Redis integration. Refuses URLs outside a database ending in _it. */
 @EnabledIfEnvironmentVariable(named="AGENT_STORAGE_IT", matches="true")
 class MysqlStorageIntegrationTest {
+    @Test void companionFollowupUsesOneClassificationAndMatchedWindows() throws Exception {
+        var goal = new MysqlCompanionSchedule.Goal(UUID.randomUUID(),1,1001,owner.tenantId(),owner.userId());
+        var next = new MysqlCompanionSchedule.Goal(UUID.randomUUID(),1,1002,owner.tenantId(),owner.userId());
+        var reader = mock(MysqlCompanionFollowup.Reader.class);
+        var service = new MysqlCompanionFollowup(source,reader);
+        var model = mock(CompanionClassifier.Model.class);
+        when(model.name()).thenReturn("test");
+        var control = new CallControl(Instant.now().plusSeconds(60),new CancellationToken());
+        var comment = FeedbackAnalysis.Source.COMMENT;
+        long hour = 3600000, now = System.currentTimeMillis(), effective = now-hour;
+        var rows = java.util.stream.LongStream.rangeClosed(1,201)
+                .mapToObj(i -> new MysqlCompanionChecks.Row(i,"fixture"+i,null,null,"viewer"+i)).toList();
+        var before = new MysqlCompanionFollowup.Sample("1001",now-100*hour,now+48*hour,rows.subList(0,200));
+        var after = new MysqlCompanionFollowup.Sample("1002",now-2*hour,now+48*hour,rows.subList(0,20));
+        when(reader.read(goal,comment,0,0)).thenReturn(before);
+        when(reader.read(next,comment,0,0)).thenReturn(after);
+        when(reader.read(goal,comment,hour,1)).thenReturn(before);
+        when(reader.read(next,comment,hour,1)).thenReturn(after);
+        var id = UUID.randomUUID();
+        db.update("INSERT INTO agent_companion_scan(tenant_id,owner_user_id,goal_id) VALUES(?,?,?)",
+                goal.tenant(),goal.user(),goal.id().toString());
+        assertThrows(AgentException.class,()->service.schedule(goal,id,next,comment,effective,1,now));
+        db.update("INSERT INTO agent_companion_finding(tenant_id,owner_user_id,goal_id,finding_id,title) VALUES(?,?,?,?,?)",
+                goal.tenant(),goal.user(),goal.id().toString(),id.toString(),"audio");
+        db.update("INSERT INTO agent_companion_todo(tenant_id,owner_user_id,goal_id,goal_version,finding_id,response,change_note) VALUES(?,?,?,1,?,'DONE','fix')",
+                goal.tenant(),goal.user(),goal.id().toString(),id.toString());
+        assertThrows(AgentException.class,()->service.schedule(goal,id,goal,comment,effective,1,now));
+        assertThrows(AgentException.class,()->service.schedule(goal,id,next,comment,effective,100,now));
+        for (int i=0;i<2;i++) service.schedule(goal,id,next,comment,effective,1,now);
+        assertThrows(AgentException.class,()->service.schedule(goal,id,next,comment,effective,2,now));
+        assertEquals("WAITING",service.states(goal).get(id));
+        assertEquals(now,service.result(goal,id).orElseThrow().dueMs());
+        service.poll(now-1,model,control);
+        verify(model,never()).infer(any(),any(),any());
+        var matches = java.util.stream.IntStream.rangeClosed(1,205).filter(i -> i<=20 || i>200).boxed().toList();
+        when(model.infer(anyString(),anyMap(),any())).thenReturn(mapper.valueToTree(Map.of("ids",matches)));
+        service.poll(now,model,control);
+        service.poll(now+1,model,control);
+        var result = service.result(goal,id).orElseThrow();
+        assertEquals("READY",result.state());
+        assertEquals("UP",result.trend());
+        assertEquals(20,result.before().people());
+        assertEquals(200,result.before().total());
+        assertEquals(5,result.after().people());
+        assertEquals(20,result.after().total());
+        assertEquals("fixture1",result.after().evidence().get(0).text());
+        assertTrue(service.result(next,id).isEmpty());
+        when(reader.read(next,comment,hour,1)).thenReturn(new MysqlCompanionFollowup.Sample("1002",after.publishedMs(),after.expiresMs(),rows.subList(1,20)));
+        assertEquals("CHANGED",service.result(goal,id).orElseThrow().state());
+        verify(model,times(1)).infer(anyString(),anyMap(),any());
+        var small = new ArrayList<>(rows.subList(0,19));
+        small.add(small.get(0));
+        when(reader.read(next,comment,hour,1)).thenReturn(new MysqlCompanionFollowup.Sample("1002",after.publishedMs(),after.expiresMs(),small));
+        for (int i=0;i<4;i++) {
+            var other = UUID.randomUUID();
+            db.update("INSERT INTO agent_companion_finding(tenant_id,owner_user_id,goal_id,finding_id,title) VALUES(?,?,?,?,?)",
+                    goal.tenant(),goal.user(),goal.id().toString(),other.toString(),"issue");
+            db.update("INSERT INTO agent_companion_todo(tenant_id,owner_user_id,goal_id,goal_version,finding_id,response,change_note) VALUES(?,?,?,1,?,'DONE','fix')",
+                    goal.tenant(),goal.user(),goal.id().toString(),other.toString());
+            service.schedule(goal,other,next,comment,effective,1,now);
+            if (i==1) doReturn(mapper.readTree("{\"matches\":\"1\"}")).when(model).infer(any(),any(),any());
+            if (i==2) when(reader.read(goal,comment,hour,1)).thenReturn(new MysqlCompanionFollowup.Sample("1001",before.publishedMs(),before.expiresMs(),rows));
+            if (i==1) assertThrows(IllegalArgumentException.class,()->service.poll(now,model,control));
+            else service.poll(i==3 ? now+25*hour : now,model,control);
+            var actual = service.result(goal,other).orElseThrow();
+            assertEquals(List.of("READY","FAILED","LIMIT","EXPIRED").get(i),actual.state());
+            if (i==0) {
+                assertEquals(19,actual.after().total());
+                assertEquals("SMALL",actual.trend());
+            } else assertNull(actual.trend());
+        }
+        verify(model,times(3)).infer(any(),any(),any());
+    }
+
     @Test void companionHttpUsesSeparateCredentialsAndSkipsEmptyPages() throws Exception {
         var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1",0),0);
         String service = UUID.randomUUID().toString();
