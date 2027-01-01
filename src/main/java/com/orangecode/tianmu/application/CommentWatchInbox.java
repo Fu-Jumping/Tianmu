@@ -7,14 +7,12 @@ import org.springframework.dao.ConcurrencyFailureException;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
-import java.util.List;
-import java.util.Map;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
-import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 @Component
@@ -23,8 +21,8 @@ public class CommentWatchInbox {
     private final JdbcTemplate db;
     private final boolean enabled;
 
-    private record ActivePlan(long ownerId, String videoBanWords) {}
-    private record LoadedCreatorConfig(CommentWatchFastPath.CreatorFastConfig fastConfig) {}
+    private record ActivePlan(long ownerId, String videoStance, String videoBanWords) {}
+    private record LoadedCreatorConfig(CommentWatchFastPath.CreatorFastConfig fastConfig, List<String> riskPackFlags) {}
 
     public CommentWatchInbox(JdbcTemplate db, @Value("${tianmu.comment-watch.enabled:false}") boolean enabled) {
         this.db = db;
@@ -45,10 +43,11 @@ public class CommentWatchInbox {
         if (!enabled) return;
         try {
             List<ActivePlan> plans = db.query("""
-                SELECT owner_id, video_ban_words FROM comment_watch_plan
+                SELECT owner_id, video_stance, video_ban_words FROM comment_watch_plan
                 WHERE video_id=? AND owner_id<>? AND state='ACTIVE' AND ends_at>?
                 """, (r, n) -> new ActivePlan(
                     r.getLong("owner_id"),
+                    r.getString("video_stance"),
                     r.getString("video_ban_words")),
                 video, sender, LocalDateTime.now(ZoneOffset.UTC));
             if (plans.isEmpty()) return;
@@ -60,10 +59,11 @@ public class CommentWatchInbox {
 
             ActivePlan plan = plans.get(0);
             LoadedCreatorConfig loaded = loadCreatorConfig(plan.ownerId());
-            LinkedHashSet<String> mergedBans = new LinkedHashSet<>();
-            mergedBans.addAll(loaded.fastConfig().customBanWords());
-            mergedBans.addAll(CommentWatchGuard.parseWordList(plan.videoBanWords()));
-            List<String> expandedBanWords = List.copyOf(mergedBans);
+            List<String> expandedBanWords = CommentWatchPersona.expandBanWords(
+                loaded.riskPackFlags(),
+                loaded.fastConfig().customBanWords(),
+                CommentWatchGuard.parseWordList(plan.videoBanWords()),
+                plan.videoStance());
             CommentWatchFastPath.Decision decision = CommentWatchFastPath.evaluate(
                 comment, content, loaded.fastConfig(), expandedBanWords);
 
@@ -96,7 +96,7 @@ public class CommentWatchInbox {
     private LoadedCreatorConfig loadCreatorConfig(long ownerId) {
         List<LoadedCreatorConfig> rows = db.query("""
             SELECT fast_praise_mode, fast_praise_whitelist_disabled, fast_praise_custom_words,
-                   fast_praise_reply_pool, auto_filter_at_chat, custom_ban_words
+                   fast_praise_reply_pool, auto_filter_at_chat, risk_pack_flags, custom_ban_words
             FROM comment_watch_creator_config
             WHERE user_id=?
             """, (r, n) -> new LoadedCreatorConfig(
@@ -106,10 +106,11 @@ public class CommentWatchInbox {
                     Set.copyOf(CommentWatchGuard.parseWordList(r.getString("fast_praise_custom_words"))),
                     CommentWatchGuard.parseWordList(r.getString("fast_praise_reply_pool")),
                     r.getInt("auto_filter_at_chat") != 0,
-                    CommentWatchGuard.parseWordList(r.getString("custom_ban_words")))),
+                    CommentWatchGuard.parseWordList(r.getString("custom_ban_words"))),
+                CommentWatchGuard.parseWordList(r.getString("risk_pack_flags"))),
             ownerId);
         return rows.isEmpty()
-            ? new LoadedCreatorConfig(CommentWatchFastPath.CreatorFastConfig.defaults())
+            ? new LoadedCreatorConfig(CommentWatchFastPath.CreatorFastConfig.defaults(), List.of())
             : rows.get(0);
     }
 
@@ -134,7 +135,7 @@ public class CommentWatchInbox {
     }
 
     public void commentsDeleted(long video, List<Long> comments) {
-        if (!enabled || comments.isEmpty()) return;
+        if (!enabled || comments == null || comments.isEmpty()) return;
         new NamedParameterJdbcTemplate(db).update("""
             UPDATE comment_watch_item SET state='INVALID'
             WHERE video_id=:video AND comment_id IN (:ids) AND state IN ('PENDING','REVIEW','APPROVED','FAILED')

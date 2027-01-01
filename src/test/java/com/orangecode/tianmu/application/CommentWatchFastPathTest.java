@@ -94,7 +94,7 @@ class CommentWatchFastPathTest {
         CreatorFastConfig riskPack = new CreatorFastConfig(
             MODE_PHRASE_POOL, Set.of(), Set.of(),
             List.of("谢谢支持，点击主页链接领！", "感谢三连鼓励！", "谢谢观看与点赞！"),
-            false, List.of("加微", "微信号", "私聊领", "进群领", "扫码领", "私信领", "主页链接", "点链接"));
+            false, CommentWatchPersona.CONTACT_LINK_WORDS);
         assertPassToModel(riskPack, 0L, List.of("讲得真好"));
         assertEquals("感谢三连鼓励！", CommentWatchFastPath.evaluate(1L, "讲得真好", riskPack).draft());
 
@@ -405,7 +405,8 @@ class CommentWatchFastPathTest {
             assertSafeBoth(safe);
         }
 
-        List<String> contactPack = List.of("加微", "微信号", "私聊领", "进群领", "扫码领", "私信领", "主页链接", "点链接");
+        List<String> contactPack = CommentWatchPersona.expandBanWords(
+            List.of("CONTACT_LINK"), List.of(), List.of(), "DEFAULT");
         for (String safeTech : List.of("后续追加V2固件", "常测AVX2和加VLOG剪辑", "感谢支持，下期参加Vlog打卡！")) {
             assertFalse(CommentWatchGuard.containsBanWord(safeTech, contactPack));
             assertFalse(CommentWatchGuard.hasUnsafeDraft(safeTech, contactPack));

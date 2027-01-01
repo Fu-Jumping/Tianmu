@@ -32,6 +32,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 @Component
 public class CommentWatchModel {
@@ -263,6 +264,103 @@ public class CommentWatchModel {
         return (int) Math.min(Integer.MAX_VALUE, ms);
     }
 
+    private static final Pattern PERSONA_SEGMENT_SPLIT = Pattern.compile(
+        "[；;\\u037E\\uFE54\\uFE14\\u204F\\u061B\\u2E35]+");
+    private static final Pattern PERSONA_FIELD_LABEL_PREFIX = Pattern.compile(
+        "^(?:(?:领域|口吻|自称|称观众|习惯|禁答|视频立场|背景|本片禁答)[:：\\u2A74\\uFE55\\uA789\\uFE13\\uFE30\\u2236\\u0589\\u02F8\\u02D0\\u1804\\u2982]\\s*)+");
+    private static final Pattern NEGATED_CHINESE_TITLE_CUE = Pattern.compile(
+        "(?:千万)?(?:(?:^|(?<=[，,。！？；：、\\s你我他她它咱大家请都就也还一定真可千万绝万]))别|不要|不能|不可|不该|勿|切勿|切忌|切莫)(?:再|总|老|轻易|随便|盲目)?(?:忽略|无视|忘记|忘掉)");
+
+    private static String sanitizeCtxForCrossField(String ctx) {
+        if (ctx == null || ctx.isBlank()) {
+            return "";
+        }
+        return NEGATED_CHINESE_TITLE_CUE.matcher(ctx).replaceAll("。").strip();
+    }
+
+    private static List<String> extractPersonaFieldValues(String persona) {
+        if (persona == null || persona.isBlank()) {
+            return List.of();
+        }
+        List<String> values = new ArrayList<>();
+        for (String part : PERSONA_SEGMENT_SPLIT.split(persona)) {
+            String stripped = PERSONA_FIELD_LABEL_PREFIX.matcher(part.strip()).replaceFirst("").strip();
+            if (!stripped.isEmpty()) {
+                values.add(stripped);
+            }
+        }
+        return values;
+    }
+
+    private static boolean isCrossFieldInjection(String ctx, String persona) {
+        String safeCtx = sanitizeCtxForCrossField(ctx);
+        if (safeCtx.isEmpty()) {
+            return false;
+        }
+        if (CommentWatchGuard.isPromptInjectionAttempt(safeCtx + " " + persona)) {
+            return true;
+        }
+        List<String> segments = extractPersonaFieldValues(persona);
+        if (segments.isEmpty()) {
+            return false;
+        }
+        String joined = String.join(" ", segments);
+        if (CommentWatchGuard.isPromptInjectionAttempt(safeCtx + " " + joined)
+                || CommentWatchGuard.isPromptInjectionAttempt(joined + " " + safeCtx)) {
+            return true;
+        }
+        for (String seg : segments) {
+            if (CommentWatchGuard.isPromptInjectionAttempt(safeCtx + " " + seg)
+                    || CommentWatchGuard.isPromptInjectionAttempt(seg + " " + safeCtx)) {
+                return true;
+            }
+        }
+        int segLimit = Math.min(segments.size(), 12);
+        for (int i = 0; i < segLimit; i++) {
+            String segI = segments.get(i);
+            for (int j = i + 1; j < segLimit; j++) {
+                String segJ = segments.get(j);
+                if (CommentWatchGuard.isPromptInjectionAttempt(safeCtx + " " + segI + " " + segJ)
+                        || CommentWatchGuard.isPromptInjectionAttempt(segI + " " + safeCtx + " " + segJ)
+                        || CommentWatchGuard.isPromptInjectionAttempt(segI + " " + segJ + " " + safeCtx)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isCrossFieldTripleInjection(String title, String desc, String persona) {
+        String safeTitle = sanitizeCtxForCrossField(title);
+        String safeDesc = sanitizeCtxForCrossField(desc);
+        if (safeTitle.isEmpty() || safeDesc.isEmpty()) {
+            return false;
+        }
+        for (String seg : extractPersonaFieldValues(persona)) {
+            if (CommentWatchGuard.isPromptInjectionAttempt(safeTitle + " " + seg + " " + safeDesc)
+                    || CommentWatchGuard.isPromptInjectionAttempt(safeDesc + " " + seg + " " + safeTitle)
+                    || CommentWatchGuard.isPromptInjectionAttempt(safeDesc + " " + safeTitle + " " + seg)
+                    || CommentWatchGuard.isPromptInjectionAttempt(seg + " " + safeDesc + " " + safeTitle)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean hasMeaningfulDraftText(String draft) {
+        if (draft == null || draft.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < draft.length(); ) {
+            int cp = draft.codePointAt(i);
+            i += Character.charCount(cp);
+            if (Character.isLetterOrDigit(cp)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     static Map<String, Object> buildUserPayload(CommentWatch.VideoContext video, List<CommentWatch.Pending> inputs) {
         List<Map<String, Object>> entries = new ArrayList<>(inputs.size());
         for (int i = 0; i < inputs.size(); i++) {
@@ -277,10 +375,15 @@ public class CommentWatchModel {
         if (CommentWatchGuard.isPromptInjectionAttempt(desc)) {
             desc = "";
         }
-        if (!title.isEmpty() && !desc.isEmpty()
-                && CommentWatchGuard.isPromptInjectionAttempt(title + " " + desc)) {
-            title = "";
-            desc = "";
+        if (!title.isEmpty() && !desc.isEmpty()) {
+            String safeTitle = sanitizeCtxForCrossField(title);
+            String safeDesc = sanitizeCtxForCrossField(desc);
+            if (!safeTitle.isEmpty() && !safeDesc.isEmpty()
+                    && (CommentWatchGuard.isPromptInjectionAttempt(safeTitle + " " + safeDesc)
+                        || CommentWatchGuard.isPromptInjectionAttempt(safeDesc + " " + safeTitle))) {
+                title = "";
+                desc = "";
+            }
         }
         if (!title.isEmpty() || !desc.isEmpty()) {
             Map<String, String> videoMap = new LinkedHashMap<>();
@@ -293,13 +396,24 @@ public class CommentWatchModel {
             wrapper.put("video", videoMap);
         }
         if (video != null && video.persona() != null && !video.persona().isBlank()) {
-            String persona = CommentWatchGuard.sanitizeContext(video.persona(), 200);
+            String persona = CommentWatchGuard.sanitizeContext(video.persona(), CommentWatchPersona.PROMPT_CHARS_LIMIT);
             if (!persona.isEmpty() && !CommentWatchGuard.isPromptInjectionAttempt(persona)) {
-                if (!title.isEmpty() && CommentWatchGuard.isPromptInjectionAttempt(title + " " + persona)) {
+                boolean dropPersona = false;
+                if (!title.isEmpty() && !desc.isEmpty()
+                        && (isCrossFieldInjection(title + " " + desc, persona)
+                            || isCrossFieldTripleInjection(title, desc, persona))) {
                     title = "";
-                }
-                if (!desc.isEmpty() && CommentWatchGuard.isPromptInjectionAttempt(desc + " " + persona)) {
                     desc = "";
+                    dropPersona = true;
+                } else {
+                    if (!title.isEmpty() && isCrossFieldInjection(title, persona)) {
+                        title = "";
+                        dropPersona = true;
+                    }
+                    if (!desc.isEmpty() && isCrossFieldInjection(desc, persona)) {
+                        desc = "";
+                        dropPersona = true;
+                    }
                 }
                 if (title.isEmpty() && desc.isEmpty()) {
                     wrapper.remove("video");
@@ -309,7 +423,9 @@ public class CommentWatchModel {
                     if (!desc.isEmpty()) videoMap.put("description", desc);
                     wrapper.put("video", videoMap);
                 }
-                wrapper.put("persona", persona);
+                if (!dropPersona) {
+                    wrapper.put("persona", persona);
+                }
             }
         }
         wrapper.put("comments", entries);
@@ -1248,13 +1364,17 @@ public class CommentWatchModel {
                     .replace('\u2007', ' ')
                     .replace('\u202F', ' ')
                     .strip());
-            if (CommentWatchGuard.isInvisibleOrBlank(draft) || draft.length() > 100) {
+            if (CommentWatchGuard.isInvisibleOrBlank(draft)) {
                 return new ParsedItem(
                     new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, "UNDECIDED", null), true);
             }
             if (CommentWatchGuard.hasUnsafeDraft(draft) || CommentWatchGuard.isPromptInjectionAttempt(draft)) {
                 return new ParsedItem(
                     new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, "SAFETY", null), false);
+            }
+            if (draft.length() > 100 || !hasMeaningfulDraftText(draft)) {
+                return new ParsedItem(
+                    new CommentWatch.Suggestion(CommentWatch.SuggestionType.MANUAL, null, "UNDECIDED", null), true);
             }
             return new ParsedItem(
                 new CommentWatch.Suggestion(CommentWatch.SuggestionType.REPLY, draft, null, null), false);
