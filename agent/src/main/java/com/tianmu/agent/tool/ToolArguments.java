@@ -22,6 +22,8 @@ public final class ToolArguments {
     public enum Problem {
         UNEXPECTED_FIELD("Remove arguments not declared by this tool."),
         REQUIRED("Supply this required field."), STRING("Use a nonblank string."),
+        AUTHOR_COMMITMENT("Remove promises to update, publish or send materials. Give useful advice now and leave future plans to the creator."),
+        VIDEO_OVERCLAIM("Only sampled frames were checked. Limit claims to those frames or give a suggestion without asserting what the entire video omitted."),
         VIDEO_READ("For video evidence retry with result_id only. Omit section, topic_id and original_id."),
         FEEDBACK_NOT_SELECTED("Remove feedback_topic_id: feedback was not selected for this task."),
         INTEGER("Use an integer representable as a signed 64-bit number."),
