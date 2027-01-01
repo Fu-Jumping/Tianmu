@@ -63,7 +63,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: [business, agent]
+        module: [business, agent, watch-http]
     services:
       mysql:
         image: mysql:8.4
@@ -119,6 +119,21 @@ jobs:
       - name: Verify business module against isolated services
         if: matrix.module == 'business'
         run: mvn -B -ntp verify
+      - name: Exercise comment watch on fresh and migrated databases
+        if: matrix.module == 'watch-http'
+        env:
+          MYSQL_CONTAINER: ${{ job.services.mysql.id }}
+          COMMENT_WATCH_HTTP_IT: 'true'
+          COMMENT_WATCH_HTTP_PASSWORD: ci-only-test-password
+          COMMENT_WATCH_HTTP_REDIS_PORT: '6379'
+        run: |
+          for mode in fresh upgrade; do
+            echo "Testing comment watch ($mode)"
+            python scripts/comment_watch_ci.py prepare "$mode"
+            export COMMENT_WATCH_HTTP_JDBC="jdbc:mysql://127.0.0.1:3306/comment_watch_http_it_$mode?serverTimezone=UTC"
+            mvn -B -ntp -Dtest=CommentWatchHttpIntegrationTest test
+            python scripts/comment_watch_ci.py verify
+          done
       - name: Verify Agent module against isolated services
         if: matrix.module == 'agent'
         run: mvn -B -ntp -f agent/pom.xml verify
