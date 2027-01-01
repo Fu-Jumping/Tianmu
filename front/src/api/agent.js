@@ -258,6 +258,13 @@ export async function companionInbox(goal, signal, finding, action) {
   if (!finding) return result.json()
 }
 
+export async function companionFollowup(goal, finding, plan, signal) {
+  const base = '/api/agent/companion/' + encodeURIComponent(goal.id) + '/inbox/' + encodeURIComponent(finding)
+  return (await request(base + '/followup?' + new URLSearchParams({ version: goal.version }), {
+    method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(plan)
+  })).json()
+}
+
 export async function handleFinding(goal, finding, action, requestId, text, signal) {
   const base = '/api/agent/companion/' + encodeURIComponent(goal.id) + '/inbox/' + encodeURIComponent(finding)
   const query = new URLSearchParams({ version: goal.version })

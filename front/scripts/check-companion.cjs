@@ -11,6 +11,7 @@ async function run() {
       await page.addInitScript(() => localStorage.setItem('TIANMU_USER', JSON.stringify({ userId: '9', token: 'fixture', nickname: '测试创作者' })))
       const goals = []
       let response = 'OPEN', unread = 1, failOnce = true
+      let review
       let checked = false, note = '', sends = 0, queried = false
       const runId = '12345678-1234-4234-8234-123456789123'
       const draft = { runId, videoId: '123', kind: 'COMMENT', version: 2, state: 'DRAFT',
@@ -35,7 +36,7 @@ async function run() {
           return route.fulfill({ status: 200, body: '' })
         }
         if (pathname === '/api/agent/companion/goal') return route.fulfill({ json: checked ? {
-          inboxEnabled: true,
+          inboxEnabled: true, followupEnabled: true, followups: review ? { first: review.state } : {},
           findings: { first: '环境变量的配置步骤不清楚' },
           activity: [{ started: '2027-01-02 10:17:00', outcome: 'DONE', scanned: 5, pending: 0 }]
         } : { findings: {}, activity: [] } })
@@ -47,6 +48,18 @@ async function run() {
           }
           return route.fulfill({ json: { first: { title: '环境变量的配置步骤不清楚', response, unread, note },
             bug: { title: '示例代码可能有误', response: 'OPEN', verifyOnly: true, unread: 0 } } })
+        }
+        if (pathname.endsWith('/inbox/first/followup')) {
+          expect(request.method()).toBe('POST')
+          if (request.postData()) {
+            expect(request.postDataJSON()).toMatchObject({ next: 'next', nextVersion: 1, source: 'COMMENT', hours: 24,
+              effectiveMs: new Date('2027-01-01T10:00').getTime() })
+            review = { state: 'WAITING', video: '456', source: 'COMMENT', hours: 24, offsetMs: 0,
+              dueMs: Date.now() + 3600000, deadlineMs: Date.now() + 90000000 }
+          } else Object.assign(review, { state: 'READY', trend: 'UP',
+            before: { people: 20, total: 200, evidence: [{ text: '环境变量填什么？' }] },
+            after: { people: 5, total: 20, evidence: [{ text: '环境变量还是不会配' }] } })
+          return route.fulfill({ json: review })
         }
         if (pathname.endsWith('/inbox/first/note')) {
           note = request.postDataJSON().text
@@ -96,7 +109,8 @@ async function run() {
             { source: 'DANMAKU', text: '这一步怎么设置？', playbackMs: 125000 }], comments: 3, danmaku: 1
         } })
         if (pathname.startsWith('/api/creator/companion')) {
-          if (request.method() === 'GET') return route.fulfill({ json: goals })
+          if (request.method() === 'GET') return route.fulfill({ json: goals.length && !checked
+            ? [...goals, { id: 'next', video: '456', title: 'Java 入门 04', version: 1, state: 'ACTIVE' }] : goals })
           const data = request.postDataJSON()
           if (!goals.length) {
             expect(data).toEqual({ consent: true, video: '123' })
@@ -157,6 +171,19 @@ async function run() {
       await expect(page.getByText('待处理 1')).toBeVisible()
       await audio.click()
       await expect(page.getByText('修改项 · 补充环境变量配置步骤')).toBeVisible()
+      await button('安排回访').click()
+      await page.locator('.review select').first().selectOption('next')
+      await page.locator('input[type=datetime-local]').fill('2027-01-01T10:00')
+      await button('确认安排').click()
+      await button('刷新回访').click()
+      const result = page.locator('.review')
+      await expect(result).toContainText('10%')
+      await expect(result).toContainText('25%')
+      await expect(result).toContainText('上升')
+      await page.getByText('查看两期依据').click()
+      await expect(result).toContainText('环境变量还是不会配')
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+      if (process.env.COMPANION_SHOTS) await result.screenshot({ path: path.join(process.env.COMPANION_SHOTS, 'review-' + width + '.png') })
       await button('恢复待办').click()
       await audio.click()
       await button('处理').click()

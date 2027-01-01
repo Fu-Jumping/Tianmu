@@ -13,6 +13,7 @@
       <div v-if="data.inbox" class="bar">
         <h2 aria-live="polite">{{ pending.length ? '待处理 ' + pending.length : '暂无待处理' }}</h2>
         <el-button v-if="others.length" text :aria-expanded="showOthers" @click="showOthers = !showOthers">
+          <span v-if="!showOthers && ready">回访结果 {{ ready }} · </span>
           {{ showOthers ? '收起其他发现' : '其他发现 ' + others.length }}
         </el-button>
       </div>
@@ -21,13 +22,17 @@
           <strong>
             <small v-if="item.unread">新提醒</small>
             {{ item.title }}
-            <small v-if="item.response && item.response !== 'OPEN'">{{ responses[item.response] }}</small>
+            <small v-if="data.followups?.[id] === 'READY'">可查看回访</small>
+            <small v-else-if="item.response && item.response !== 'OPEN'">{{ responses[item.response] }}</small>
             <small v-else-if="item.verifyOnly">待核实</small>
           </strong>
           <span>{{ opened === id ? '收起' : '查看依据' }}</span>
         </button>
         <div v-if="opened === id" class="quotes" aria-live="polite">
           <p v-if="item.note">修改项 · {{ item.note }}</p>
+          <CompanionFollowup v-if="item.note && item.response === 'DONE' && (data.followupEnabled || data.followups?.[id])"
+            :goal="goal" :goals="goals" :finding="id" :state="data.followups?.[id]"
+            @updated="data.followups[id] = $event" />
           <p v-if="detailError" role="alert">原话暂时无法核对，请重新展开。</p>
           <p v-else-if="!detail">正在核对原话…</p>
           <template v-else>
@@ -83,10 +88,11 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import CompanionFollowup from './CompanionFollowup.vue'
 import { useRouter } from 'vue-router'
 import { companionCheck, companionInbox, handleFinding } from '@/api/agent'
 
-const props = defineProps({ goal: { type: Object, required: true }, showTitle: Boolean })
+const props = defineProps({ goal: { type: Object, required: true }, goals: Array, showTitle: Boolean })
 const labels = { AUTO_LIMIT: '自动检查额度已用完，仍可手动检查', FAILED: '检查失败，请重试', RUNNING: '检查尚未确认完成', MORE: '还有反馈待核对', DEFERRED: '今日模型额度已用完，次日可继续', DONE: '本轮已完成' }
 const data = ref(null), detail = ref(null), opened = ref(''), detailError = ref(false)
 const busy = ref(false), retry = ref(''), error = ref('')
@@ -96,6 +102,7 @@ const session = new AbortController()
 let lookup
 const responses = { DONE: '已处理', INACCURATE: '不准确', MUTED: '已静音' }
 const showOthers = ref(false)
+const ready = computed(() => others.value.filter(([id, item]) => item.response === 'DONE' && data.value.followups?.[id] === 'READY').length)
 const pending = computed(() => Object.entries(data.value?.inbox || {})
   .filter(([, item]) => item.response === 'OPEN')
   .sort((a, b) => Number(!!b[1].unread) - Number(!!a[1].unread)))
