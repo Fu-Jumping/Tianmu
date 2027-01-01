@@ -53,3 +53,11 @@ python -X utf8 scripts/companion_open.py > ../open116.jsonl
 python -X utf8 scripts/companion_open_score.py ../open116.jsonl
 python -m unittest discover -s scripts -p 'test_companion*.py'
 ```
+
+## Phase 1 存储与归类
+
+V38、V39 提供目标内的反馈台账、发现和批次审计。调用方先验证授权，再用当前创作者范围构造 `MysqlCompanionLedger`。按来源递增修订号调用 `observe` 或 `delete`，修改和删除都必须升版。传给 `classify` 的文本必须与台账修订一致。每批独占一个有预算和截止时间的 `CallControl`，避免并发调用混入用量统计。
+
+单批最多 12 条，每条正文和父评论各限 300 个 Java 字符。候选为最近创建且仍有证据的 24 个发现。DeepSeek 适配器限制消息为 32 KiB、输出为 1024 token。费用以预算扣减的 token 记录，未报告用量时标为估算。还没有每日调度限额。
+
+模型返回的历史关联经编号校验后直接生效，语义误判仍需复核。用 `detach` 指定原修订和预期发现撤销后，可重新归类。跳过项保留批次编号，重复提交不会重新推理。修改或删除导致批次过期时，重新取待处理项，不能沿用旧文本。当前没有网站入口、定时调度或主动提醒。
