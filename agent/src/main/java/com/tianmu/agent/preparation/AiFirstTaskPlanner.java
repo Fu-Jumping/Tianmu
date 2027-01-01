@@ -211,7 +211,7 @@ final class AiFirstTaskPlanner {
         }
         DanmakuTypes.Query dates;
         try {
-            dates = feedbackRange(input, plan.timeRange(), target, playback != null, pageLookup);
+            dates = feedbackRange(input, plan, target, playback != null, pageLookup);
         } catch (AgentException invalid) {
             if (!"DATE_OUT_OF_RANGE".equals(invalid.code())) throw invalid;
             return clarify(recognition, TaskTimeText.REPORT_TIME_GUIDANCE, "INVALID_TIME_RANGE");
@@ -287,7 +287,7 @@ final class AiFirstTaskPlanner {
         return inherited;
     }
 
-    private static DanmakuTypes.Query feedbackRange(Input input, PlanTimeRange candidate, Target target,
+    private static DanmakuTypes.Query feedbackRange(Input input, PreparationPlan plan, Target target,
                                                     boolean hasPlayback, LongFunction<VideoPagePort.Page> pageLookup) {
         long id = target.id();
         String text = TaskTimeText.withoutQuotedText(input.query());
@@ -320,7 +320,11 @@ final class AiFirstTaskPlanner {
         }
         if (requested == null && !TaskTimeText.hasAllTime(text) && TaskTimeText.hasVaguePublicationWindow(text))
             throw new IllegalArgumentException("Missing bounds for publication-relative feedback interval");
+        var candidate = plan.timeRange();
         boolean explicit = candidate != null && candidate.mode() == TimeMode.EXPLICIT;
+        if ("video-metrics".equals(plan.primary()) && requested == null
+                && (explicit || !TaskTimeText.hasAllTime(text)))
+            throw new IllegalArgumentException("Metric range requires a user-specified interval");
         if (requested != null && !explicit)
             throw new IllegalArgumentException("Planner omitted the requested feedback interval");
         var start = explicit ? LocalDateTime.parse(candidate.start()) : DanmakuTypes.ALL_TIME_START;
