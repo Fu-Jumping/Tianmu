@@ -61,8 +61,8 @@ class MysqlStorageIntegrationTest {
         assertEquals(now,service.result(goal,id).orElseThrow().dueMs());
         service.poll(now-1,model,control);
         verify(model,never()).infer(any(),any(),any());
-        String mask = "1".repeat(20)+"0".repeat(180)+"1".repeat(5)+"0".repeat(15);
-        when(model.infer(anyString(),anyMap(),any())).thenReturn(mapper.valueToTree(Map.of("matches",mask)));
+        var matches = java.util.stream.IntStream.rangeClosed(1,205).filter(i -> i<=20 || i>200).boxed().toList();
+        when(model.infer(anyString(),anyMap(),any())).thenReturn(mapper.valueToTree(Map.of("ids",matches)));
         service.poll(now,model,control);
         service.poll(now+1,model,control);
         var result = service.result(goal,id).orElseThrow();
