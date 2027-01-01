@@ -28,7 +28,7 @@
       <p v-else-if="picker.errorMessage" role="alert">{{ picker.errorMessage }}</p>
       <p v-else-if="!picker.items.length">没有找到视频，请更换关键词。</p>
       <el-button v-if="picker.hasMore" :disabled="picker.loading" @click="videos.fetchPage(query,true)">加载更多</el-button>
-      <p>授权期为 30 天。搭档可以在你退出登录后读取该视频的评论、父评论和弹幕，归纳观众遇到的问题。目前仅在你点击检查时运行。</p>
+      <p>授权期为 30 天。搭档会读取该视频的评论、父评论和弹幕，归纳观众遇到的问题。默认手动检查，在设置中开启自动检查后，退出登录也会继续。</p>
       <p>反馈原文片段及弹幕播放位置将发送给 DeepSeek 模型服务。暂停或撤销可阻止后续读取，已发送的数据无法收回。搭档无权回复或发布。</p>
       <label><input type="checkbox" v-model="consent" required /> 我同意以上用途和范围</label>
       <div class="actions">
@@ -42,6 +42,8 @@
         <h2>{{ g.title || '视频已不可用' }}</h2>
         <p>视频 {{ g.video }} · 评论和弹幕</p>
         <p>{{ labels[g.state] }} · 授权截止 {{ g.expiresUtc.slice(0,16) }} UTC</p>
+        <CompanionSchedule v-if="g.state === 'ACTIVE'" :key="g.version" :goal="g" />
+        <p v-if="g.state === 'PAUSED'">恢复后如需自动检查，请重新开启。</p>
       </div>
       <div class="actions">
         <el-button v-if="g.state === 'ACTIVE'" :disabled="busy" @click="change(g,'PAUSED')">暂停</el-button>
@@ -55,6 +57,7 @@
 <script setup>
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import CompanionFindings from './CompanionFindings.vue'
+import CompanionSchedule from './CompanionSchedule.vue'
 import { agentUser, companionGoals, getMyVideos } from '@/api/agent'
 import { createVideoPickerSearch } from '@/agent/video-picker.mjs'
 

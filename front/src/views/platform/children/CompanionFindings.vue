@@ -50,7 +50,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { companionCheck } from '@/api/agent'
 
 const props = defineProps({ goal: { type: Object, required: true }, showTitle: Boolean })
-const labels = { FAILED: '检查失败，请重试', RUNNING: '检查尚未确认完成', MORE: '还有反馈待核对', DEFERRED: '今日模型额度已用完，次日可继续', DONE: '本轮已完成' }
+const labels = { AUTO_LIMIT: '自动检查额度已用完，仍可手动检查', FAILED: '检查失败，请重试', RUNNING: '检查尚未确认完成', MORE: '还有反馈待核对', DEFERRED: '今日模型额度已用完，次日可继续', DONE: '本轮已完成' }
 const data = ref(null), detail = ref(null), opened = ref(''), detailError = ref(false)
 const busy = ref(false), retry = ref(''), error = ref('')
 const session = new AbortController()
@@ -58,6 +58,7 @@ let lookup
 const last = computed(() => data.value?.activity[0])
 const sameDay = computed(() => last.value?.started.slice(0,10) === new Date().toISOString().slice(0,10))
 const message = computed(() => {
+  if (data.value?.automaticPaused) return '自动检查连续失败，已暂停。可在设置中重新开启。'
   if (!last.value) return '还没有检查过。点击「立即检查」查看评论和弹幕。'
   if (last.value.outcome !== 'DONE') return labels[last.value.outcome]
   if (Object.keys(data.value.findings).length) return ''
