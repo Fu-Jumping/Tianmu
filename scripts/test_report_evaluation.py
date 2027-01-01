@@ -1167,6 +1167,7 @@ class TestRepairR6OutputAnchor(unittest.TestCase):
             ledger.create_trial(output_root, case, fp, cases.experiment_id(fp))
         self.assertEqual(list(outside.rglob("*")), [])
 
+    @unittest.skipUnless(os.name == "nt", "requires Windows directory junctions")
     def test_junction_trials_dir_refused_before_write(self):
         output_root = self.base / "junction-output"
         outside = self.base / "outside-sentinel"

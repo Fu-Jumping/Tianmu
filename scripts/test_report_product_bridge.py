@@ -315,6 +315,7 @@ class FingerprintIsolationTest(TempDirTest):
 
 
 class PathGuardTest(TempDirTest):
+    @unittest.skipUnless(os.name == "nt", "requires Windows directory junctions")
     def test_reparse_point_is_refused_even_inside_root(self):
         from report_evaluation.util import ensure_real_path
         root = self.tmp / "root"
@@ -349,6 +350,7 @@ class PathGuardTest(TempDirTest):
                 product_bundle.load_bundle(bundle)
             self.assertIn("unsafe_response_path", str(ctx.exception))
 
+    @unittest.skipUnless(os.name == "nt", "requires Windows directory junctions")
     def test_bundle_response_junction_is_refused(self):
         from report_evaluation import product_bundle
         import _winapi
