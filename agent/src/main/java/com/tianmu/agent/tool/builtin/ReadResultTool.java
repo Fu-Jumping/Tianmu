@@ -50,6 +50,8 @@ public class ReadResultTool implements AgentTool {
             return new ToolResult(name(), Map.of("evidence_id", evidence.id(), "format", "json",
                     "page", TextPage.read(body, offset, limit)), evidence.id());
         }
+        if (evidence.videoContent()!=null)
+            return new ToolResult(name(), Map.of("analysis", JSON.convertValue(evidence.videoContent(), Map.class)), evidence.id());
         if(evidence.lookup()!=null)return new ToolResult(name(),com.tianmu.agent.core.LookupFacts.normalize(Map.of("resource",evidence.lookup())),evidence.id());
         return new ToolResult(name(), Map.of(evidence.comments() != null ? "comments" : evidence.analysis() == null ? "metric" : "analysis", evidence.facts()), evidence.id());
     }

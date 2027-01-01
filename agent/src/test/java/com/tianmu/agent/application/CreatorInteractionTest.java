@@ -80,6 +80,18 @@ class CreatorInteractionTest {
             reset(publications);
         }
     }
+    @Test void videoReadback() {
+        var tool = new com.tianmu.agent.tool.builtin.ReadResultTool();
+        var context = mock(com.tianmu.agent.tool.ToolContext.class);
+        var facts = new VideoContent.Facts("video-content-v1",1001,"fixture",0,10000,"鸭子在水边",List.of(),"","SAMPLED_FRAMES",List.of(1000L),"fixture",Instant.now());
+        when(context.evidence("ev_video")).thenReturn(new Evidence("ev_video",UUID.randomUUID(),owner,null,null,facts,null));
+        var call = new ToolCall("read_result",Map.of("result_id","ev_video"));
+        var result = tool.execute(call,context);
+        assertEquals("ev_video",result.evidenceId());
+        assertTrue(result.data().get("analysis") instanceof Map);
+        assertTrue(result.data().toString().contains("鸭子在水边"));
+    }
+
     @Test void findingRunsKeepQuotedInstructionsOutOfRouting() throws Exception {
         for (var action : CompanionCheckService.Action.values()) {
             String message = action.message(1001);
