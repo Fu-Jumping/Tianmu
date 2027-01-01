@@ -65,6 +65,9 @@ class MysqlStorageIntegrationTest {
             assertEquals(2,requests.get());
             assertEquals(Map.of(),api.summary(goal,1,"Bearer creator").get("findings"));
             verifyNoInteractions(client);
+            assertThrows(AgentException.class,()->api.inbox(goal,1,"Bearer creator"));
+            org.springframework.test.util.ReflectionTestUtils.setField(app,"inboxEnabled",true);
+            assertEquals(Map.of(),api.inbox(goal,1,"Bearer creator"));
             assertThrows(AgentException.class,()->api.schedule(goal,1,true,"Bearer creator"));
             org.springframework.test.util.ReflectionTestUtils.setField(app,"backgroundEnabled",true);
             assertEquals("ACTIVE",api.schedule(goal,1,true,"Bearer creator").get("state"));
@@ -94,6 +97,68 @@ class MysqlStorageIntegrationTest {
             db.update("DELETE FROM agent_companion_timer WHERE goal_id=?",goal.toString());
             server.stop(0);
         }
+    }
+
+    @Test void companionInboxRechecksLiveEvidenceAndDeduplicatesDeliveries() throws Exception {
+        var id = UUID.randomUUID();
+        var goal = new MysqlCompanionSchedule.Goal(id,1,1001,owner.tenantId(),owner.userId());
+        var reader = mock(MysqlCompanionChecks.Reader.class);
+        var model = mock(CompanionClassifier.Model.class);
+        var checks = new MysqlCompanionChecks(source,owner,id,1001,reader);
+        var control = new CallControl(Instant.now().plusSeconds(60),new CancellationToken());
+        var comment = FeedbackAnalysis.Source.COMMENT;
+        var rows = java.util.stream.LongStream.rangeClosed(1,8)
+                .mapToObj(n -> new MysqlCompanionChecks.Row(n,"feedback"+n,null,null,
+                        Integer.toString(n==4?3:(int)n).repeat(64))).toList();
+        when(model.name()).thenReturn("fixture");
+        when(model.infer(anyString(),anyMap(),any())).thenReturn(mapper.readTree("""
+                {"groups":[{"title":"audio","prior":null,"signal":"NORMAL","ids":[1,2,3,4]},
+                           {"title":"bug","prior":null,"signal":"CODE_ERROR","ids":[5]},
+                           {"title":"noise","prior":null,"signal":"VETO","ids":[6,7,8]}],"skip":[]}
+                """));
+        when(reader.page(comment,0)).thenReturn(rows);
+        checks.run(UUID.randomUUID(),1,model,control);
+        var findings = checks.findings();
+        var audio = findings.entrySet().stream().filter(e -> e.getValue().equals("audio")).findFirst().orElseThrow().getKey();
+        var clock = mock(Clock.class);
+        var night = Instant.parse("2027-01-01T14:00:00Z");
+        var day = Instant.parse("2027-01-02T00:00:00Z");
+        when(clock.instant()).thenReturn(night);
+        var inbox = new MysqlCompanionInbox(source,goal,reader,clock);
+        assertTrue(inbox.refresh().values().stream().allMatch(item -> item.unread()==0));
+        assertEquals(3,inbox.refresh().get(audio).comments());
+        when(clock.instant()).thenReturn(day);
+        var active = inbox.refresh();
+        assertEquals(3,active.size());
+        assertEquals(1,active.values().stream().filter(MysqlCompanionInbox.Item::verifyOnly).count());
+        assertEquals(1,active.values().stream().filter(item -> item.unread()>0).count());
+        long seq = active.get(audio).unread();
+        assertEquals(2,seq);
+        assertEquals(seq,inbox.refresh().get(audio).unread());
+        inbox.respond(audio,null,seq-1);
+        assertEquals(seq,inbox.refresh().get(audio).unread());
+        inbox.respond(audio,null,seq);
+        assertEquals(0,inbox.refresh().get(audio).unread());
+        var more = new ArrayList<>(rows);
+        more.add(new MysqlCompanionChecks.Row(9,"more",null,null,"a".repeat(64)));
+        more.add(new MysqlCompanionChecks.Row(10,"again",null,null,"b".repeat(64)));
+        when(reader.page(comment,0)).thenReturn(more);
+        String alias = "F"+(new ArrayList<>(findings.keySet()).indexOf(audio)+1);
+        doReturn(mapper.readTree("""
+                {"groups":[{"title":"audio","prior":"%s","signal":"NORMAL","ids":[1,2]}],"skip":[]}
+                """.formatted(alias))).when(model).infer(anyString(),anyMap(),any());
+        checks.run(UUID.randomUUID(),1,model,control);
+        assertEquals(0,inbox.refresh().get(audio).unread());
+        when(clock.instant()).thenReturn(day.plus(Duration.ofDays(1)));
+        assertEquals(4,inbox.refresh().get(audio).unread());
+        assertEquals(3,inbox.refresh().size());
+        inbox.respond(audio,MysqlCompanionInbox.Response.MUTED,0);
+        assertEquals(MysqlCompanionInbox.Response.MUTED,inbox.refresh().get(audio).response());
+        when(reader.page(comment,0)).thenReturn(rows.subList(1,8));
+        assertFalse(inbox.refresh().containsKey(audio));
+        doThrow(new SecurityException()).when(reader).verify();
+        assertThrows(SecurityException.class,inbox::refresh);
+        assertThrows(SecurityException.class,()->inbox.respond(audio,MysqlCompanionInbox.Response.OPEN,0));
     }
 
     @Test void companionManualChecksRecoverAndRespectRevocation() throws Exception {

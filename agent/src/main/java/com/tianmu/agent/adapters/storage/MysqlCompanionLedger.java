@@ -148,7 +148,6 @@ public final class MysqlCompanionLedger {
         }
         tx.executeWithoutResult(status -> {
             control.checkpoint();
-            check.run();
             String[] signals = new String[keys.size()];
             UUID[] links = new UUID[keys.size()];
             for (var group : groups) {
@@ -180,6 +179,7 @@ public final class MysqlCompanionLedger {
                         goal.toString(), key.source().name(), key.video(), key.feedback(), key.revision()) != 1)
                     throw new ConcurrentModificationException("Stale evidence");
             }
+            check.run();
             db.update("""
                     UPDATE agent_companion_batch SET committed=true WHERE tenant_id=? AND owner_user_id=? AND goal_id=? AND batch_id=?
                     """, owner.tenantId(), owner.userId(), goal.toString(), batch.toString());
