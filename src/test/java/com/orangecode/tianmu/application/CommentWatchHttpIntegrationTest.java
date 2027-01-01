@@ -47,7 +47,7 @@ class CommentWatchHttpIntegrationTest {
         CommentServiceImpl.class, VideoStatsServiceImpl.class, UserServiceImpl.class, VideoLookup.class,
         CurrentUser.class, SessionAuthentication.class, JWTInterceptor.class, WebConfig.class,
         com.orangecode.tianmu.config.CorsConfig.class, com.orangecode.tianmu.config.JsonConfig.class,
-        VideoController.class, CreatorWorkspace.class, GlobalExceptionHandler.class})
+        VideoController.class, com.orangecode.tianmu.controller.CreatorWorkspaceController.class, CreatorWorkspace.class, GlobalExceptionHandler.class})
     static class Config {
         @Bean UserStatsService userStats() { return mock(UserStatsService.class); }
         @Bean FollowService follows() { return mock(FollowService.class); }
@@ -83,9 +83,12 @@ class CommentWatchHttpIntegrationTest {
         String jdbc = System.getenv("COMMENT_WATCH_HTTP_JDBC");
         if (jdbc == null || !jdbc.matches("jdbc:mysql://127\\.0\\.0\\.1:[0-9]+/comment_watch_http_it.*"))
             throw new IllegalStateException("A dedicated localhost comment_watch_http_it database is required");
-        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
-            new org.springframework.core.io.FileSystemResource("deploy/site/business-schema.sql"))
-            .execute(java.util.Objects.requireNonNull(db.getDataSource()));
+        // Do not let the fresh schema silently recreate missing migration tables.
+        if (!jdbc.matches("jdbc:mysql://127[.]0[.]0[.]1:[0-9]+/comment_watch_http_it_upgrade([?].*)?")) {
+            new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(
+                new org.springframework.core.io.FileSystemResource("deploy/site/business-schema.sql"))
+                .execute(java.util.Objects.requireNonNull(db.getDataSource()));
+        }
         String prevJwtSecret = System.getProperty("tianmu.jwt.secret-base64");
         try {
             db.update("INSERT INTO user(user_id,nickname,role) VALUES(1,'creator','user'),(2,'viewer','user'),(99,'admin','admin')");
@@ -173,6 +176,8 @@ class CommentWatchHttpIntegrationTest {
             .andExpect(status().isOk())
             .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
                 .string("Access-Control-Allow-Credentials", "true"));
+        mvc.perform(patch("/creator/videos/10").contentType("application/json").content("{}"))
+            .andExpect(status().isUnauthorized());
         mvc.perform(get("/creator/comment-watch/config").header("Authorization", author))
             .andExpect(status().isOk())
             .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header().string("Cache-Control", "no-store"))

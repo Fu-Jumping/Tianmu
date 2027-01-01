@@ -45,6 +45,9 @@ public class JWTInterceptor implements HandlerInterceptor {
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) throws Exception {
         request.removeAttribute(CurrentUser.ATTRIBUTE);
+        // Only Spring's preflight handler negotiates CORS. The actual request still authenticates.
+        if (handler instanceof org.springframework.web.cors.PreFlightRequestHandler
+                && org.springframework.web.cors.CorsUtils.isPreFlightRequest(request)) return true;
         // 从请求头中获取token
         String token = request.getHeader("Authorization");
 
