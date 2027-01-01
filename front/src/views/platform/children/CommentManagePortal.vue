@@ -702,6 +702,15 @@ function goWatchWorkbench(videoId, tab = "") {
   router.push(routeLoc);
 }
 
+function goWatchSettings() {
+  if (!router) return;
+  if (activeTab.value === "watch") {
+    router.push({ path: "/platform/comment-watch/settings", query: { from: "watch" } });
+    return;
+  }
+  router.push("/platform/comment-watch/settings");
+}
+
 async function openDeleteConfirm(row, event) {
   pickerOpen.value = false;
   deleteError.value = "";
@@ -863,7 +872,7 @@ watch(
 );
 
 watch(
-  () => [users.isLogin, users.user?.userId],
+  [() => users.isLogin, () => users.user?.userId],
   () => {
     mutationController?.abort();
     mutationController = null;
@@ -940,6 +949,28 @@ onBeforeUnmount(() => {
           <span v-if="pendingBadgeText" class="u-tab-badge">{{ pendingBadgeText }}</span>
         </button>
       </div>
+      <button
+        v-if="overviewLoaded && watchAvailable"
+        type="button"
+        class="btn btn-sm portal-settings-btn"
+        @click="goWatchSettings"
+      >
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 24 24"
+          width="14"
+          height="14"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+        </svg>
+        <span>值守设置</span>
+      </button>
     </div>
 
     <div v-if="!users.isLogin" class="portal-card empty-state-box" role="alert">
@@ -1428,6 +1459,10 @@ onBeforeUnmount(() => {
   gap: 8px 12px;
   border-bottom: 1px solid var(--border);
   margin-bottom: 14px;
+}
+
+.portal-settings-btn {
+  margin-bottom: 4px;
 }
 
 .underline-tabs {
