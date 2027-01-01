@@ -18,6 +18,9 @@ const routes = [
     redirect: '/platform/home',
     component: () => import('@/views/platform/PlatformView.vue'),
     children: [
+      ...(process.env.VUE_APP_COMPANION === 'true' && !pages ? [
+        { path: '/platform/companion', component: () => import('@/views/platform/children/CompanionPage.vue'), meta: { requestAuth: true } },
+      ] : []),
       { path: '/platform/manuscripts', component: () => import('@/views/platform/children/PlatformManage.vue'), props: { kind: 'videos' }, meta: { requestAuth: true } },
       { path: '/platform/comment', name: 'CommentManage', component: () => import('@/views/platform/children/CommentManagePortal.vue'), meta: { requestAuth: true } },
       { path: '/platform/admin/comment-watch', name: 'CommentWatchAdmin', component: () => import('@/views/platform/children/CommentWatchAdminPage.vue'), meta: { requestAuth: true } },
@@ -92,6 +95,7 @@ router.beforeEach(async (to, from, next) => {
 router.afterEach((to) => {
   document.documentElement.classList.toggle(
     'creator-workspace-page',
+      to.path === '/platform/companion' ||
     to.name === 'CommentWatch' ||
       to.name === 'CommentManage' ||
       to.name === 'CommentWatchAdmin' ||
