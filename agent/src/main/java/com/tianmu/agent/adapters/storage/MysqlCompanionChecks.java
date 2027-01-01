@@ -1,0 +1,229 @@
+package com.tianmu.agent.adapters.storage;
+
+import com.tianmu.agent.adapters.storage.MysqlCompanionLedger.Key;
+import com.tianmu.agent.core.AgentTypes.AccessScope;
+import com.tianmu.agent.core.FeedbackAnalysis.Source;
+import com.tianmu.agent.feedback.CompanionClassifier;
+import com.tianmu.agent.runtime.control.CallControl;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import javax.sql.DataSource;
+import java.util.*;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+
+/** A bounded pass over one authorized video. Text lives only for this request. */
+public final class MysqlCompanionChecks {
+    public record Row(long id, String text, String parent, Long playbackMs, String viewer) {
+        String fingerprint() {
+            try {
+                var digest = MessageDigest.getInstance("SHA-256");
+                for (String field : List.of(text, Objects.toString(parent,""), Objects.toString(playbackMs,""), viewer)) {
+                    digest.update((field.length()+":"+field).getBytes(StandardCharsets.UTF_8));
+                }
+                return HexFormat.of().formatHex(digest.digest());
+            } catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+        }
+    }
+    public interface Reader {
+        void verify();
+        List<Row> page(Source source, long after);
+    }
+    public record Activity(String started, String outcome, int scanned, int pending) {}
+    public record Quote(Source source, String text, Long playbackMs) {}
+    public record Detail(List<Quote> quotes, int comments, int danmaku, boolean incomplete) {}
+    private final JdbcTemplate db;
+    private final TransactionTemplate tx;
+    private final String tenant, user, goal;
+    private final long video;
+    private final MysqlCompanionLedger ledger;
+    private final Reader reader;
+    private static final String SCOPE = " WHERE tenant_id=? AND owner_user_id=? AND goal_id=? ";
+
+    public MysqlCompanionChecks(DataSource data, AccessScope owner, UUID id, long video, Reader reader) {
+        if (!owner.videoIds().contains(video)) throw new SecurityException("Outside creator scope");
+        db = new JdbcTemplate(data);
+        tx = new TransactionTemplate(new DataSourceTransactionManager(data));
+        tenant = owner.tenantId();
+        user = owner.userId();
+        goal = id.toString();
+        this.video = video;
+        ledger = new MysqlCompanionLedger(data,owner,id);
+        this.reader = reader;
+    }
+
+    public List<Activity> activity() {
+        reader.verify();
+        return db.query("SELECT started_at,outcome,scanned,pending FROM agent_companion_check" + SCOPE +
+                "ORDER BY started_at DESC LIMIT 10", (r,i) -> new Activity(r.getString(1),r.getString(2),
+                r.getInt(3),r.getInt(4)),tenant,user,goal);
+    }
+
+    public Map<UUID,String> findings() {
+        reader.verify();
+        return ledger.findings();
+    }
+
+    public Detail detail(UUID finding) {
+        reader.verify();
+        var quotes = new ArrayList<Quote>();
+        var viewers = new EnumMap<Source,Set<String>>(Source.class);
+        var evidence = ledger.evidence(finding);
+        for (var e : evidence.stream().limit(12).toList()) {
+            Key key = e.key();
+            var rows = reader.page(key.source(),key.feedback()-1);
+            if (rows.isEmpty() || rows.get(0).id()!=key.feedback()) {
+                invalidate(key);
+                continue;
+            }
+            Row row = rows.get(0);
+            if (db.queryForObject("SELECT COUNT(*) FROM agent_companion_evidence"+SCOPE+
+                    "AND source=? AND video_id=? AND feedback_id=? AND revision=? AND finding_id=? AND fingerprint=?",
+                    Integer.class,tenant,user,goal,key.source().name(),video,key.feedback(),key.revision(),
+                    finding.toString(),row.fingerprint())!=1) {
+                invalidate(key);
+                continue;
+            }
+            quotes.add(new Quote(key.source(),row.text(),row.playbackMs()));
+            viewers.computeIfAbsent(key.source(),s -> new HashSet<>()).add(row.viewer());
+        }
+        reader.verify();
+        return new Detail(quotes, viewers.getOrDefault(Source.COMMENT,Set.of()).size(),
+                viewers.getOrDefault(Source.DANMAKU,Set.of()).size(),evidence.size()!=quotes.size());
+    }
+
+    private void invalidate(Key key) {
+        db.update("UPDATE agent_companion_evidence SET finding_id=NULL,batch_id=NULL,viewer_hash=NULL,"+
+                "playback_ms=NULL,fingerprint=NULL,revision=revision+1"+SCOPE+
+                "AND source=? AND video_id=? AND feedback_id=? AND revision=?",
+                tenant,user,goal,key.source().name(),video,key.feedback(),key.revision());
+    }
+
+    private void lock(String request) {
+        if (db.queryForList("SELECT running FROM agent_companion_scan" + SCOPE +
+                "AND running=? AND deadline>UTC_TIMESTAMP(6) FOR UPDATE",String.class,tenant,user,goal,request).isEmpty())
+            throw new ConcurrentModificationException("Check expired");
+    }
+
+    private boolean claim(String request,long version) {
+        return Boolean.TRUE.equals(tx.execute(status -> {
+            db.update("INSERT INTO agent_companion_scan(tenant_id,owner_user_id,goal_id) VALUES(?,?,?) " +
+                    "ON DUPLICATE KEY UPDATE goal_id=goal_id",tenant,user,goal);
+            if (db.queryForObject("SELECT COUNT(*) FROM agent_companion_check"+SCOPE+"AND request_id=?",
+                    Integer.class,tenant,user,goal,request)>0) return false;
+            if (db.update("UPDATE agent_companion_scan SET running=?,deadline=UTC_TIMESTAMP(6)+INTERVAL 2 MINUTE"+SCOPE+
+                    "AND (running IS NULL OR deadline<=UTC_TIMESTAMP(6))",request,tenant,user,goal)!=1)
+                throw new ConcurrentModificationException("Check running");
+            db.update("UPDATE agent_companion_check SET outcome='FAILED'"+SCOPE+"AND outcome='RUNNING'",tenant,user,goal);
+            db.update("INSERT INTO agent_companion_check(tenant_id,owner_user_id,goal_id,request_id,goal_version,started_at,outcome) "+
+                    "VALUES(?,?,?,?,?,UTC_TIMESTAMP(6),'RUNNING')",tenant,user,goal,request,version);
+            return true;
+        }));
+    }
+
+    public void run(UUID requestId,long version,CompanionClassifier.Model model,CallControl control) {
+        reader.verify();
+        String request = requestId.toString();
+        if (!claim(request, version)) return;
+        try {
+            var pending = new LinkedHashMap<Key,CompanionClassifier.Item>();
+            var pages = new EnumMap<Source,List<Row>>(Source.class);
+            var cursors = new EnumMap<Source,Long>(Source.class);
+            int scanned = 0;
+            boolean more = false;
+            for (Source source : Source.values()) {
+                String column = source==Source.COMMENT ? "comment_after" : "danmaku_after";
+                long after = db.queryForObject("SELECT "+column+" FROM agent_companion_scan"+SCOPE,Long.class,tenant,user,goal);
+                var rows = reader.page(source,after);
+                pages.put(source,rows);
+                cursors.put(source,after);
+                reader.verify();
+                more |= Boolean.TRUE.equals(tx.execute(s -> {
+                    lock(request);
+                    return ingest(source, column, after, rows, pending);
+                }));
+                scanned += rows.size();
+            }
+            String outcome = more ? "MORE" : "DONE";
+            if (!pending.isEmpty()) {
+                int calls = db.queryForObject("SELECT COUNT(*) FROM agent_companion_batch"+SCOPE+
+                        "AND created_at>=UTC_DATE()",Integer.class,tenant,user,goal);
+                if (calls>=7) outcome="DEFERRED";
+                else {
+                    var batch = new LinkedHashMap<Key,CompanionClassifier.Item>();
+                    pending.entrySet().stream().limit(CompanionClassifier.MAX_ITEMS).forEach(e -> batch.put(e.getKey(),e.getValue()));
+                    reader.verify();
+                    ledger.classify(batch,model,control,() -> {
+                        reader.verify();
+                        for (Source source : Source.values()) {
+                            var ids = batch.keySet().stream().filter(k -> k.source()==source).map(Key::feedback).toList();
+                            if (ids.isEmpty()) continue;
+                            var current = reader.page(source,cursors.get(source));
+                            for (Row row : pages.get(source))
+                                if (ids.contains(row.id()) && !current.contains(row))
+                                    throw new ConcurrentModificationException("Feedback changed during inference");
+                        }
+                        lock(request);
+                    });
+                    batch.keySet().forEach(pending::remove);
+                    if (!pending.isEmpty()) outcome="MORE";
+                }
+            }
+            reader.verify();
+            finish(request,outcome,scanned,pending.size());
+        } catch (RuntimeException ex) {
+            finish(request,"FAILED",0,0);
+            throw ex;
+        }
+    }
+
+    private void finish(String request,String outcome,int scanned,int pending) {
+        tx.executeWithoutResult(s -> {
+            if (db.update("UPDATE agent_companion_scan SET running=NULL,deadline=NULL"+SCOPE+"AND running=?",
+                    tenant,user,goal,request)==1)
+                db.update("UPDATE agent_companion_check SET outcome=?,scanned=?,pending=?"+SCOPE+"AND request_id=?",
+                        outcome,scanned,pending,tenant,user,goal,request);
+        });
+    }
+
+    private record Prior(long revision,String hash,boolean pending) {}
+
+    private boolean ingest(Source source,String column,long after,List<Row> rows,Map<Key,CompanionClassifier.Item> pending) {
+        if (rows.size()>100) throw new IllegalArgumentException("Invalid page");
+        long end = rows.size()==100 ? rows.get(rows.size()-1).id() : Long.MAX_VALUE;
+        Map<Long,Prior> existing = new HashMap<>();
+        db.query("SELECT feedback_id,revision,fingerprint,batch_id IS NULL AND finding_id IS NULL FROM agent_companion_evidence"+
+                SCOPE+"AND source=? AND video_id=? AND feedback_id>? AND feedback_id<=? FOR UPDATE",
+                r -> { existing.put(r.getLong(1),new Prior(r.getLong(2),r.getString(3),r.getBoolean(4))); },
+                tenant,user,goal,source.name(),video,after,end);
+        long last = after;
+        boolean backlog = false;
+        for (Row row : rows) {
+            if (row.id()<=last) throw new IllegalArgumentException("Unordered page");
+            last = row.id();
+            var prior = existing.remove(last);
+            String hash = row.fingerprint();
+            boolean changed = prior==null || !hash.equals(prior.hash());
+            long revision = prior==null ? 1 : prior.revision()+(changed?1:0);
+            var key = new Key(source,video,last,revision);
+            if (changed) {
+                ledger.observe(key,row.viewer(),row.playbackMs());
+                db.update("UPDATE agent_companion_evidence SET fingerprint=?"+SCOPE+
+                        "AND source=? AND video_id=? AND feedback_id=?",hash,tenant,user,goal,source.name(),video,last);
+            }
+            if ((changed || prior.pending()) && !row.text().isBlank()) {
+                pending.put(key,new CompanionClassifier.Item(row.text(),row.parent()));
+                backlog = true;
+            }
+        }
+        for (var absent : existing.entrySet()) {
+            if (absent.getValue().hash()!=null)
+                ledger.delete(new Key(source,video,absent.getKey(),absent.getValue().revision()+1));
+        }
+        // Reread pending pages after interruption; restart at zero after a sweep to catch late IDs and edits.
+        long cursor = backlog ? after : rows.size()==100 ? last : 0;
+        db.update("UPDATE agent_companion_scan SET "+column+"=?"+SCOPE,cursor,tenant,user,goal);
+        return rows.size()==100 || cursor!=0;
+    }
+}

@@ -57,6 +57,7 @@ public final class MysqlCompanionLedger {
                 (tenant_id,owner_user_id,goal_id,source,video_id,feedback_id,revision,viewer_hash,playback_ms)
                 VALUES (?,?,?,?,?,?,?,?,?) AS incoming
                 ON DUPLICATE KEY UPDATE
+                fingerprint=IF(incoming.revision>agent_companion_evidence.revision,NULL,agent_companion_evidence.fingerprint),
                 batch_id=IF(incoming.revision>agent_companion_evidence.revision,NULL,agent_companion_evidence.batch_id),
                 finding_id=IF(incoming.revision>agent_companion_evidence.revision,NULL,agent_companion_evidence.finding_id),
                 viewer_hash=IF(incoming.revision>agent_companion_evidence.revision,incoming.viewer_hash,agent_companion_evidence.viewer_hash),
@@ -103,6 +104,10 @@ public final class MysqlCompanionLedger {
 
     /** The caller resolves text only for the exact source revision, outside storage. */
     public boolean classify(Map<Key,CompanionClassifier.Item> input, CompanionClassifier.Model model, CallControl control) {
+        return classify(input,model,control,() -> {});
+    }
+
+    boolean classify(Map<Key,CompanionClassifier.Item> input, CompanionClassifier.Model model, CallControl control, Runnable check) {
         if (input.isEmpty()) return false;
         if (input.size() > CompanionClassifier.MAX_ITEMS) throw new IllegalArgumentException("Batch too large");
         var rows = new LinkedHashMap<>(input);
@@ -143,6 +148,7 @@ public final class MysqlCompanionLedger {
         }
         tx.executeWithoutResult(status -> {
             control.checkpoint();
+            check.run();
             UUID[] links = new UUID[keys.size()];
             for (var group : groups) {
                 UUID id = group.prior();
