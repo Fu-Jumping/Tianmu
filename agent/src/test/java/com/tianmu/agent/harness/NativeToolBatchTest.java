@@ -138,6 +138,54 @@ class NativeToolBatchTest {
             assertEquals(Status.NEEDS_INPUT,run.snapshot().status());assertEquals(2,turns.get());assertEquals(0,f.queries.get());
         }
     }
+    @Test void comparisonSurvivesHistoryRoundTripWithoutChangingWireArguments() throws Exception {
+        var json=new com.fasterxml.jackson.databind.ObjectMapper();
+        var original=new ToolCall("lookup",Map.of("items",List.of(Map.of("id",1001L))),"native-1");
+        var restored=json.readValue(json.writeValueAsBytes(original),ToolCall.class);
+        assertEquals(original.comparisonKey(),restored.comparisonKey());
+        for(Object different:List.of(1002,"1001",1001.1)){
+            var other=new ToolCall("lookup",Map.of("items",List.of(Map.of("id",different))));
+            assertNotEquals(original.comparisonKey(),other.comparisonKey());
+        }
+        assertEquals("native-1",restored.providerCallId());
+        assertFalse(json.valueToTree(original).has("comparisonKey"));
+    }
+
+    @Test void numericVideoIdRepresentationCannotDuplicateABatchRead() {
+        try(var f=new HarnessLifecycleTest.Fixture()){
+            var run=f.run();
+            run.execution().activateSkill("video-metrics");
+            var first=call(1);
+            var args=new java.util.HashMap<>(first.arguments());
+            args.put("video_id",1001L);
+            var other=new ToolCall(first.name(),args,"second","batch-1");
+            var turns=new AtomicInteger();
+            f.execute(run,c->turns.getAndIncrement()==0
+                    ? new Decision(Kind.TOOL,first,null,null,List.of(other)) : Decision.clarify("请补充日期"));
+            assertEquals(0,f.queries.get());
+            assertEquals(Status.NEEDS_INPUT,run.snapshot().status());
+            var exchanges=run.execution().exchanges();
+            assertEquals(first,exchanges.get(0).call());
+            assertEquals(other,exchanges.get(1).call());
+            assertTrue(exchanges.subList(0,2).stream().allMatch(e->e.result().data().containsKey("batch_validation")));
+        }
+    }
+
+    @Test void repeatedSuccessfulReadWithEquivalentNumberStopsBeforeSecondQuery() {
+        try(var f=new HarnessLifecycleTest.Fixture()){
+            var run=f.run();
+            run.execution().activateSkill("video-metrics");
+            var turns=new AtomicInteger();
+            f.execute(run,c->{
+                var args=new java.util.HashMap<>(call(1).arguments());
+                if(turns.getAndIncrement()>0)args.put("video_id",new java.math.BigDecimal("1001.00"));
+                return Decision.tool("query_video_metrics",args);
+            });
+            assertEquals(1,f.queries.get());
+            assertEquals("NO_PROGRESS",run.snapshot().errorCode());
+        }
+    }
+
     ToolCall call(int days){return new ToolCall("query_video_metrics",Map.of("video_id",1001,"date",LocalDate.now(ZoneId.of("Asia/Shanghai")).minusDays(days).toString(),"metric","bullet_count"),"call-"+days,"batch-1");}
     Decision mixed(int n) {
         String group="g-"+n;

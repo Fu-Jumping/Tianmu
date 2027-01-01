@@ -63,7 +63,7 @@ public class AgentRuntime {
                 return;
             }
             if (!data.containsKey("error_code")) {
-                successfulCalls.add(new ToolCall(call.name(), call.arguments()));
+                successfulCalls.add(call.comparisonKey());
                 failingTool = null;
                 consecutiveFailures = 0;
                 return;
@@ -381,7 +381,7 @@ public class AgentRuntime {
                 harness.toolHook(run,HookPoint.PRE_TOOL,Map.of("tool.name",original.name()));
                 var actual=harness.transform(run,TransformPoint.TOOL_CALL,original);
                 if(!Objects.equals(original.providerCallId(),actual.providerCallId()) || !Objects.equals(original.providerGroupId(),actual.providerGroupId()))throw new AgentException("INVALID_DECISION","Hook changed tool call identity");
-                if(progress.successfulCalls.contains(new ToolCall(actual.name(),actual.arguments())))throw new AgentException("NO_PROGRESS","Repeated successful tool call");
+                if(progress.successfulCalls.contains(actual.comparisonKey()))throw new AgentException("NO_PROGRESS","Repeated successful tool call");
                 calls.add(actual);
             }
             for(var call:calls)if(context.availableTools().stream().noneMatch(tool->tool.name().equals(call.name())))throw new AgentException("TOOL_NOT_AVAILABLE","Transformed tool is outside the exposed set");
@@ -491,7 +491,7 @@ public class AgentRuntime {
                 boolean alreadyCovered=!prepared && perf!=null
                         && perf.sufficiency()==com.tianmu.agent.core.AdaptivePolicy.Dynamic.ENFORCE
                         && taskPolicy.coveredRead(context,actual);
-                if (alreadyCovered || progress.successfulCalls.contains(new ToolCall(actual.name(),actual.arguments()))) {
+                if (alreadyCovered || progress.successfulCalls.contains(actual.comparisonKey())) {
                     var question=taskPolicy.repeatedReadQuestion(context,actual);
                     if(prepared || question.isEmpty())throw new AgentException("NO_PROGRESS","Repeated successful tool call");
                     TraceAttributes.apply(io.opentelemetry.api.trace.Span.current(),Map.of(

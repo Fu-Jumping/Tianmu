@@ -32,6 +32,26 @@ public final class AgentTypes {
         public ToolCall(String name,Map<String,Object> arguments,String id,String group) {this(name,arguments,id,group,"");}
         public ToolCall(String name,Map<String,Object> arguments) { this(name,arguments,null,null); }
         public ToolCall(String name,Map<String,Object> arguments,String id) { this(name,arguments,id,null); }
+        /** Compare JSON argument values without changing provider messages or persisted exchanges. */
+        public ToolCall comparisonKey() {
+            var values = new LinkedHashMap<String, Object>();
+            arguments.forEach((key, value) -> values.put(key, comparisonValue(value)));
+            return new ToolCall(name, values);
+        }
+        private static Object comparisonValue(Object value) {
+            if (value instanceof Number number) {
+                // Match ToolArguments.integer without rounding invalid arguments into valid ones.
+                try { return new java.math.BigDecimal(number.toString()).longValueExact(); }
+                catch (ArithmeticException invalid) { return value; }
+            }
+            if (value instanceof List<?> list) return list.stream().map(ToolCall::comparisonValue).toList();
+            if (value instanceof Map<?, ?> map) {
+                var nested = new LinkedHashMap<String, Object>();
+                map.forEach((key, item) -> nested.put((String) key, comparisonValue(item)));
+                return nested;
+            }
+            return value;
+        }
         public ToolCall { arguments = ImmutablePayload.map(arguments);assistantText=assistantText==null?"":assistantText;if(assistantText.length()>8000 || reasoningContent!=null && reasoningContent.length()>131072)throw new IllegalArgumentException("Assistant tool text exceeds limit"); }
     }
     public record AnswerNote(String label, String text, Instant updatedAt, String timezone) {}

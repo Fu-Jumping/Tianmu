@@ -134,7 +134,7 @@ public class ToolDispatcher {
         for(var call:calls) {
             var validation=ToolArguments.inspect(call,registry.definition(call.name()));
             if(!validation.valid())throw new BatchInputRejected(call.name(),validation);
-            if(!unique.add(new ToolCall(call.name(),call.arguments())))duplicate=true;
+            if(!unique.add(call.comparisonKey()))duplicate=true;
         }
         if(duplicate)
             throw new BatchAdmissionRejected("No tool in this batch ran because duplicate calls with identical arguments were requested. Merge or deduplicate identical calls and retry.");
