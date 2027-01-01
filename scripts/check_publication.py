@@ -63,6 +63,22 @@ def findings(path, raw, oid=None):
     return result
 
 
+def check_staged():
+    paths = git("diff", "--cached", "--no-renames", "--diff-filter=AMT",
+                "--name-only", "-z").decode().split("\0")[:-1]
+    result = []
+    for path in paths:
+        name = Path(path).name.lower()
+        if ((name == ".env" or name.startswith(".env.")) and name != ".env.example"
+                or name.endswith((".pem", ".key", ".p12", ".keystore", ".jks", "-env.json"))
+                or name in {"application-local.yml", "application-local.yaml", "application-secrets.yml"}
+                or path.startswith(("outputs/", "var/", "work/"))):
+            result.append({"path": path, "rule": "private-path"})
+            continue
+        result.extend(findings(path, git("show", ":" + path)))
+    return len(paths), result
+
+
 def check_worktree():
     paths = set(git("ls-files", "-z").decode().split("\0"))
     paths.update(git("ls-files", "--others", "--exclude-standard", "-z").decode().split("\0"))
@@ -98,11 +114,18 @@ def check_history():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--history", action="store_true")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--history", action="store_true")
+    scope.add_argument("--staged", action="store_true", help="Inspect changed files in the Git index")
     parser.add_argument("--report", type=Path, help="Write only paths, line numbers, rules and blob IDs")
     args = parser.parse_args()
-    count, items = check_history() if args.history else check_worktree()
-    report = {"scope": "reachable-git-history" if args.history else "working-tree",
+    label, check = "working-tree", check_worktree
+    if args.history:
+        label, check = "reachable-git-history", check_history
+    elif args.staged:
+        label, check = "staged", check_staged
+    count, items = check()
+    report = {"scope": label,
               "status": "REVIEW_REQUIRED" if items else "PASS", "filesOrBlobs": count,
               "findings": items, "matchedValuesIncluded": False}
     if args.report:

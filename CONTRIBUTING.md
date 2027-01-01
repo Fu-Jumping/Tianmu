@@ -26,6 +26,10 @@ Skill/Prompt 当前从 classpath 加载，修改后需要构建和重启；不�
 
 ## 提交前检查
 
+可选的轻量检查用 git hook run pre-commit，需先在仓库根目录运行 git config --get core.hooksPath 确认没有自定义路径，再用 git config --local core.hooksPath .githooks 启用。用 git config --local --unset core.hooksPath 撤销。该设置在同一仓库的工作树间共享。单次运行可用 git -c core.hooksPath=.githooks hook run pre-commit。
+
+Hook 需要 Python 3，检查暂存差异中的空白、冲突标记和暂存版本的敏感内容。私有配置、密钥及 outputs/、var/、work/ 下的本地产物会被拒绝。扫描器跳过二进制和超过 2 MiB 的内容，无法识别所有真实数据。请将原始导出和脱敏标注包保存在仓库外。
+
 ```sh
 python scripts/test_publication.py
 python scripts/check_publication.py
