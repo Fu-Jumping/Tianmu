@@ -10,6 +10,7 @@ async function run() {
       const page = await browser.newPage({ viewport: { width, height: 900 } })
       await page.addInitScript(() => localStorage.setItem('TIANMU_USER', JSON.stringify({ userId: '9', token: 'fixture', nickname: '测试创作者' })))
       const goals = []
+      let response = 'OPEN', unread = 1, failOnce = true
       let checked = false
       let automatic = false
       await page.route('**/*', async route => {
@@ -31,12 +32,33 @@ async function run() {
           return route.fulfill({ status: 200, body: '' })
         }
         if (pathname === '/api/agent/companion/goal') return route.fulfill({ json: checked ? {
+          inboxEnabled: true,
           findings: { first: '环境变量的配置步骤不清楚' },
-          activity: [{ started: '2027-01-02 10:17:00', outcome: 'DONE', scanned: 2, pending: 0 }]
+          activity: [{ started: '2027-01-02 10:17:00', outcome: 'DONE', scanned: 5, pending: 0 }]
         } : { findings: {}, activity: [] } })
+        if (pathname === '/api/agent/companion/goal/inbox') {
+          expect(request.method()).toBe('POST')
+          if (failOnce) {
+            failOnce = false
+            return route.fulfill({ status: 503, json: { code: 'BUSINESS_UNAVAILABLE' } })
+          }
+          return route.fulfill({ json: { first: { title: '环境变量的配置步骤不清楚', response, unread },
+            bug: { title: '示例代码可能有误', response: 'OPEN', verifyOnly: true, unread: 0 } } })
+        }
+        if (pathname === '/api/agent/companion/goal/inbox/first') {
+          const params = new URL(request.url()).searchParams
+          expect(params.get('version')).toBe('1')
+          if (params.has('seen')) {
+            expect(params.get('seen')).toBe('1')
+            unread = 0
+          } else response = params.get('response')
+          return route.fulfill({ status: 204 })
+        }
         if (pathname === '/api/agent/companion/goal/evidence/first') return route.fulfill({ json: {
           quotes: [{ source: 'COMMENT', text: 'JAVA_HOME 应该填什么？', playbackMs: null },
-            { source: 'DANMAKU', text: '这一步怎么设置？', playbackMs: 125000 }], comments: 1, danmaku: 1
+            { source: 'COMMENT', text: '配置完要重新开终端吗？', playbackMs: null },
+            { source: 'COMMENT', text: '找不到 Path 的位置', playbackMs: null },
+            { source: 'DANMAKU', text: '这一步怎么设置？', playbackMs: 125000 }], comments: 3, danmaku: 1
         } })
         if (pathname.startsWith('/api/creator/companion')) {
           if (request.method() === 'GET') return route.fulfill({ json: goals })
@@ -68,14 +90,31 @@ async function run() {
       if (process.env.COMPANION_SHOTS) await page.screenshot({ path: path.join(process.env.COMPANION_SHOTS, 'grant-' + width + '.png') })
       await button('授权并创建').click()
       await button('立即检查').click()
-      await page.getByText('查看依据').click()
+      await expect(page.getByText(/检查状态未确认/)).toBeVisible()
+      await button('刷新').click()
+      await expect(page.getByText('新提醒')).toBeVisible()
+      await expect(page.getByText('待核实')).toBeVisible()
+      const audio = page.getByRole('button', { name: /环境变量/ })
+      await audio.press('Enter')
+      await expect(page.getByText('新提醒')).toHaveCount(0)
       await expect(page.getByText('02:05 附近')).toHaveAttribute('href','/video/123?t=125')
       await expect(page.locator('blockquote a')).toHaveCount(1)
       await expect(page.locator('blockquote').first()).toContainText('JAVA_HOME')
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
-      if (process.env.COMPANION_SHOTS) await page.screenshot({ path: path.join(process.env.COMPANION_SHOTS, 'findings-' + width + '.png') })
+      if (process.env.COMPANION_SHOTS) await page.screenshot({ path: path.join(process.env.COMPANION_SHOTS, 'inbox-' + width + '.png') })
+      for (const [name, state] of [['别再提醒', 'MUTED'], ['不准确', 'INACCURATE'], ['已处理', 'DONE']]) {
+        await button(name).click()
+        await expect(page.getByText('待处理 1')).toBeVisible()
+        expect(response).toBe(state)
+        await button('其他发现 1').click()
+        await audio.click()
+        await button('恢复待办').click()
+        await expect(page.getByText('待处理 2')).toBeVisible()
+        expect(response).toBe('OPEN')
+        await audio.click()
+      }
       await page.locator('summary').filter({ hasText: '上次检查' }).click()
-      await expect(page.getByText(/本页读取 2 条/)).toBeVisible()
+      await expect(page.getByText(/本页读取 5 条/)).toBeVisible()
       await button('设置').click()
       const auto = page.getByRole('checkbox', { name: '自动检查' })
       await expect(auto).not.toBeChecked()

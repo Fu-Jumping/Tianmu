@@ -1,0 +1,167 @@
+package com.tianmu.agent.adapters.storage;
+
+import com.tianmu.agent.adapters.storage.MysqlCompanionSchedule.Goal;
+import com.tianmu.agent.core.FeedbackAnalysis.Source;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import javax.sql.DataSource;
+import java.time.*;
+import java.util.*;
+
+public final class MysqlCompanionInbox {
+    public enum Response { OPEN, DONE, INACCURATE, MUTED }
+    public record Item(String title, int comments, int danmaku, boolean verifyOnly, Response response, long unread) {}
+    private record Link(UUID finding, String fingerprint, String signal) {}
+    private record Last(long seq, int comments, int danmaku, Instant sent, String state) {}
+    private static final String SCOPE = " WHERE tenant_id=? AND owner_user_id=? AND goal_id=? AND goal_version=? ";
+    private final JdbcTemplate db;
+    private final TransactionTemplate tx;
+    private final Goal goal;
+    private final MysqlCompanionChecks.Reader reader;
+    private final Clock clock;
+    private final Object[] scope;
+
+    public MysqlCompanionInbox(DataSource data, Goal goal, MysqlCompanionChecks.Reader reader, Clock clock) {
+        db = new JdbcTemplate(data);
+        tx = new TransactionTemplate(new DataSourceTransactionManager(data));
+        this.goal = goal;
+        this.reader = reader;
+        this.clock = clock;
+        scope = new Object[]{goal.tenant(),goal.user(),goal.id().toString(),goal.version()};
+    }
+
+    private Object[] key(UUID finding) {
+        return new Object[]{scope[0],scope[1],scope[2],scope[3],finding.toString()};
+    }
+
+    private static final class Votes {
+        final Set<String> comments = new HashSet<>(), danmaku = new HashSet<>();
+        boolean error, veto;
+    }
+
+    // The two sources use unrelated viewer pseudonyms. Never combine their counts.
+    private int collect(Source source, Map<UUID,Votes> votes,long start) {
+        Map<Long,Link> links = new HashMap<>();
+        db.query("""
+                SELECT feedback_id,finding_id,fingerprint,signal_kind FROM agent_companion_evidence
+                WHERE tenant_id=? AND owner_user_id=? AND goal_id=? AND video_id=? AND source=?
+                AND finding_id IS NOT NULL AND signal_kind IS NOT NULL
+                """, r -> { links.put(r.getLong(1),new Link(UUID.fromString(r.getString(2)),r.getString(3),r.getString(4))); },
+                scope[0],scope[1],scope[2],goal.video(),source.name());
+        if (links.isEmpty()) return 0;
+        Set<String> audience = new HashSet<>();
+        long cursor = 0;
+        while (true) {
+            if (System.nanoTime()-start > Duration.ofSeconds(15).toNanos())
+                throw new IllegalStateException("Inbox verification timed out");
+            var rows = reader.page(source,cursor);
+            for (var row : rows) {
+                if (row.id()<=cursor) throw new IllegalArgumentException("Unordered feedback");
+                cursor = row.id();
+                audience.add(row.viewer());
+                Link link = links.get(cursor);
+                if (link==null || !row.fingerprint().equals(link.fingerprint())) continue;
+                var v = votes.computeIfAbsent(link.finding(), ignored -> new Votes());
+                (source==Source.COMMENT ? v.comments : v.danmaku).add(row.viewer());
+                v.error |= "CODE_ERROR".equals(link.signal());
+                v.veto |= "VETO".equals(link.signal());
+            }
+            if (rows.size()<100) return audience.size();
+        }
+    }
+
+    private boolean lock() {
+        return !db.queryForList("SELECT goal_id FROM agent_companion_scan WHERE tenant_id=? AND owner_user_id=? AND goal_id=? FOR UPDATE",
+                String.class,scope[0],scope[1],scope[2]).isEmpty();
+    }
+
+    public Map<UUID,Item> refresh() {
+        reader.verify();
+        return tx.execute(s -> {
+            Map<UUID,Item> result = new LinkedHashMap<>();
+            if (!lock()) return result;
+            Map<UUID,Votes> votes = new HashMap<>();
+            long start = System.nanoTime();
+            int comments = collect(Source.COMMENT,votes,start);
+            int danmaku = collect(Source.DANMAKU,votes,start);
+            reader.verify();
+            Map<UUID,Response> responses = new HashMap<>();
+            db.query("SELECT finding_id,response FROM agent_companion_todo"+SCOPE,
+                    r -> { responses.put(UUID.fromString(r.getString(1)),Response.valueOf(r.getString(2))); },scope);
+            Map<UUID,String> titles = new LinkedHashMap<>();
+            db.query("SELECT finding_id,title FROM agent_companion_finding WHERE tenant_id=? AND owner_user_id=? AND goal_id=? ORDER BY created_at DESC,finding_id",
+                    r -> { titles.put(UUID.fromString(r.getString(1)),r.getString(2)); },scope[0],scope[1],scope[2]);
+            titles.forEach((id,title) -> {
+                var v = votes.get(id);
+                int c = v==null ? 0 : v.comments.size(), d = v==null ? 0 : v.danmaku.size();
+                boolean fromComments = c>=3 && c*10L>=comments;
+                boolean fromDanmaku = d>=3 && d*10L>=danmaku;
+                boolean verify = !fromComments && !fromDanmaku;
+                if (v==null || verify && !v.error) {
+                    if (responses.containsKey(id)) cancel(id);
+                    return;
+                }
+                if (!responses.containsKey(id))
+                    db.update("INSERT INTO agent_companion_todo(tenant_id,owner_user_id,goal_id,goal_version,finding_id) VALUES(?,?,?,?,?)",key(id));
+                Response response = responses.getOrDefault(id,Response.OPEN);
+                long unread = 0;
+                if (response!=Response.OPEN || verify || v.veto) cancel(id);
+                else unread = deliver(id,c,d,fromComments,fromDanmaku);
+                result.put(id,new Item(title,c,d,verify,response,unread));
+            });
+            reader.verify();
+            return result;
+        });
+    }
+
+    private void cancel(UUID id) {
+        db.update("UPDATE agent_companion_delivery SET state='CANCELLED'"+SCOPE+
+                "AND finding_id=? AND state IN ('DEFERRED','UNREAD')",key(id));
+    }
+
+    private long deliver(UUID id,int c,int d,boolean comments,boolean danmaku) {
+        var history = db.query("SELECT sequence_no,comments,danmaku,sent_at,state FROM agent_companion_delivery"+
+                SCOPE+"AND finding_id=? ORDER BY sequence_no DESC",
+                (r,i) -> new Last(r.getLong(1),r.getInt(2),r.getInt(3),r.getObject(4,LocalDateTime.class)==null ?
+                        null : r.getObject(4,LocalDateTime.class).toInstant(ZoneOffset.UTC),r.getString(5)),key(id));
+        Last latest = history.isEmpty() ? null : history.get(0);
+        Last prior = history.stream().filter(h -> h.sent()!=null).findFirst().orElse(null);
+        boolean waiting = latest!=null && latest.state().equals("DEFERRED");
+        if (prior!=null && !(comments && c>=prior.comments()+2 || danmaku && d>=prior.danmaku()+2)) {
+            if (waiting) db.update("UPDATE agent_companion_delivery SET state='CANCELLED'"+SCOPE+
+                    "AND finding_id=? AND state='DEFERRED'",key(id));
+            return prior.state().equals("UNREAD") ? prior.seq() : 0;
+        }
+        Instant now = clock.instant();
+        int hour = now.atOffset(ZoneOffset.ofHours(8)).getHour();
+        boolean defer = hour<8 || hour>=22 || prior!=null && now.isBefore(prior.sent().plus(Duration.ofDays(1)));
+        long unread = prior!=null && prior.state().equals("UNREAD") ? prior.seq() : 0;
+        if (waiting && defer) return unread;
+        long seq = latest==null ? 1 : latest.seq()+1;
+        if (!defer) cancel(id);
+        db.update("""
+                INSERT INTO agent_companion_delivery(tenant_id,owner_user_id,goal_id,goal_version,finding_id,
+                    sequence_no,comments,danmaku,state,sent_at) VALUES(?,?,?,?,?,?,?,?,?,?)
+                """,scope[0],scope[1],scope[2],scope[3],id.toString(),seq,c,d,defer?"DEFERRED":"UNREAD",
+                defer?null:LocalDateTime.ofInstant(now,ZoneOffset.UTC));
+        return defer ? unread : seq;
+    }
+
+    public void respond(UUID id,Response response,long seen) {
+        tx.executeWithoutResult(s -> {
+            if (!lock()) throw new ConcurrentModificationException();
+            reader.verify();
+            if (response!=null) {
+                db.update("UPDATE agent_companion_todo SET response=?"+SCOPE+"AND finding_id=?",
+                        response.name(),scope[0],scope[1],scope[2],scope[3],id.toString());
+                if (response!=Response.OPEN) cancel(id);
+            } else {
+                db.update("UPDATE agent_companion_delivery SET state='READ'"+SCOPE+
+                        "AND finding_id=? AND sequence_no=? AND state='UNREAD'",
+                        scope[0],scope[1],scope[2],scope[3],id.toString(),seen);
+            }
+        });
+    }
+}

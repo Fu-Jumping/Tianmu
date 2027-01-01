@@ -250,6 +250,14 @@ export async function companionSchedule(goal, signal, enabled) {
   return (await request(path, { signal, method: enabled === undefined ? 'GET' : 'POST' })).json()
 }
 
+export async function companionInbox(goal, signal, finding, action) {
+  const base = '/api/agent/companion/' + encodeURIComponent(goal.id) + '/inbox'
+  const path = finding ? '/' + encodeURIComponent(finding) : ''
+  const query = new URLSearchParams({ version: goal.version, ...action })
+  const result = await request(base + path + '?' + query, { signal, method: 'POST' })
+  if (!finding) return result.json()
+}
+
 export async function companionCheck(goal, signal, { requestId, finding } = {}) {
   const base = '/api/agent/companion/' + encodeURIComponent(goal.id)
   const path = requestId ? '/checks' : finding ? '/evidence/' + encodeURIComponent(finding) : ''

@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.*;
 import com.tianmu.agent.access.IdentityPort;
 import com.tianmu.agent.adapters.business.BusinessProperties;
 import com.tianmu.agent.adapters.storage.MysqlCompanionChecks;
+import com.tianmu.agent.adapters.storage.MysqlCompanionInbox;
+import java.time.Clock;
 import com.tianmu.agent.adapters.storage.MysqlCompanionSchedule;
 import com.tianmu.agent.adapters.storage.MysqlCompanionSchedule.Goal;
 import com.tianmu.agent.adapters.storage.MysqlCompanionSchedule.Lease;
@@ -30,6 +32,8 @@ public final class CompanionCheckService {
     private final MysqlCompanionSchedule schedule;
     @Value("${companion.background.enabled:false}")
     private boolean backgroundEnabled;
+    @Value("${companion.inbox.enabled:false}")
+    private boolean inboxEnabled;
     private final HikariDataSource db;
     private final BusinessProperties business;
     private final DeepSeekCompanionModel model;
@@ -96,7 +100,10 @@ public final class CompanionCheckService {
                 fence();
                 return read(goal,source,after);
             }
-            public void complete() { schedule.complete(job); }
+            public void complete() {
+                if (inboxEnabled) new MysqlCompanionInbox(db,goal,this,Clock.systemUTC()).refresh();
+                schedule.complete(job);
+            }
         };
         try {
             new MysqlCompanionChecks(db,goal.owner(),goal.id(),goal.video(),reader)
@@ -115,7 +122,7 @@ public final class CompanionCheckService {
                                       String auth) {
         var goal = authorize(id,version,auth);
         var checks = open(goal,auth);
-        return Map.of("findings",checks.findings(),"activity",checks.activity(),
+        return Map.of("inboxEnabled",inboxEnabled,"findings",checks.findings(),"activity",checks.activity(),
                 "automaticPaused",backgroundEnabled && schedule.state(goal)==MysqlCompanionSchedule.State.PAUSED);
     }
 
@@ -132,15 +139,32 @@ public final class CompanionCheckService {
     }
 
     private MysqlCompanionChecks open(Goal goal,String auth) {
-        return new MysqlCompanionChecks(db,goal.owner(),goal.id(),goal.video(),
-                new MysqlCompanionChecks.Reader() {
-                    public void verify() {
-                        if (grantedVideo(auth,goal.id(),goal.version())!=goal.video()) throw unavailable();
-                    }
-                    public List<MysqlCompanionChecks.Row> page(Source source,long after) {
-                        return read(goal,source,after);
-                    }
-                });
+        return new MysqlCompanionChecks(db,goal.owner(),goal.id(),goal.video(),reader(goal,auth));
+    }
+
+    public Object inbox(UUID id,long version,String auth) {
+        return openInbox(id,version,auth).refresh();
+    }
+
+    public void respond(UUID id,long version,String auth,UUID finding,String response,long seen) {
+        openInbox(id,version,auth).respond(finding,response==null ? null : MysqlCompanionInbox.Response.valueOf(response),seen);
+    }
+
+    private MysqlCompanionInbox openInbox(UUID id,long version,String auth) {
+        if (!inboxEnabled) throw unavailable();
+        var goal = authorize(id,version,auth);
+        return new MysqlCompanionInbox(db,goal,reader(goal,auth),Clock.systemUTC());
+    }
+
+    private MysqlCompanionChecks.Reader reader(Goal goal,String auth) {
+        return new MysqlCompanionChecks.Reader() {
+            public void verify() {
+                if (grantedVideo(auth,goal.id(),goal.version())!=goal.video()) throw unavailable();
+            }
+            public List<MysqlCompanionChecks.Row> page(Source source,long after) {
+                return read(goal,source,after);
+            }
+        };
     }
 
     private List<MysqlCompanionChecks.Row> read(Goal goal, Source source,long after) {
