@@ -32,6 +32,44 @@ class HarnessContextBuilderTest {
         assertTrue(shortened.toString().contains("后来"));
         assertEquals(4,memory.get("recent").size());
     }
+    @Test void softPressureKeepsTheMiddleTurnWhenDroppingOneTurnIsEnough() throws Exception {
+        var history=new ArrayList<MemoryTypes.Message>();
+        for(int i=0;i<3;i++){
+            var id=UUID.randomUUID();
+            history.add(m(id,i*2+1,"user","video-"+i+"x".repeat(600)));
+            history.add(m(id,i*2+2,"assistant","reply-"+i));
+        }
+        var input=context(new MemoryTypes.View(1,"",history,false),List.of(),List.of());
+        var builder=new HarnessContextBuilder(json,new ContextPolicy(98304,16384,6,8192));
+        var version=ExecutionPolicySnapshot.Context.SCOPED_PROJECTION;
+        var before=builder.build("rules",input,"",version);
+        int limit=(json.writeValueAsBytes(before).length+14)*100/70;
+        var after=builder.build("rules",input,"",version,pressure(AdaptivePolicy.Dynamic.ENFORCE,limit),false);
+        assertFalse(after.toString().contains("reply-0"));
+        assertTrue(after.toString().contains("video-1"));
+        assertTrue(after.toString().contains("reply-1"));
+        assertTrue(after.toString().contains("reply-2"));
+        assertEquals(before,builder.build("rules",input,"",version));
+    }
+
+    @Test void preparationStopsTrimmingBelowSoftPressure() throws Exception {
+        var recent=new ArrayList<Map<String,String>>();
+        for(int i=0;i<3;i++) {
+            recent.add(Map.of("role","user","text","video-"+i+"x".repeat(600)));
+            recent.add(Map.of("role","assistant","text","reply-"+i));
+        }
+        var input=Map.<String,Object>of("query","继续","memory",Map.of("recent",recent));
+        var builder=new ModelContextBuilder(json,ContextPolicy.defaults());
+        var before=builder.build("rules",input);
+        int limit=(json.writeValueAsBytes(before).length+14)*100/70;
+        assertEquals(before,builder.build("rules",input,pressure(AdaptivePolicy.Dynamic.OBSERVE,limit)));
+        var after=builder.build("rules",input,pressure(AdaptivePolicy.Dynamic.ENFORCE,limit));
+        assertFalse(after.toString().contains("reply-0"));
+        assertTrue(after.toString().contains("video-1"));
+        assertTrue(after.toString().contains("reply-1"));
+        assertTrue(after.toString().contains("reply-2"));
+    }
+
     @Test void pressureBoundariesAndHardRefusal() {
         var p=pressure(AdaptivePolicy.Dynamic.ENFORCE,10000);
         for(int value:new int[]{60,70,75,85,90,105}) {

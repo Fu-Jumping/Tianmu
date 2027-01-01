@@ -116,15 +116,23 @@ public final class HarnessContextBuilder {
             int steps=0;
             if(!pinned && pressure.soft(size) && !ContextPressure.requiresVerbatim(context.message())) {
                 UUID anchor=memory.focus()==null?null:memory.focus().sourceRunId();
-                while(!retained.isEmpty() && !Objects.equals(retained.get(0).runId(),anchor)
-                        && !Objects.equals(retained.get(0).runId(),retained.get(retained.size()-1).runId()))removeOldestTurn(retained);
-                if(!retained.isEmpty())alternative.put("historyStart",retained.get(0).sequence());
-                var attempt=assemble(instruction,context,retained,alternative,calls,requiredAction,projection);
-                var cost=pressure.size(attempt.messages());
-                if(cost.body()<size.body()) {
-                    candidate=attempt;size=cost;steps++;
+                var trial=new ArrayList<>(history);
+                while(pressure.soft(size) && !trial.isEmpty() && !Objects.equals(trial.get(0).runId(),anchor)
+                        && !Objects.equals(trial.get(0).runId(),trial.get(trial.size()-1).runId())) {
+                    removeOldestTurn(trial);
+                    alternative.put("historyStart",trial.get(0).sequence());
+                    var attempt=assemble(instruction,context,trial,alternative,calls,requiredAction,projection);
+                    var cost=pressure.size(attempt.messages());
+                    if(cost.body()<size.body()) {
+                        candidate=attempt;size=cost;steps++;
+                        retained=new ArrayList<>(trial);
+                    }
+                }
+                if(steps==0) alternative=working.deepCopy();
+                else {
+                    alternative.put("historyStart",retained.get(0).sequence());
                     if(enforce){history.clear();history.addAll(retained);}
-                } else {retained=new ArrayList<>(history);alternative=working.deepCopy();}
+                }
             }
             if(pressure.hard(size) && canRead && scoped) {
                 var reduced=(ArrayNode)alternative.get("results");

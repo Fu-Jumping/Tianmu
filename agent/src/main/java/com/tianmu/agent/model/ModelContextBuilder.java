@@ -45,18 +45,20 @@ public final class ModelContextBuilder {
             int steps=0;
             if(pressure.soft(initial) && !verbatim && working instanceof ObjectNode o) {
                 // Retain the most recent pair and its focus. Never split a source turn.
-                if(pressure.hard(initial) && o.has("olderSummary")) {
-                    o.remove("olderSummary");o.put("truncated",true);steps++;
-                }
-                while(o.path("olderSummary").asText("").isEmpty() && removable(o) && trimHistory(o))steps++;
-                if(steps>0) {
+                int trimmed=0;
+                while(pressure.soft(measured) && removable(o)) {
+                    if(!o.path("olderSummary").asText("").isEmpty() && !pressure.hard(measured)) break;
+                    if(!trimHistory(o)) break;
+                    trimmed++;
                     var alternate=messages(instruction,copy);
                     var size=pressure.size(alternate);
-                    if(size.body()<initial.body()) {
+                    if(size.body()<measured.body()) {
                         measured=size;
-                        if(pressure.enforce()){result=alternate;removed+=steps;}
-                    } else steps=0;
+                        steps=trimmed;
+                        if(enforce)result=alternate;
+                    }
                 }
+                if(enforce)removed+=steps;
             }
             pressure.finish(initial,measured,steps,"PREPARATION");
         }
