@@ -1,6 +1,6 @@
-# 参与 Tianmu
+# 参与 EchoFrame
 
-项目使用 Java 17 / Spring Boot 3.5。首次参与请先运行根 README 的免 Key Demo，再阅读 [工程目录与扩展规范](agent/docs/工程目录与扩展规范.md)。目前是预览阶段，接口仍可能调整。
+开发环境对齐 [CI](.github/workflows/ci.yml)，使用 JDK 17、Maven、Node.js 22 和 Python 3.12。先阅读 [快速开始](docs/QUICKSTART.md) 和 [协作规则](AGENTS.md)。目前是预览阶段，接口仍可能调整。
 
 Agent当前跨模块规范与实现范围见[治理入口](agent/docs/Agent架构与工程治理技术设计.md)，协作要求见[开发与维护规范](agent/docs/开发与维护规范.md)。新增或修改文档必须在[文档索引](agent/docs/README.md)分类；修改模块运行参数同步生成配置目录并验证实际消费，历史设计和旧验收不代表当前完成情况。
 
@@ -11,7 +11,22 @@ Agent当前跨模块规范与实现范围见[治理入口](agent/docs/Agent架�
 3. 修改一个清晰的范围。新增业务能力优先扩展 Tool/Skill，不把业务 SQL、Prompt 或模型供应商代码塞进循环。
 4. 提交 PR，说明行为变化、验证结果、配置或数据库迁移影响。
 
-## 模块边界
+## 按改动选择验证范围
+
+除前端外，命令均从仓库根目录执行。
+
+| 范围 | 本地开发 | 提交前验证 |
+|---|---|---|
+| [业务服务](src/AGENTS.md) | 按 [部署说明](docs/DEPLOYMENT.md) 准备隔离服务后运行 `mvn spring-boot:run` | `mvn -B verify`，监听链路另核对 CI 的 watch-http |
+| [前端](front/AGENTS.md) | 在 front/ 运行 `npm ci` 和 `npm run serve` | `npm run test:agent`、`npm run build`、`npm run build:pages`，页面改动按 [浏览器回归](docs/browser-regression.md) 验证 |
+| [Agent](agent/AGENTS.md) | `mvn -B -f agent/pom.xml package` 后按 [README](README.md) 启动免 Key 演示 | `mvn -B -f agent/pom.xml verify`，再运行下方治理和演示检查 |
+| [维护脚本](scripts/AGENTS.md) | 使用合成输入和临时目录 | `python -m unittest discover -s scripts -p "test_*.py"`，完整回归使用 Linux，目录联接用例在 Windows 验证 |
+
+接口变更同步核对调用方和返回值兼容性。PR 说明实际运行的命令、结果与未覆盖场景。
+
+## Agent 模块边界
+
+扩展前阅读 [工程目录与扩展规范](agent/docs/工程目录与扩展规范.md)。
 
 | 改动 | 位置与要求 |
 |---|---|
@@ -37,7 +52,7 @@ python scripts/check_agent_governance.py
 mvn -B verify
 mvn -B -f agent/pom.xml verify
 python scripts/smoke_demo.py --jar agent/target/operations-agent-0.7.0-SNAPSHOT.jar
-git diff --check
+git diff --cached --check
 ```
 
 默认 Maven 会跳过需要 MySQL/Redis 的集成测试。CI 为两个模块分别准备隔离服务，显式打开 `BUSINESS_IT` / `AGENT_STORAGE_IT`，不调用收费模型。重现完整集成测试见 [部署说明](docs/DEPLOYMENT.md)。改动权限、取消、事务或并发边界时，补充有实际失效意义的测试。
