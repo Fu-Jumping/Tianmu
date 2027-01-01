@@ -5,6 +5,7 @@ import com.tianmu.agent.access.IdentityPort;
 import com.tianmu.agent.adapters.business.BusinessProperties;
 import com.tianmu.agent.adapters.storage.MysqlCompanionChecks;
 import com.tianmu.agent.adapters.storage.MysqlCompanionInbox;
+import com.tianmu.agent.adapters.storage.MysqlCompanionFollowup;
 import java.time.Clock;
 import com.tianmu.agent.adapters.storage.MysqlCompanionSchedule;
 import com.tianmu.agent.adapters.storage.MysqlCompanionSchedule.Goal;
@@ -33,6 +34,7 @@ public final class CompanionCheckService {
     private final IdentityPort identity;
     private final RunService runs;
     private final MysqlCompanionSchedule schedule;
+    private final MysqlCompanionFollowup reviews;
     @Value("${companion.background.enabled:false}")
     private boolean backgroundEnabled;
     @Value("${companion.inbox.enabled:false}")
@@ -54,6 +56,7 @@ public final class CompanionCheckService {
         this.runs = runs;
         this.db = db;
         schedule = new MysqlCompanionSchedule(db);
+        reviews = new MysqlCompanionFollowup(db,this::window);
         this.business = business;
         this.json = json;
         this.token = token;
@@ -86,6 +89,8 @@ public final class CompanionCheckService {
         schedule.enqueue();
         cancellation.checkpoint();
         schedule.claim().ifPresent(job -> runScheduled(job,cancellation));
+        cancellation.checkpoint();
+        if (inboxEnabled) reviews.poll(System.currentTimeMillis(),model,control(cancellation));
     }
 
     void runScheduled(Lease job,CancellationToken cancellation) {
@@ -126,8 +131,31 @@ public final class CompanionCheckService {
                                       String auth) {
         var goal = authorize(id,version,auth);
         var checks = open(goal,auth);
-        return Map.of("inboxEnabled",inboxEnabled,"findings",checks.findings(),"activity",checks.activity(),
+        return Map.of("followupEnabled",inboxEnabled && backgroundEnabled,
+                "followups",inboxEnabled ? reviews.states(goal) : Map.of(),
+                "inboxEnabled",inboxEnabled,"findings",checks.findings(),"activity",checks.activity(),
                 "automaticPaused",backgroundEnabled && schedule.state(goal)==MysqlCompanionSchedule.State.PAUSED);
+    }
+
+    public record Plan(UUID next,long nextVersion,Source source,long effectiveMs,int hours) {}
+
+    public Object followup(UUID id,long version,UUID finding,String auth,Plan plan) {
+        if (!inboxEnabled) throw unavailable();
+        var goal = authorize(id,version,auth);
+        if (plan!=null) {
+            if (!backgroundEnabled || plan.next()==null) throw unavailable();
+            var next = authorize(plan.next(),plan.nextVersion(),auth);
+            reviews.schedule(goal,finding,next,plan.source(),plan.effectiveMs(),plan.hours(),System.currentTimeMillis());
+        }
+        return reviews.result(goal,finding).orElseThrow(CompanionCheckService::unavailable);
+    }
+
+    private MysqlCompanionFollowup.Sample window(Goal goal,Source source,long offsetMs,int hours) {
+        var data = call("/internal/agent/companion/window",null,Map.of("id",goal.id(),"version",goal.version(),
+                "source",source,"offsetMs",offsetMs,"hours",hours));
+        if (!data.path("rows").isArray() || !data.path("publishedMs").isIntegralNumber()
+                || !data.path("expiresMs").isIntegralNumber()) throw unavailable();
+        return json.convertValue(data,MysqlCompanionFollowup.Sample.class);
     }
 
     public Object evidence(UUID id,UUID finding,

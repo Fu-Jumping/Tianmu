@@ -106,6 +106,8 @@ public final class MysqlCompanionInbox {
                 boolean verify = !fromComments && !fromDanmaku;
                 if (v==null || verify && !v.error) {
                     if (responses.containsKey(id)) cancel(id);
+                    if (responses.get(id)==Response.DONE && notes.get(id)!=null)
+                        result.put(id,new Item(title,c,d,false,Response.DONE,0,notes.get(id)));
                     return;
                 }
                 if (!responses.containsKey(id))
@@ -175,6 +177,9 @@ public final class MysqlCompanionInbox {
                 db.update("UPDATE agent_companion_todo SET response=?"+SCOPE+"AND finding_id=?",
                         response.name(),scope[0],scope[1],scope[2],scope[3],id.toString());
                 if (response!=Response.OPEN) cancel(id);
+                if (response!=Response.DONE)
+                    db.update("UPDATE agent_companion_followup SET state='CHANGED'"+SCOPE+"AND finding_id=?",
+                            key(id));
             } else {
                 db.update("UPDATE agent_companion_delivery SET state='READ'"+SCOPE+
                         "AND finding_id=? AND sequence_no=? AND state='UNREAD'",
