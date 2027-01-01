@@ -2,9 +2,9 @@
 
 <a href="https://hanaroku152.github.io/EchoFrame/"><img src="images/readme/echoframe.svg" width="296" alt="EchoFrame"></a>
 
-开源视频社区与创作者 AI 助手。看懂弹幕里的反馈，追踪回答背后的每一步。
+面向视频创作者的开源 AI 工作台。查阅评论与弹幕，回到视频核对观众原话，决定哪些问题值得回复、哪些片段值得改。
 
-[在线体验](https://hanaroku152.github.io/EchoFrame/)　·　[AI 助手](https://hanaroku152.github.io/EchoFrame/#/agent)　·　[Trace Studio](https://hanaroku152.github.io/EchoFrame/#/trace)　·　[系统架构](#系统架构)　·　[快速开始](#快速开始)
+[在线体验](https://hanaroku152.github.io/EchoFrame/)　·　[AI 助手](https://hanaroku152.github.io/EchoFrame/#/agent)　·　[Trace Studio](https://hanaroku152.github.io/EchoFrame/#/trace)　·　[产品路线图](docs/ROADMAP.md)　·　[系统架构](#系统架构)　·　[快速开始](#快速开始)
 
 </div>
 
