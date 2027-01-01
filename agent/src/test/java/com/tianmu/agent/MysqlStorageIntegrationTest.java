@@ -27,6 +27,99 @@ import static org.mockito.Mockito.*;
 /** Opt-in real MySQL/Redis integration. Refuses URLs outside a database ending in _it. */
 @EnabledIfEnvironmentVariable(named="AGENT_STORAGE_IT", matches="true")
 class MysqlStorageIntegrationTest {
+    @Test void companionHttpUsesSeparateCredentialsAndSkipsEmptyPages() throws Exception {
+        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1",0),0);
+        String service = UUID.randomUUID().toString();
+        UUID goal = UUID.randomUUID();
+        var requests = new java.util.concurrent.atomic.AtomicInteger();
+        server.createContext("/api/", exchange -> {
+            boolean page = exchange.getRequestURI().getPath().equals("/api/internal/agent/companion/page");
+            var headers = exchange.getRequestHeaders();
+            boolean ok = page ? service.equals(headers.getFirst("X-Companion-Token")) && headers.getFirst("Authorization")==null
+                    : "Bearer creator".equals(headers.getFirst("Authorization")) && headers.getFirst("X-Companion-Token")==null;
+            if (page) requests.incrementAndGet();
+            byte[] body = mapper.writeValueAsBytes(page ? List.of() : List.of(Map.of("id",goal,"version",1,"video","1001","state","ACTIVE")));
+            exchange.sendResponseHeaders(ok ? 200 : 403,body.length);
+            try(var out = exchange.getResponseBody()) { out.write(body); }
+        });
+        server.start();
+        try {
+            var identity = mock(com.tianmu.agent.access.IdentityPort.class);
+            when(identity.authenticate("creator")).thenReturn(owner);
+            var business = new com.tianmu.agent.adapters.business.BusinessProperties(
+                    java.net.URI.create("http://127.0.0.1:"+server.getAddress().getPort()+"/api"),3000);
+            var provider = mock(com.tianmu.agent.model.deepseek.DeepSeekProperties.class);
+            when(provider.baseUrl()).thenReturn(java.net.URI.create("https://api.deepseek.com"));
+            var client = mock(com.tianmu.agent.model.deepseek.DeepSeekClient.class);
+            var api = new com.tianmu.agent.api.CompanionCheckController(
+                    new com.tianmu.agent.application.CompanionCheckService(identity,source,business,provider,client,mapper,service));
+            assertThrows(AgentException.class,()->api.check(UUID.randomUUID(),1,UUID.randomUUID(),"Bearer creator"));
+            assertThrows(AgentException.class,()->api.check(goal,2,UUID.randomUUID(),"Bearer creator"));
+            api.check(goal,1,UUID.randomUUID(),"Bearer creator");
+            assertEquals(2,requests.get());
+            assertEquals(Map.of(),api.summary(goal,1,"Bearer creator").get("findings"));
+            verifyNoInteractions(client);
+        } finally { server.stop(0); }
+    }
+
+    @Test void companionManualChecksRecoverAndRespectRevocation() throws Exception {
+        var goal = UUID.randomUUID();
+        var reader = mock(MysqlCompanionChecks.Reader.class);
+        var model = mock(CompanionClassifier.Model.class);
+        var checks = new MysqlCompanionChecks(source,owner,goal,1001,reader);
+        var control = new CallControl(Instant.now().plusSeconds(60),new CancellationToken());
+        var comment = FeedbackAnalysis.Source.COMMENT;
+        var bullet = FeedbackAnalysis.Source.DANMAKU;
+        var row = new MysqlCompanionChecks.Row(3,"low volume",null,null,"a".repeat(64));
+        var late = new MysqlCompanionChecks.Row(1,"quiet",null,null,"b".repeat(64));
+        when(model.name()).thenReturn("fixture");
+        var result = mapper.readTree("""
+                {"groups":[{"title":"audio","prior":null,"ids":[1]}],"skip":[]}
+                """);
+        when(model.infer(anyString(),anyMap(),any())).thenReturn(result);
+        when(reader.page(comment,0)).thenReturn(List.of(row));
+        when(reader.page(bullet,0)).thenThrow(new IllegalStateException()).thenReturn(List.of());
+        assertThrows(IllegalStateException.class,()->checks.run(UUID.randomUUID(),1,model,control));
+        assertEquals("FAILED",checks.activity().get(0).outcome());
+        var request = UUID.randomUUID();
+        checks.run(request,1,model,control);
+        checks.run(request,1,model,control);
+        checks.run(UUID.randomUUID(),1,model,control);
+        verify(model,times(1)).infer(anyString(),anyMap(),any());
+        assertEquals(3,checks.activity().size());
+        var finding = checks.findings().keySet().iterator().next();
+        when(reader.page(comment,2)).thenReturn(List.of(row)).thenReturn(List.of());
+        assertEquals(1,checks.detail(finding).comments());
+        assertTrue(checks.detail(finding).quotes().isEmpty());
+        assertTrue(checks.findings().isEmpty());
+        when(reader.page(comment,0)).thenReturn(List.of(row,late));
+        assertThrows(IllegalArgumentException.class,()->checks.run(UUID.randomUUID(),1,model,control));
+        when(reader.page(comment,0)).thenReturn(List.of(late));
+        when(model.infer(anyString(),anyMap(),any())).thenAnswer(call -> {
+            doThrow(new SecurityException()).when(reader).verify();
+            return result;
+        });
+        assertThrows(SecurityException.class,()->checks.run(UUID.randomUUID(),1,model,control));
+        assertThrows(SecurityException.class,checks::findings);
+        doNothing().when(reader).verify();
+        assertTrue(checks.findings().isEmpty());
+        doReturn(result).when(model).infer(anyString(),anyMap(),any());
+        when(reader.page(comment,0)).thenReturn(List.of(late)).thenReturn(List.of());
+        assertThrows(ConcurrentModificationException.class,()->checks.run(UUID.randomUUID(),2,model,control));
+        assertTrue(checks.findings().isEmpty());
+        when(reader.page(comment,0)).thenReturn(List.of(late));
+        checks.run(UUID.randomUUID(),2,model,control);
+        assertEquals(1,checks.findings().size());
+        var many = java.util.stream.LongStream.rangeClosed(1,100)
+                .mapToObj(n -> new MysqlCompanionChecks.Row(n," ",null,null,"a".repeat(64))).toList();
+        when(reader.page(comment,0)).thenReturn(many);
+        checks.run(UUID.randomUUID(),2,model,control);
+        assertEquals("MORE",checks.activity().get(0).outcome());
+        checks.run(UUID.randomUUID(),2,model,control);
+        verify(reader).page(comment,100);
+        assertEquals("DONE",checks.activity().get(0).outcome());
+    }
+
     @Test void companionClassificationIsAtomicAndReversible() throws Exception {
         var goal = UUID.randomUUID();
         var ledger = new MysqlCompanionLedger(source, owner, goal);

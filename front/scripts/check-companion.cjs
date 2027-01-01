@@ -10,12 +10,27 @@ async function run() {
       const page = await browser.newPage({ viewport: { width, height: 900 } })
       await page.addInitScript(() => localStorage.setItem('TIANMU_USER', JSON.stringify({ userId: '9', token: 'fixture', nickname: '测试创作者' })))
       const goals = []
+      let checked = false
       await page.route('**/*', async route => {
         const request = route.request()
         const { pathname, hostname } = new URL(request.url())
         if (hostname !== 'localhost') return route.abort()
         if (pathname.startsWith('/api/agent/videos/mine'))
           return route.fulfill({ json: { items: [{ videoId: '123', title: 'Java 入门 · 环境安装' }] } })
+        if (pathname === '/api/agent/companion/goal/checks') {
+          expect(request.method()).toBe('POST')
+          expect(new URL(request.url()).searchParams.get('request')).toBeTruthy()
+          checked = true
+          return route.fulfill({ status: 200, body: '' })
+        }
+        if (pathname === '/api/agent/companion/goal') return route.fulfill({ json: checked ? {
+          findings: { first: '环境变量的配置步骤不清楚' },
+          activity: [{ started: '2027-01-02 10:17:00', outcome: 'DONE', scanned: 2, pending: 0 }]
+        } : { findings: {}, activity: [] } })
+        if (pathname === '/api/agent/companion/goal/evidence/first') return route.fulfill({ json: {
+          quotes: [{ source: 'COMMENT', text: 'JAVA_HOME 应该填什么？', playbackMs: null },
+            { source: 'DANMAKU', text: '这一步怎么设置？', playbackMs: 125000 }], comments: 1, danmaku: 1
+        } })
         if (pathname.startsWith('/api/creator/companion')) {
           if (request.method() === 'GET') return route.fulfill({ json: goals })
           const data = request.postDataJSON()
@@ -44,6 +59,16 @@ async function run() {
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
       if (process.env.COMPANION_SHOTS) await page.screenshot({ path: path.join(process.env.COMPANION_SHOTS, 'grant-' + width + '.png') })
       await button('授权并创建').click()
+      await button('立即检查').click()
+      await page.getByText('查看依据').click()
+      await expect(page.getByText('02:05 附近')).toHaveAttribute('href','/video/123?t=125')
+      await expect(page.locator('blockquote a')).toHaveCount(1)
+      await expect(page.locator('blockquote').first()).toContainText('JAVA_HOME')
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+      if (process.env.COMPANION_SHOTS) await page.screenshot({ path: path.join(process.env.COMPANION_SHOTS, 'findings-' + width + '.png') })
+      await page.locator('summary').filter({ hasText: '上次检查' }).click()
+      await expect(page.getByText(/本页读取 2 条/)).toBeVisible()
+      await button('设置').click()
       await button('暂停').click()
       await button('恢复').click()
       await expect(button('暂停')).toBeVisible()

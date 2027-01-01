@@ -1,10 +1,20 @@
 <template>
   <section class="companion" aria-labelledby="companion-title">
     <header>
-      <div><h1 id="companion-title">常驻搭档</h1><p>管理教程反馈的只读授权。当前仅保存目标，尚未开始检查或提醒。</p></div>
-      <el-button type="primary" :disabled="busy || editing" @click="start">新建目标</el-button>
+      <h1 id="companion-title">{{ settings ? '目标设置' : '常驻搭档' }}</h1>
+      <el-button v-if="goals.length || editing" text @click="toggle">{{ settings || editing ? '返回发现' : '设置' }}</el-button>
     </header>
     <p v-if="error" role="alert">{{ error }} <button @click="refresh" :disabled="busy">刷新</button></p>
+    <template v-if="!settings && !editing && !busy && !error">
+      <template v-if="active.length">
+        <select v-if="active.length > 1" v-model="selected" aria-label="查看哪个目标">
+          <option v-for="g in active" :key="g.id" :value="g.id">{{ g.title }} · {{ g.video }}</option>
+        </select>
+        <CompanionFindings :key="current.id + ':' + current.version" :goal="current" :show-title="active.length === 1" />
+      </template>
+      <p v-else class="empty">{{ goals.length ? '没有可检查的目标。请在设置里恢复目标或重新授权。' : '选择一期教程，看看观众在哪些地方遇到了问题。' }}</p>
+    </template>
+    <el-button v-if="!editing && !busy && !error && (settings || !goals.length)" type="primary" @click="start">新建目标</el-button>
     <form v-if="editing" @submit.prevent="create">
       <h2>跟踪一个视频里的问题</h2>
       <label for="search-video">选择自己的视频</label>
@@ -18,7 +28,7 @@
       <p v-else-if="picker.errorMessage" role="alert">{{ picker.errorMessage }}</p>
       <p v-else-if="!picker.items.length">没有找到视频，请更换关键词。</p>
       <el-button v-if="picker.hasMore" :disabled="picker.loading" @click="videos.fetchPage(query,true)">加载更多</el-button>
-      <p>授权期为 30 天。检查启用后，即使退出登录，搭档也能读取所选视频的评论、父评论和弹幕，归纳观众遇到的问题。其他视频需另行授权。</p>
+      <p>授权期为 30 天。搭档可以在你退出登录后读取该视频的评论、父评论和弹幕，归纳观众遇到的问题。目前仅在你点击检查时运行。</p>
       <p>反馈原文片段及弹幕播放位置将发送给 DeepSeek 模型服务。暂停或撤销可阻止后续读取，已发送的数据无法收回。搭档无权回复或发布。</p>
       <label><input type="checkbox" v-model="consent" required /> 我同意以上用途和范围</label>
       <div class="actions">
@@ -27,8 +37,7 @@
       </div>
     </form>
     <p v-if="busy" role="status">正在更新目标…</p>
-    <p v-else-if="!goals.length && !error && !editing" class="empty">尚未创建目标。选择一期教程，设置可以读取的反馈范围。</p>
-    <article v-for="g in goals" :key="g.id">
+    <article v-for="g in settings && !editing ? goals : []" :key="g.id">
       <div>
         <h2>{{ g.title || '视频已不可用' }}</h2>
         <p>视频 {{ g.video }} · 评论和弹幕</p>
@@ -44,12 +53,20 @@
 </template>
 
 <script setup>
-import { onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import CompanionFindings from './CompanionFindings.vue'
 import { agentUser, companionGoals, getMyVideos } from '@/api/agent'
 import { createVideoPickerSearch } from '@/agent/video-picker.mjs'
 
 const labels = { ACTIVE: '已授权', PAUSED: '已暂停', REVOKED: '已撤销', EXPIRED: '已过期，请重新创建', UNAVAILABLE: '不可用' }
 const goals = ref([]), busy = ref(false), error = ref(''), editing = ref(false)
+const settings = ref(false), selected = ref('')
+const active = computed(() => goals.value.filter(g => g.state === 'ACTIVE'))
+const current = computed(() => active.value.find(g => g.id === selected.value) || active.value[0])
+function toggle() {
+  settings.value = !settings.value && !editing.value
+  close()
+}
 const query = ref(''), video = ref(''), consent = ref(false)
 const picker = reactive({ items: [] })
 const videos = createVideoPickerSearch(picker, getMyVideos)
@@ -85,7 +102,11 @@ async function update(body, id) {
       close()
     }
     const data = await companionGoals(null, null, signal)
-    if (!signal.aborted) goals.value = data
+    if (!signal.aborted) {
+      goals.value = data
+      if (body?.consent) settings.value = false
+      selected.value = current.value && !body?.consent ? current.value.id : active.value[0]?.id || ''
+    }
   } catch {
     if (!signal.aborted) {
       goals.value = []
@@ -106,6 +127,7 @@ function change(goal, state) {
 function refresh() { update() }
 function reset() {
   controller?.abort()
+  settings.value = false
   close()
   busy.value = false
   goals.value = []

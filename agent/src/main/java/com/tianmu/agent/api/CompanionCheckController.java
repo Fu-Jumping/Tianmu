@@ -1,0 +1,31 @@
+package com.tianmu.agent.api;
+
+import com.tianmu.agent.application.CompanionCheckService;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Profile;
+import org.springframework.web.bind.annotation.*;
+import java.util.*;
+
+@RestController
+@Profile("business & deepseek")
+@ConditionalOnProperty(name="companion.enabled",havingValue="true")
+@RequestMapping("/api/agent/companion/{id}")
+public record CompanionCheckController(CompanionCheckService service) {
+    @PostMapping("/checks")
+    public void check(@PathVariable UUID id, @RequestParam long version, @RequestParam UUID request,
+                      @RequestHeader("Authorization") String auth) {
+        service.check(id,version,request,auth);
+    }
+
+    @GetMapping
+    public Map<String,Object> summary(@PathVariable UUID id,@RequestParam long version,
+                                      @RequestHeader("Authorization") String auth) {
+        return service.summary(id,version,auth);
+    }
+
+    @PostMapping("/evidence/{finding}")
+    public Object evidence(@PathVariable UUID id,@PathVariable UUID finding,
+            @RequestParam long version,@RequestHeader("Authorization") String auth) {
+        return service.evidence(id,finding,version,auth);
+    }
+}
