@@ -59,7 +59,28 @@ public class ToolDispatcher {
                 .filter(d -> !d.name().equals("analyze_feedback") || preparation==null || run.task()==null
                         || run.task().specification().reading()==null || !run.task().specification().reading().reportRequired()
                         || run.execution().exchanges().stream().anyMatch(e->e.call().name().equals("analyze_feedback")))
-                .filter(t -> permitted(t.name(), run)).toList();
+                .filter(t -> permitted(t.name(), run))
+                .map(d -> videoRead(d.name(),run) ? videoDefinition(d) : d).toList();
+    }
+    private static boolean videoRead(String name,RunState run) {
+        return name.equals("read_result") && run.task()!=null && run.task().specification().type().equals("video.content");
+    }
+    private static ToolDefinition videoDefinition(ToolDefinition declared) {
+        var schema = new LinkedHashMap<>(declared.inputSchema());
+        var fields = new LinkedHashMap<>((Map<?,?>)schema.get("properties"));
+        fields.keySet().retainAll(Set.of("result_id","offset","limit"));
+        schema.put("properties",fields);
+        return new ToolDefinition(declared.name(),"Read video evidence from this run by result_id. Omit section. Optional offset and limit page the JSON text.",schema);
+    }
+    private ToolArguments.Validation inspect(ToolCall call,RunState run) {
+        var validation = ToolArguments.inspect(call,registry.definition(call.name()));
+        if (!validation.valid() || !call.name().equals("read_result")) return validation;
+        var evidence = run.execution().evidence().get(ToolArguments.text(call,"result_id"));
+        if (!videoRead(call.name(),run) && (evidence==null || evidence.videoContent()==null)) return validation;
+        for (String field : List.of("section","topic_id","original_id"))
+            if (call.arguments().containsKey(field))
+                return new ToolArguments.Validation(List.of(new ToolArguments.Issue(field,ToolArguments.Problem.VIDEO_READ)),false);
+        return validation;
     }
     public CapabilityDirectory capabilities(RunState run, List<ToolDefinition> available) {
         var publicTools = available.stream()
@@ -132,7 +153,7 @@ public class ToolDispatcher {
         Set<ToolCall> unique=new HashSet<>();
         boolean duplicate=false;
         for(var call:calls) {
-            var validation=ToolArguments.inspect(call,registry.definition(call.name()));
+            var validation=inspect(call,run);
             if(!validation.valid())throw new BatchInputRejected(call.name(),validation);
             if(!unique.add(call.comparisonKey()))duplicate=true;
         }
@@ -291,7 +312,7 @@ public class ToolDispatcher {
             com.tianmu.agent.harness.trace.TraceAttributes.apply(span,Map.of("tool.handler_executed",false));
             ToolCall normalized=tool.normalize(call);
             layer="SCHEMA";
-            var validation=ToolArguments.inspect(normalized,registry.definition(call.name()));
+            var validation=inspect(normalized,run);
             run.checkpoint();
             if(!validation.valid()){
                 rejected(run,call.name(),layer,"SCHEMA",validation,false);

@@ -80,6 +80,47 @@ class CreatorInteractionTest {
             reset(publications);
         }
     }
+    @Test void videoReadback() {
+        var tool = new com.tianmu.agent.tool.builtin.ReadResultTool();
+        var context = mock(com.tianmu.agent.tool.ToolContext.class);
+        var facts = new VideoContent.Facts("video-content-v1",1001,"fixture",0,10000,"鸭子在水边",List.of(),"","SAMPLED_FRAMES",List.of(1000L),"fixture",Instant.now());
+        when(context.evidence("ev_video")).thenReturn(new Evidence("ev_video",UUID.randomUUID(),owner,null,null,facts,null));
+        var call = new ToolCall("read_result",Map.of("result_id","ev_video"));
+        var result = tool.execute(call,context);
+        assertEquals("ev_video",result.evidenceId());
+        assertTrue(result.data().get("analysis") instanceof Map);
+        assertTrue(result.data().toString().contains("鸭子在水边"));
+    }
+
+    @Test void videoReadCorrectsInapplicableSectionBeforeExecution() throws Exception {
+        reset(model);
+        when(model.decide(any(),any())).thenAnswer(invocation -> {
+            ModelContext context = invocation.getArgument(0);
+            if (!context.activeSkills().contains("video-content"))
+                return Decision.tool("read_skill",Map.of("name","video-content"));
+            var schema = context.availableTools().stream().filter(d -> d.name().equals("read_result")).findFirst().orElseThrow();
+            assertEquals(Set.of("result_id","offset","limit"),((Map<?,?>)schema.inputSchema().get("properties")).keySet());
+            var videoResult = context.observations().stream().filter(r -> r.tool().equals("analyze_video_content")).findFirst();
+            if (videoResult.isEmpty()) return Decision.tool("analyze_video_content",Map.of("video_id",1001));
+            String id = videoResult.get().evidenceId();
+            var reads = context.observations().stream().filter(r -> r.tool().equals("read_result")).toList();
+            if (reads.isEmpty()) return Decision.tool("read_result",Map.of("result_id",id,"section","observations"));
+            if (reads.size()==1) return Decision.tool("read_result",Map.of("result_id",id));
+            return Decision.answer("材料事实：画面中有鸭子。",List.of(id));
+        });
+        var run = runs.create(CompanionCheckService.Action.CHECK.message(1001),owner,null,UUID.randomUUID().toString(),null,
+                new RequestContext("1001"),null);
+        long until = System.nanoTime()+5_000_000_000L;
+        while (!AgentTypes.terminal(run.snapshot().status()) && System.nanoTime()<until) Thread.sleep(10);
+        assertEquals(Status.SUCCEEDED,run.snapshot().status(),run.snapshot().errorCode());
+        var reads = run.execution().observations().stream().filter(r -> r.tool().equals("read_result")).toList();
+        assertEquals(2,reads.size());
+        assertTrue(reads.get(0).data().toString().contains("VIDEO_READ"));
+        assertEquals(true,reads.get(0).data().get("retryable"));
+        assertTrue(reads.get(1).data().containsKey("analysis"));
+        verify(video,times(1)).analyze(anyLong(),any(),any(),anyString(),any(),any());
+    }
+
     @Test void findingRunsKeepQuotedInstructionsOutOfRouting() throws Exception {
         for (var action : CompanionCheckService.Action.values()) {
             String message = action.message(1001);
