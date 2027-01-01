@@ -4,8 +4,10 @@ import com.fasterxml.jackson.databind.*;
 import com.tianmu.agent.access.IdentityPort;
 import com.tianmu.agent.adapters.business.BusinessProperties;
 import com.tianmu.agent.adapters.storage.MysqlCompanionChecks;
+import com.tianmu.agent.adapters.storage.MysqlCompanionSchedule;
+import com.tianmu.agent.adapters.storage.MysqlCompanionSchedule.Goal;
+import com.tianmu.agent.adapters.storage.MysqlCompanionSchedule.Lease;
 import com.tianmu.agent.core.AgentException;
-import com.tianmu.agent.core.AgentTypes.AccessScope;
 import com.tianmu.agent.core.FeedbackAnalysis.Source;
 import com.tianmu.agent.model.deepseek.*;
 import com.tianmu.agent.runtime.control.*;
@@ -25,6 +27,9 @@ import java.util.*;
 @ConditionalOnProperty(name="companion.enabled",havingValue="true")
 public final class CompanionCheckService {
     private final IdentityPort identity;
+    private final MysqlCompanionSchedule schedule;
+    @Value("${companion.background.enabled:false}")
+    private boolean backgroundEnabled;
     private final HikariDataSource db;
     private final BusinessProperties business;
     private final DeepSeekCompanionModel model;
@@ -40,6 +45,7 @@ public final class CompanionCheckService {
             throw new IllegalArgumentException("Companion requires a read token and approved DeepSeek endpoint");
         this.identity = identity;
         this.db = db;
+        schedule = new MysqlCompanionSchedule(db);
         this.business = business;
         this.json = json;
         this.token = token;
@@ -48,37 +54,100 @@ public final class CompanionCheckService {
 
     public void check(UUID id, long version, UUID request,
                       String auth) {
-        open(id,version,auth).run(request,version,model,new CallControl(Instant.now().plusSeconds(60),
-                new CancellationToken(),new ModelBudget(36864,1024),()->{}));
+        open(authorize(id,version,auth),auth).run(request,version,model,control(new CancellationToken()));
+    }
+
+    private CallControl control(CancellationToken cancellation) {
+        return new CallControl(Instant.now().plusSeconds(60),cancellation,new ModelBudget(36864,1024),()->{});
+    }
+
+    public String automatic(UUID id,long version,String auth,Boolean enabled) {
+        Goal goal = authorize(id,version,auth);
+        if (enabled!=null) {
+            if (enabled && !backgroundEnabled) throw unavailable();
+            schedule.set(goal,enabled);
+        }
+        var state = schedule.state(goal);
+        if (!backgroundEnabled) return state==MysqlCompanionSchedule.State.OFF ? "DISABLED" : "SUSPENDED";
+        return state.name();
+    }
+
+    public void poll(CancellationToken cancellation) {
+        if (!backgroundEnabled) return;
+        cancellation.checkpoint();
+        schedule.enqueue();
+        cancellation.checkpoint();
+        schedule.claim().ifPresent(job -> runScheduled(job,cancellation));
+    }
+
+    void runScheduled(Lease job,CancellationToken cancellation) {
+        Goal goal = job.goal();
+        var reader = new MysqlCompanionChecks.Reader() {
+            public boolean background() { return true; }
+            public void fence() {
+                cancellation.checkpoint();
+                schedule.renew(job);
+            }
+            public void verify() {
+                // A page beyond the largest possible ID checks the live grant without exporting text.
+                page(Source.COMMENT,Long.MAX_VALUE);
+            }
+            public List<MysqlCompanionChecks.Row> page(Source source,long after) {
+                fence();
+                return read(goal,source,after);
+            }
+            public void complete() { schedule.complete(job); }
+        };
+        try {
+            new MysqlCompanionChecks(db,goal.owner(),goal.id(),goal.video(),reader)
+                    .run(job.request(),goal.version(),model,control(cancellation));
+        } catch (RuntimeException ex) {
+            try {
+                schedule.retry(job,ex instanceof MysqlCompanionChecks.Busy || cancellation.cancelled());
+            } catch (ConcurrentModificationException lost) {
+                // A replacement lease or an explicit stop already owns the outcome.
+            }
+            throw ex;
+        }
     }
 
     public Map<String,Object> summary(UUID id,long version,
                                       String auth) {
-        var checks = open(id,version,auth);
-        return Map.of("findings",checks.findings(),"activity",checks.activity());
+        var goal = authorize(id,version,auth);
+        var checks = open(goal,auth);
+        return Map.of("findings",checks.findings(),"activity",checks.activity(),
+                "automaticPaused",backgroundEnabled && schedule.state(goal)==MysqlCompanionSchedule.State.PAUSED);
     }
 
     public Object evidence(UUID id,UUID finding,
             long version,String auth) {
-        return open(id,version,auth).detail(finding);
+        return open(authorize(id,version,auth),auth).detail(finding);
     }
 
-    private MysqlCompanionChecks open(UUID id,long version,String auth) {
+    private Goal authorize(UUID id,long version,String auth) {
         if (!auth.startsWith("Bearer ")) throw new AgentException("UNAUTHORIZED","Login required");
         var owner = identity.authenticate(auth.substring(7));
         long video = grantedVideo(auth,id,version);
-        return new MysqlCompanionChecks(db,new AccessScope(owner.tenantId(),owner.userId(),Set.of(video)),id,video,
+        return new Goal(id,version,video,owner.tenantId(),owner.userId());
+    }
+
+    private MysqlCompanionChecks open(Goal goal,String auth) {
+        return new MysqlCompanionChecks(db,goal.owner(),goal.id(),goal.video(),
                 new MysqlCompanionChecks.Reader() {
                     public void verify() {
-                        if (grantedVideo(auth,id,version)!=video) throw unavailable();
+                        if (grantedVideo(auth,goal.id(),goal.version())!=goal.video()) throw unavailable();
                     }
                     public List<MysqlCompanionChecks.Row> page(Source source,long after) {
-                        var data = call("/internal/agent/companion/page",null,
-                                Map.of("id",id,"version",version,"source",source,"after",after));
-                        if (!data.isArray()) throw unavailable();
-                        return List.of(json.convertValue(data,MysqlCompanionChecks.Row[].class));
+                        return read(goal,source,after);
                     }
                 });
+    }
+
+    private List<MysqlCompanionChecks.Row> read(Goal goal, Source source,long after) {
+        var data = call("/internal/agent/companion/page",null,
+                Map.of("id",goal.id(),"version",goal.version(),"source",source,"after",after));
+        if (!data.isArray()) throw unavailable();
+        return List.of(json.convertValue(data,MysqlCompanionChecks.Row[].class));
     }
 
     private long grantedVideo(String auth, UUID id,long version) {

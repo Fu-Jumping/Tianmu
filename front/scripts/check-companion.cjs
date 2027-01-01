@@ -11,12 +11,19 @@ async function run() {
       await page.addInitScript(() => localStorage.setItem('TIANMU_USER', JSON.stringify({ userId: '9', token: 'fixture', nickname: '测试创作者' })))
       const goals = []
       let checked = false
+      let automatic = false
       await page.route('**/*', async route => {
         const request = route.request()
         const { pathname, hostname } = new URL(request.url())
         if (hostname !== 'localhost') return route.abort()
         if (pathname.startsWith('/api/agent/videos/mine'))
           return route.fulfill({ json: { items: [{ videoId: '123', title: 'Java 入门 · 环境安装' }] } })
+        if (pathname === '/api/agent/companion/goal/schedule') {
+          const params = new URL(request.url()).searchParams
+          expect(params.get('version')).toBe(String(goals[0].version))
+          if (request.method() === 'POST') automatic = params.get('enabled') === 'true'
+          return route.fulfill({ json: { state: automatic ? 'ACTIVE' : 'OFF' } })
+        }
         if (pathname === '/api/agent/companion/goal/checks') {
           expect(request.method()).toBe('POST')
           expect(new URL(request.url()).searchParams.get('request')).toBeTruthy()
@@ -39,6 +46,7 @@ async function run() {
             goals.push({ id: 'goal', video: data.video, title: 'Java 入门 · 环境安装', expiresUtc: '2027-02-01 12:00', version: 1, state: 'ACTIVE' })
           } else {
             expect(data.version).toBe(goals[0].version)
+            automatic = false
             Object.assign(goals[0], { state: data.state, version: data.version + 1 })
           }
           return route.fulfill({ json: {} })
@@ -69,9 +77,22 @@ async function run() {
       await page.locator('summary').filter({ hasText: '上次检查' }).click()
       await expect(page.getByText(/本页读取 2 条/)).toBeVisible()
       await button('设置').click()
+      const auto = page.getByRole('checkbox', { name: '自动检查' })
+      await expect(auto).not.toBeChecked()
+      await auto.click()
+      await expect(auto).toBeChecked()
+      expect(automatic).toBe(true)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+      if (process.env.COMPANION_SHOTS) await page.screenshot({ path: path.join(process.env.COMPANION_SHOTS, 'schedule-' + width + '.png') })
+      await auto.click()
+      await expect(auto).not.toBeChecked()
+      expect(automatic).toBe(false)
+      await auto.click()
+      await expect(auto).toBeChecked()
       await button('暂停').click()
       await button('恢复').click()
       await expect(button('暂停')).toBeVisible()
+      await expect(auto).not.toBeChecked()
       page.once('dialog', dialog => dialog.accept())
       await button('撤销授权').click()
       await expect(page.locator('article')).toContainText('已撤销')
