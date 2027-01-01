@@ -37,7 +37,7 @@ public class AgentRuntime {
     private final com.tianmu.agent.runtime.spi.CompletionEvaluator completion;
     private final RuntimeHarness harness;
     private final ArtifactAuthority artifacts;
-    private final AgentLoop loop = new AgentLoop();
+    private final AgentLoop<Answer, ToolCall, ToolResult> loop = new AgentLoop<>();
     private static final class Progress {
         final Set<ToolCall> successfulCalls = new HashSet<>();
         String failingTool;
@@ -174,7 +174,7 @@ public class AgentRuntime {
     public boolean canCompleteWithoutModel(RunState run) {
         return completion.evaluate(completionInput(run, artifacts)) instanceof com.tianmu.agent.runtime.spi.CompletionEvaluator.Deliver;
     }
-    private final class HostedLoop implements AgentLoop.Host {
+    private final class HostedLoop implements AgentLoop.Host<Answer, ToolCall, ToolResult> {
         private final RunState run;
         private final String message;
         private final Progress progress = new Progress();
@@ -185,7 +185,7 @@ public class AgentRuntime {
         }
 
         @Override
-        public boolean settle(AgentLoop.Proposal proposal) {
+        public boolean settle(AgentLoop.Proposal<Answer> proposal) {
             return AgentRuntime.this.settle(run, proposal);
         }
 
@@ -202,12 +202,12 @@ public class AgentRuntime {
         }
 
         @Override
-        public boolean inTurn(int remaining, Predicate<AgentLoop.Turn> advance) {
+        public boolean inTurn(int remaining, Predicate<AgentLoop.Turn<Answer, ToolCall, ToolResult>> advance) {
             run.checkpoint();
             run.nextStep();
             return harness.stage(run, "agent.loop", null, null, Map.of(), () -> {
                 var context = context(run, message, remaining, false);
-                return advance.test(new AgentLoop.Turn() {
+                return advance.test(new AgentLoop.Turn<>() {
                     @Override
                     public Decision requestModel() {
                         if (run.snapshot().steps() == 1 && context.exchanges().isEmpty() && run.execution().activeSkills().isEmpty()) {
@@ -531,7 +531,7 @@ public class AgentRuntime {
         }
         return new ToolExchange(executed.get(), result);
     }
-    private boolean settle(RunState run, AgentLoop.Proposal proposal) {
+    private boolean settle(RunState run, AgentLoop.Proposal<Answer> proposal) {
         return complete(run, proposal.answer(), proposal.clarification(), proposal.reason(), null);
     }
     private boolean complete(RunState run,Answer answer,String question,StopReason reason,TurnControl.Reservation reservation){

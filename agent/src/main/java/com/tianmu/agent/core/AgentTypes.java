@@ -50,7 +50,16 @@ public final class AgentTypes {
             return userOnlyText ? "已向用户展示上次报告中关键词命中的原话与可核实的回复上文。" : text;
         }
     }
-    public record Decision(Kind kind, ToolCall call, Answer answer, String clarification,List<ToolCall> additionalCalls) {
+    public record Decision(Kind kind, ToolCall call, Answer answer, String clarification,List<ToolCall> additionalCalls)
+            implements LoopProtocol.Decision<Answer, ToolCall> {
+        @Override public LoopProtocol.Action action() {
+            if (kind == null) return null;
+            return switch (kind) {
+                case TOOL -> LoopProtocol.Action.TOOL;
+                case ANSWER -> LoopProtocol.Action.ANSWER;
+                case CLARIFY -> LoopProtocol.Action.CLARIFY;
+            };
+        }
         public Decision(Kind kind,ToolCall call,Answer answer,String clarification) { this(kind,call,answer,clarification,List.of()); }
         public Decision { additionalCalls=List.copyOf(additionalCalls); }
         public static Decision tool(String name, Map<String, Object> arguments) {
@@ -161,7 +170,8 @@ public final class AgentTypes {
         public ToolDefinition { inputSchema = ImmutablePayload.map(inputSchema); }
     }
     public record ToolResult(String tool, Map<String, Object> data, String evidenceId, Answer terminalAnswer, PendingOperation pending, String terminalClarification,
-            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY) List<String> additionalEvidenceIds) {
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY) List<String> additionalEvidenceIds)
+            implements LoopProtocol.Result<Answer> {
         public ToolResult(String tool,Map<String,Object> data,String evidenceId,Answer answer,PendingOperation pending,String clarification){this(tool,data,evidenceId,answer,pending,clarification,List.of());}
         public ToolResult(String tool,Map<String,Object> data,String evidenceId,Answer answer,PendingOperation pending){this(tool,data,evidenceId,answer,pending,null);}
         public ToolResult(String tool,Map<String,Object> data,String evidenceId,Answer answer){this(tool,data,evidenceId,answer,null);}

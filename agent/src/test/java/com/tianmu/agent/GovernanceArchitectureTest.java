@@ -15,9 +15,9 @@ class GovernanceArchitectureTest {
     private static final String BASE = "com.tianmu.agent.";
     // RequestOrchestrator is the existing application coordinator, not a generic execution component.
     private static final Set<String> APPLICATION_COORDINATORS = Set.of("runtime.RequestOrchestrator");
-    private static final Set<String> LOOP_TYPES = Set.of(BASE + "core.AgentException", BASE + "core.AgentTypes",
-            BASE + "core.AgentTypes$Answer", BASE + "core.AgentTypes$Decision", BASE + "core.AgentTypes$Kind",
-            BASE + "core.AgentTypes$ToolCall", BASE + "core.AgentTypes$ToolResult", BASE + "core.StopReason");
+    private static final Set<String> LOOP_TYPES = Set.of(BASE + "core.AgentException", BASE + "core.StopReason",
+            BASE + "core.LoopProtocol", BASE + "core.LoopProtocol$Action",
+            BASE + "core.LoopProtocol$Decision", BASE + "core.LoopProtocol$Result");
 
     @Test void frozenTaskAndPolicyHaveExplicitWriteOwners() {
         var classes=new ClassFileImporter().withImportOption(new ImportOption.DoNotIncludeTests()).importPackages(BASE);

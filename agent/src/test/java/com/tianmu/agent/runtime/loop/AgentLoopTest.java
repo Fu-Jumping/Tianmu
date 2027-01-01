@@ -20,8 +20,22 @@ import java.util.function.Predicate;
 import static org.junit.jupiter.api.Assertions.*;
 
 class AgentLoopTest {
+    @Test void productionRecordsKeepTheirWireFormat() throws Exception {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var decision = mapper.readTree("""
+                {"kind":"TOOL","call":{"name":"lookup","arguments":{},"providerCallId":"call-1",
+                 "providerGroupId":null,"assistantText":""},"answer":null,"clarification":null,"additionalCalls":[]}
+                """);
+        var result = mapper.readTree("""
+                {"tool":"lookup","data":{},"evidenceId":null,"terminalAnswer":null,
+                 "pending":null,"terminalClarification":null}
+                """);
+        assertEquals(decision, mapper.valueToTree(mapper.treeToValue(decision, Decision.class)));
+        assertEquals(result, mapper.valueToTree(mapper.treeToValue(result, ToolResult.class)));
+    }
+
     @Test void yieldsWhileWaitingAndResumesWithTheRemainingTurnBudget() {
-        var loop = new AgentLoop();
+        var loop = new AgentLoop<Answer, ToolCall, ToolResult>();
         var host = new ScriptedHost();
         var call = new ToolCall("lookup", Map.of(), "call-1");
         var answer = new Answer("Result reviewed", List.of("evidence-1"));
@@ -59,7 +73,7 @@ class AgentLoopTest {
                 new ToolResult(first.name(), Map.of(), null, new Answer("First", List.of())),
                 new ToolResult(second.name(), Map.of(), null, null, null, "Which one?"));
 
-        var rejected = assertThrows(AgentException.class, () -> new AgentLoop().run(host));
+        var rejected = assertThrows(AgentException.class, () -> new AgentLoop<Answer, ToolCall, ToolResult>().run(host));
 
         assertEquals("INVALID_TOOL_RESULT", rejected.code());
         assertEquals(List.of(first, second), host.executedCalls);
@@ -70,13 +84,13 @@ class AgentLoopTest {
         var host = new ScriptedHost();
         host.completedTurns = 3;
 
-        new AgentLoop().run(host);
+        new AgentLoop<Answer, ToolCall, ToolResult>().run(host);
 
         assertTrue(host.atLimit);
         assertTrue(host.remainingByTurn.isEmpty());
     }
 
-    private static final class ScriptedHost implements AgentLoop.Host, AgentLoop.Turn {
+    private static final class ScriptedHost implements AgentLoop.Host<Answer, ToolCall, ToolResult>, AgentLoop.Turn<Answer, ToolCall, ToolResult> {
         private final ArrayDeque<Decision> decisions = new ArrayDeque<>();
         private final List<Integer> remainingByTurn = new ArrayList<>();
         private final List<ToolCall> executedCalls = new ArrayList<>();
@@ -87,7 +101,7 @@ class AgentLoopTest {
         private Answer delivered;
 
         @Override
-        public boolean settle(AgentLoop.Proposal proposal) {
+        public boolean settle(AgentLoop.Proposal<Answer> proposal) {
             if (committedResults.stream().anyMatch(result -> result.pending() != null)) return true;
             delivered = proposal.answer();
             return delivered != null;
@@ -99,7 +113,7 @@ class AgentLoopTest {
         }
 
         @Override
-        public boolean inTurn(int remaining, Predicate<AgentLoop.Turn> advance) {
+        public boolean inTurn(int remaining, Predicate<AgentLoop.Turn<Answer, ToolCall, ToolResult>> advance) {
             remainingByTurn.add(remaining);
             completedTurns++;
             return advance.test(this);
