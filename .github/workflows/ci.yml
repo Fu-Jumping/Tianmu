@@ -52,7 +52,7 @@ jobs:
       - name: Check changes introduced by the PR merge
         if: github.event_name == 'pull_request'
         run: git diff --check HEAD^1 HEAD
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - run: python -m unittest discover -s scripts -p "test_*.py"
@@ -117,7 +117,7 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: maven
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - name: Compile and run the standalone agent with JDK 17
