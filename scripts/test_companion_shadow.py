@@ -1,6 +1,6 @@
 import unittest
 
-from companion_shadow import replay
+from companion_shadow import replay, trial
 
 
 def sample(day=1, hour=10, **changes):
@@ -37,3 +37,16 @@ class ShadowTest(unittest.TestCase):
                     sample(at="2027-01-01"), sample(text="private"), sample(hour=9)]:
             with self.assertRaisesRegex(ValueError, "^invalid snapshot at line 2$"):
                 replay([sample(), row])
+
+    def test_trial_counts_each_candidate_once_and_includes_retry_cost(self):
+        rows = [sample(), sample(finding=2), sample(2, comment=[5, 30])]
+        labels = [dict(finding=1, result="week2"), dict(finding=2, result="unanswered")]
+        result = trial(rows, dict(cost_micros=42000, labels=labels))
+        self.assertEqual([0, 1], result["weekly_adopted"])
+        self.assertEqual(42000, result["cost_per_adoption_micros"])
+        self.assertEqual(1, result["outcomes"]["unanswered"])
+        labels[0]["result"] = "unsupported"
+        self.assertIsNone(trial(rows, dict(cost_micros=123, labels=labels))["cost_per_adoption_micros"])
+        for invalid in (labels[:1], labels * 2, labels + [dict(finding=3, result="week1")]):
+            with self.assertRaises(ValueError):
+                trial(rows, dict(cost_micros=0, labels=invalid))
