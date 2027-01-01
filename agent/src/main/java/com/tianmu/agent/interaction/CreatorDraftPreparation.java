@@ -4,9 +4,19 @@ import com.tianmu.agent.core.*;
 import com.tianmu.agent.core.AgentTypes.*;
 import com.tianmu.agent.tool.*;
 import java.util.*;
+import java.util.regex.Pattern;
 
 /** Shared draft admission. Comment and timed danmaku tools have distinct schemas and the same publication boundary. */
 public final class CreatorDraftPreparation {
+    // Keep author commitments in the human editor, outside model-generated drafts.
+    private static final Pattern COMMITMENT = Pattern.compile(
+            "(?:下(?:一|个|一个)?(?:期|集|条视频)|后面|稍后|接下来|回头|晚点|明天|马上|后续|我(?:们)?会|正在(?=补))"
+            + "[，,]?(?:我(?:们)?)?(?:一定|再|会|就|专门|给大家|给你们){0,4}"
+            + "(?:补(?:上|充|一|发|录|拍|更|做|讲|个|写|到|在|[，。！!～~]|$)|更新|上传|发布|出一[期集]|讲解|带大家|发(?:一|到|在)|安排上)"
+            + "|我(?:们)?(?:整理|写|做|录)[^，。！？]{0,24}(?:发出来|发给大家|发到评论区)");
+    private static final Pattern WHOLE_VIDEO = Pattern.compile(
+            "(?:全片|整(?:个视频|期视频|期)|这期|本期|视频里)(?:确实|都|完全|一直|从头到尾|根本){0,3}"
+            + "(?:漏讲|漏了|跳过了|没(?:有)?(?:提到|讲|演示|展示|出现|说过))");
     private final CreatorDraftStore drafts;
     public CreatorDraftPreparation(CreatorDraftStore drafts){this.drafts=drafts;}
     public static ToolCall normalize(ToolCall call) {
@@ -24,14 +34,21 @@ public final class CreatorDraftPreparation {
     }
     public static ToolArguments.Validation preflight(ToolCall call, ToolContext context) {
         var contract = context.analysisContract();
-        if (contract != null && !contract.textSources().isEmpty()) return new ToolArguments.Validation(List.of(),false);
+        boolean feedback = contract != null && !contract.textSources().isEmpty();
         var items = (List<?>) call.arguments().get("items");
         var issues = new ArrayList<ToolArguments.Issue>();
-        for (int i=0;i<items.size();i++) if (((Map<?,?>)items.get(i)).containsKey("feedback_topic_id")) {
-            if (issues.size()==8) return new ToolArguments.Validation(issues,true);
-            issues.add(new ToolArguments.Issue("items["+i+"].feedback_topic_id",ToolArguments.Problem.FEEDBACK_NOT_SELECTED));
+        for (int i=0;i<items.size();i++) {
+            var item = (Map<?,?>)items.get(i);
+            String path = "items["+i+"].";
+            if (!feedback && item.containsKey("feedback_topic_id"))
+                issues.add(new ToolArguments.Issue(path+"feedback_topic_id",ToolArguments.Problem.FEEDBACK_NOT_SELECTED));
+            String text = ((String)item.get("text")).replaceAll("[\\s\\p{Z}\\p{Cf}]+","");
+            if (COMMITMENT.matcher(text).find())
+                issues.add(new ToolArguments.Issue(path+"text",ToolArguments.Problem.AUTHOR_COMMITMENT));
+            if (WHOLE_VIDEO.matcher(text).find())
+                issues.add(new ToolArguments.Issue(path+"text",ToolArguments.Problem.VIDEO_OVERCLAIM));
         }
-        return new ToolArguments.Validation(issues,false);
+        return new ToolArguments.Validation(issues.subList(0,Math.min(8,issues.size())),issues.size()>8);
     }
     public ToolResult prepare(String tool,String kind,ToolCall call,ToolContext context){
         long videoId=ToolArguments.integer(call,"video_id");var evidence=context.evidence(ToolArguments.text(call,"video_evidence_id"));

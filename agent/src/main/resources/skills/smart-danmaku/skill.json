@@ -1,6 +1,6 @@
 {
   "name": "smart-danmaku",
-  "version": "3.0.2",
+  "version": "3.0.3",
   "description": "为本人视频准备带播放时间点的作者弹幕草稿，支持基于观众反馈起草。",
   "tools": [
     "read_result",

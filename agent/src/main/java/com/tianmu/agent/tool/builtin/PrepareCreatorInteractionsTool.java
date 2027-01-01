@@ -11,5 +11,6 @@ public final class PrepareCreatorInteractionsTool implements AgentTool {
     private final CreatorDraftPreparation service;
     public PrepareCreatorInteractionsTool(CreatorDraftStore drafts){service=new CreatorDraftPreparation(drafts);}
     public String name(){return "prepare_creator_interactions";}
+    public ToolArguments.Validation preflight(ToolCall call,ToolContext context){return CreatorDraftPreparation.preflight(call,context);}
     public ToolResult execute(ToolCall call,ToolContext context){return service.prepare(name(),ToolArguments.text(call,"kind"),call,context);}
 }
