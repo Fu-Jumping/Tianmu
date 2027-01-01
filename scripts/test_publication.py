@@ -2,6 +2,7 @@
 import importlib.util
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("publication", Path(__file__).with_name("check_publication.py"))
 scanner = importlib.util.module_from_spec(spec)
@@ -9,6 +10,15 @@ spec.loader.exec_module(scanner)
 
 
 class PublicationScannerTest(unittest.TestCase):
+    def test_staged_reads_index_and_refuses_private_paths(self):
+        paths = b".env.local\0outputs/raw.csv\0.env.example\0my notes.txt\0"
+        with patch.object(scanner, "git", side_effect=[paths, b"", b"password: synthetic-value"]) as git:
+            count, items = scanner.check_staged()
+        self.assertEqual(4, count)
+        self.assertEqual(["private-path", "private-path", "credential-literal"],
+                         [item["rule"] for item in items])
+        git.assert_called_with("show", ":my notes.txt")
+
     def test_comment_watch_smoke_has_no_literal_minio_credentials(self):
         script = Path(__file__).with_name("smoke_comment_watch_restart.py")
         self.assertEqual([], scanner.findings(script.name, script.read_bytes()))
