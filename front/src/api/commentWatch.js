@@ -972,9 +972,10 @@ export function formatWatchTime(value) {
 }
 
 function reqOptions(options = {}) {
+  const opts = options || {};
   const extra = {};
-  if (options.signal) extra.signal = options.signal;
-  if (options.authUserId !== undefined) extra.authUserId = options.authUserId;
+  if (opts.signal) extra.signal = opts.signal;
+  if (opts.authUserId !== undefined) extra.authUserId = opts.authUserId;
   return extra;
 }
 
@@ -1211,6 +1212,19 @@ export function archiveWatchItem(videoId, commentId, signalOrOptions = {}) {
     url: `/creator/videos/${encodeId(videoId)}/comment-watch/items/${encodeId(commentId)}/archive`,
     method: "POST",
     ...reqOptions(opts),
+  });
+}
+
+export function fetchAdminCommentWatchMonitor(params = {}, options = {}) {
+  const { range = "7d", groupBy = "video" } = params || {};
+  return request({
+    url: "/admin/comment-watch/monitor",
+    method: "GET",
+    params: {
+      range: range || "7d",
+      groupBy: groupBy || "video",
+    },
+    ...reqOptions(options),
   });
 }
 

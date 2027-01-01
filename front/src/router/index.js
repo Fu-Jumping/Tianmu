@@ -20,6 +20,7 @@ const routes = [
     children: [
       { path: '/platform/manuscripts', component: () => import('@/views/platform/children/PlatformManage.vue'), props: { kind: 'videos' }, meta: { requestAuth: true } },
       { path: '/platform/comment', name: 'CommentManage', component: () => import('@/views/platform/children/CommentManagePortal.vue'), meta: { requestAuth: true } },
+      { path: '/platform/admin/comment-watch', name: 'CommentWatchAdmin', component: () => import('@/views/platform/children/CommentWatchAdminPage.vue'), meta: { requestAuth: true } },
       { path: '/platform/comment-watch/settings', name: 'CommentWatchSettings', component: () => import('@/views/platform/children/CommentWatchSettingsPage.vue'), meta: { requestAuth: true } },
       {
         path: '/platform/comment-watch/:videoId',
@@ -93,8 +94,9 @@ router.afterEach((to) => {
     'creator-workspace-page',
     to.name === 'CommentWatch' ||
       to.name === 'CommentManage' ||
+      to.name === 'CommentWatchAdmin' ||
       to.name === 'CommentWatchSettings' ||
-      ['/history', '/platform/home', '/platform/manuscripts', '/platform/comment', '/platform/comment-watch/settings', '/platform/danmu'].includes(to.path)
+      ['/history', '/platform/home', '/platform/manuscripts', '/platform/comment', '/platform/comment-watch/settings', '/platform/admin/comment-watch', '/platform/danmu'].includes(to.path)
   )
   document.documentElement.classList.toggle('home-page', to.name === 'Index')
   document.documentElement.classList.toggle('agent-workspace-page', to.name === 'AgentWorkspace')
