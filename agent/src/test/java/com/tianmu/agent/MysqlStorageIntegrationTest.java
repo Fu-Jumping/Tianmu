@@ -26,6 +26,48 @@ import static org.mockito.Mockito.*;
 /** Opt-in real MySQL/Redis integration. Refuses URLs outside a database ending in _it. */
 @EnabledIfEnvironmentVariable(named="AGENT_STORAGE_IT", matches="true")
 class MysqlStorageIntegrationTest {
+    @Test void companionLedgerRejectsStaleEvidence() {
+        UUID goal = UUID.randomUUID(), finding = UUID.randomUUID();
+        var ledger = new MysqlCompanionLedger(source, owner, goal);
+        var comment = FeedbackAnalysis.Source.COMMENT;
+        var danmaku = FeedbackAnalysis.Source.DANMAKU;
+        var first = new MysqlCompanionLedger.Key(comment, 1001, 1, 1);
+        var second = new MysqlCompanionLedger.Key(comment, 1002, 1, 1);
+        var bullet = new MysqlCompanionLedger.Key(danmaku, 1001, 1, 1);
+        String viewer = "a".repeat(64);
+        try {
+            for (var key : List.of(first, second, bullet)) {
+                Long position = key.equals(bullet) ? 1200L : null;
+                ledger.observe(key, viewer, position);
+                assertTrue(ledger.assign(key, finding));
+                ledger.observe(key, viewer, position);
+                assertFalse(ledger.assign(key, UUID.randomUUID()));
+            }
+            assertEquals(Map.of(comment, 1, danmaku, 1), ledger.viewers(finding));
+            assertEquals(3, ledger.evidence(finding).size());
+            assertTrue(ledger.evidence(finding).contains(new MysqlCompanionLedger.Evidence(bullet, viewer, 1200L)));
+            assertTrue(new MysqlCompanionLedger(source, owner, UUID.randomUUID()).evidence(finding).isEmpty());
+            var other = new AccessScope(owner.tenantId(), "bob", owner.videoIds());
+            assertTrue(new MysqlCompanionLedger(source, other, goal).evidence(finding).isEmpty());
+            assertThrows(SecurityException.class, () -> ledger.delete(new MysqlCompanionLedger.Key(comment, 42, 1, 2)));
+            assertThrows(IllegalArgumentException.class, () -> ledger.observe(first, "raw", null));
+            var edited = new MysqlCompanionLedger.Key(comment, 1001, 1, 2);
+            ledger.observe(edited, "b".repeat(64), null);
+            assertEquals(2, ledger.evidence(finding).size());
+            assertFalse(ledger.assign(first, finding));
+            assertTrue(ledger.assign(edited, finding));
+            assertEquals(2, ledger.viewers(finding).get(comment));
+            var deleted = new MysqlCompanionLedger.Key(danmaku, 1001, 1, 2);
+            ledger.delete(deleted);
+            ledger.observe(bullet, viewer, 1200L);
+            assertFalse(ledger.assign(bullet, finding));
+            assertFalse(ledger.assign(deleted, finding));
+            assertEquals(Map.of(comment, 2), ledger.viewers(finding));
+        } finally {
+            db.update("DELETE FROM agent_companion_evidence WHERE tenant_id=? AND goal_id=?", owner.tenantId(), goal.toString());
+        }
+    }
+
     @Test void representativeMaterialsAndReportSurviveTwoWaitingRestartsWithoutRepeatingCalls()throws Exception {representativeRecovery(false);}
     @Test void fiveBucketsAndUnclassifiedSurviveTwoWaitingRestartsWithoutRepeatingCalls()throws Exception {representativeRecovery(true);}
     private void representativeRecovery(boolean five)throws Exception {
