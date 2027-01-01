@@ -12,7 +12,12 @@ final class ToolResultProjector {
     int compact(ArrayNode results,boolean canReadBack,boolean scoped,boolean pressure){
         if(!canReadBack)return 0;int count=0;
         for(int i=0;i<results.size()-(scoped && pressure?1:4);i++){
-            if(!(results.get(i) instanceof ObjectNode result) || !result.path("evidenceId").isTextual() || result.path("evidenceId").asText().isBlank()
+            if(!(results.get(i) instanceof ObjectNode result))continue;
+            // One read_result reference cannot represent partial data or multiple evidence sources.
+            var data=result.path("data");
+            if(data.has("batch_validation") || data.has("projection") || data.has("materials")
+                    || result.path("additionalEvidenceIds").size()>0 || data.has("complete") && !data.path("complete").asBoolean())continue;
+            if(!result.path("evidenceId").isTextual() || result.path("evidenceId").asText().isBlank()
                     || !result.path("pending").isNull() && !result.path("pending").isMissingNode()
                     || !result.path("terminalAnswer").isNull() && !result.path("terminalAnswer").isMissingNode()
                     || !result.path("terminalClarification").isNull() && !result.path("terminalClarification").isMissingNode()
@@ -46,8 +51,6 @@ final class ToolResultProjector {
     }
     private ObjectNode semantic(ObjectNode result) {
         var data=result.path("data");
-        if(data.has("batch_validation") || data.has("projection") || data.has("materials")
-                || result.path("additionalEvidenceIds").size()>0 || data.has("complete") && !data.path("complete").asBoolean())return null;
         var facts=json.createObjectNode();
         switch(result.path("tool").asText()) {
             case "query_video_metrics" -> {
