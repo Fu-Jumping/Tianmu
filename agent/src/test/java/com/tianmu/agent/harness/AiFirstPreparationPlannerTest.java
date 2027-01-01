@@ -698,6 +698,25 @@ class AiFirstPreparationPlannerTest {
         return new PreparationPolicy(SHORT, SHORT, SHORT, SHORT, false, false, false, PreparationPolicy.Mode.AI_FIRST, true);
     }
 
+    @Test void metricDatesMustComeFromTheRequest() {
+        for (var range : Arrays.asList(null, ALL, ONE_DAY)) {
+            var outcome = prepare("帮我查一下视频21的弹幕数量。", null, MemoryTypes.View.empty(),
+                    plan("video-metrics", List.of(), Set.of(Source.DANMAKU), DeliveryMode.QUICK_CHAT,
+                            "", range, null, false, false));
+            assertEquals(Route.CLARIFY, outcome.result.route(), () -> "Unexpected route for " + range);
+            assertNull(outcome.spec());
+        }
+        var all = prepare("查视频21的全部弹幕数量，不限日期", null, MemoryTypes.View.empty(),
+                plan("video-metrics", List.of(), Set.of(Source.DANMAKU), DeliveryMode.QUICK_CHAT,
+                        "", ALL, null, false, false));
+        assertEquals(Route.HARNESS, all.result.route());
+        var dated = prepare("视频21昨天有多少条弹幕？", null, MemoryTypes.View.empty(),
+                plan("video-metrics", List.of(), Set.of(Source.DANMAKU), DeliveryMode.QUICK_CHAT,
+                        "", ONE_DAY, null, false, false));
+        assertEquals("video.metric", dated.spec().type());
+        assertEquals("2026-11-09", dated.spec().conditions().get("date"));
+    }
+
     private Outcome prepare(String query, RequestContext page, MemoryTypes.View memory, PreparationPlan proposal) {
         return run(query, page, memory, proposal, new AtomicReference<>(), new AtomicReference<>(), aiPolicy());
     }

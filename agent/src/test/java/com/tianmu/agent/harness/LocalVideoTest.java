@@ -27,13 +27,14 @@ class LocalVideoTest {
                 Duration.ofSeconds(5), Duration.ofSeconds(120), 3, true);
         var day = LocalDate.now(ZoneId.of("Asia/Shanghai")).minusDays(1);
         var counts = Map.of(day, 128, day.minusDays(1), 96, day.minusDays(2), 0);
+        String missingDate = "帮我查一下视频1001的弹幕数量。";
         var questions = List.of(
             "视频1001昨天收到了多少条弹幕？",
             "视频1001在" + day.minusDays(2) + "当天弹幕有多少条？",
             "视频1001昨天和前天各有多少条弹幕？哪天更多，多几条？",
             "视频1001昨天的弹幕数量是多少？按发送时间还是播放进度统计？用哪个时区？",
             "视频1001昨天有多少条弹幕？能据此说有多少个观众发了弹幕吗？",
-            "帮我查一下视频1001的弹幕数量。",
+            missingDate,
             "请查视频9999昨天的弹幕数量。",
             "视频1001昨天的弹幕数和昨天收到的弹幕总条数分别是多少？",
             "视频1001昨天的播放量是多少？",
@@ -62,7 +63,9 @@ class LocalVideoTest {
                         "question", question, "ms", millis, "status", s.status(), "error", Optional.ofNullable(s.errorCode()),
                         "modelCalls", s.modelCalls(), "tools", calls, "queries", queries,
                         "answer", Optional.ofNullable(s.answer()), "clarification", Optional.ofNullable(s.clarification()))));
-                if (s.status() != Status.SUCCEEDED && s.status() != Status.NEEDS_INPUT) failures.add(question);
+                if (question.equals(missingDate)) {
+                    if (s.status() != Status.NEEDS_INPUT || !queries.isEmpty()) failures.add(question);
+                } else if (s.status() != Status.SUCCEEDED && s.status() != Status.NEEDS_INPUT) failures.add(question);
                 assertTrue(queries.stream().allMatch(q -> q.videoId() == 1001 && counts.containsKey(q.date())));
                 assertEquals(queries.size(), new HashSet<>(queries).size(), question);
             }
