@@ -81,6 +81,48 @@ class LoopControlTest {
             assertEquals(2, run.snapshot().modelCalls());
         }
     }
+    @Test void finalBudgetFailureUsesCompleteMetricEvidenceWithoutRetrying() {
+        for (String code : List.of("MODEL_OUTPUT_LIMIT", "MODEL_CONTEXT_TOO_LARGE")) {
+            try (Fixture f = new Fixture(policy(1))) {
+                RunState run = f.run();
+                f.execute(run, c -> {
+                    if (c.finalizing()) throw new AgentException(code, "Budget exhausted");
+                    return query();
+                });
+                assertEquals(Status.SUCCEEDED, run.snapshot().status(), code);
+                assertEquals(StopReason.FINALIZED_ANSWER, run.snapshot().stopReason());
+                assertTrue(run.snapshot().answer().text().contains("128"));
+                assertEquals(1, run.execution().observations().size());
+                assertEquals(2, run.snapshot().modelCalls());
+            }
+        }
+    }
+
+    @Test void incompleteMetricIsRejectedBeforeFinalization() {
+        try (Fixture f = new Fixture(policy(1), (q, scope) -> new MetricData(q.videoId(), q.date(), q.metric(),
+                128, "v1", "fixture", Instant.now(), "Asia/Shanghai", false, true))) {
+            RunState run = f.run();
+            f.execute(run, c -> {
+                assertFalse(c.finalizing());
+                return query();
+            });
+            assertEquals("INVALID_EVIDENCE", run.snapshot().errorCode());
+            assertNull(run.snapshot().answer());
+            assertEquals(1, run.snapshot().modelCalls());
+        }
+    }
+
+    @Test void truncatedToolTurnCannotExecuteOrRetry() {
+        try (Fixture f = new Fixture(policy(3))) {
+            RunState run = f.run();
+            f.execute(run, c -> { throw new AgentException("MODEL_OUTPUT_LIMIT", "Truncated"); });
+            assertEquals("MODEL_OUTPUT_LIMIT", run.snapshot().errorCode());
+            assertEquals(1, run.snapshot().modelCalls());
+            assertTrue(run.execution().observations().isEmpty());
+            assertNull(run.snapshot().answer());
+        }
+    }
+
     @Test void noEvidenceDoesNotTriggerFinalization() {
         try (Fixture f = new Fixture(policy(1))) {
             RunState run = f.run(); f.execute(run, c -> Decision.tool("read_skill", Map.of("name","video-metrics")));
