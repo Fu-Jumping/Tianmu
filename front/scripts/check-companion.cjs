@@ -11,7 +11,10 @@ async function run() {
       await page.addInitScript(() => localStorage.setItem('TIANMU_USER', JSON.stringify({ userId: '9', token: 'fixture', nickname: '测试创作者' })))
       const goals = []
       let response = 'OPEN', unread = 1, failOnce = true
-      let checked = false
+      let checked = false, note = '', sends = 0, queried = false
+      const runId = '12345678-1234-4234-8234-123456789123'
+      const draft = { runId, videoId: '123', kind: 'COMMENT', version: 2, state: 'DRAFT',
+        items: [{ id: '42', text: '设置环境变量后请重新打开终端。', playbackMs: null }] }
       let automatic = false
       await page.route('**/*', async route => {
         const request = route.request()
@@ -42,8 +45,40 @@ async function run() {
             failOnce = false
             return route.fulfill({ status: 503, json: { code: 'BUSINESS_UNAVAILABLE' } })
           }
-          return route.fulfill({ json: { first: { title: '环境变量的配置步骤不清楚', response, unread },
+          return route.fulfill({ json: { first: { title: '环境变量的配置步骤不清楚', response, unread, note },
             bug: { title: '示例代码可能有误', response: 'OPEN', verifyOnly: true, unread: 0 } } })
+        }
+        if (pathname.endsWith('/inbox/first/note')) {
+          note = request.postDataJSON().text
+          response = 'DONE'
+          return route.fulfill({ status: 204 })
+        }
+        if (pathname.endsWith('/inbox/first/runs')) {
+          const params = new URL(request.url()).searchParams
+          expect(params.get('action')).toBe('COMMENT')
+          expect(params.get('request')).toBeTruthy()
+          expect(params.get('version')).toBe('1')
+          return route.fulfill({ json: { runId } })
+        }
+        if (pathname === '/api/agent/runs/' + runId) return route.fulfill({ json: {
+          runId, status: 'SUCCEEDED', task: { originalQuery: '为视频123生成评论草稿', specification: { type: 'creator.draft', conditions: { video_id: 123 } } },
+          answer: { text: '草稿已生成，请核对。', evidenceIds: [] }
+        } })
+        if (pathname.endsWith('/creator-draft/confirm')) {
+          sends++
+          const body = request.postDataJSON()
+          expect(body.videoId).toBe('123')
+          expect(body.version).toBe(2)
+          expect(body.items[0].text).toBe('请重启终端。')
+          Object.assign(draft, { state: 'PUBLISHING', items: body.items })
+          return route.abort()
+        }
+        if (pathname.endsWith('/creator-draft')) {
+          if (draft.state === 'PUBLISHING') {
+            if (queried) draft.state = 'PUBLISHED'
+            queried = true
+          }
+          return route.fulfill({ json: draft })
         }
         if (pathname === '/api/agent/companion/goal/inbox/first') {
           const params = new URL(request.url()).searchParams
@@ -115,6 +150,37 @@ async function run() {
       }
       await page.locator('summary').filter({ hasText: '上次检查' }).click()
       await expect(page.getByText(/本页读取 5 条/)).toBeVisible()
+      await button('处理').click()
+      await page.getByLabel('处理方式').selectOption('NOTE')
+      await page.getByRole('textbox', { name: '修改项' }).fill('补充环境变量配置步骤')
+      await button('保存修改项').click()
+      await expect(page.getByText('待处理 1')).toBeVisible()
+      await audio.click()
+      await expect(page.getByText('修改项 · 补充环境变量配置步骤')).toBeVisible()
+      await button('恢复待办').click()
+      await audio.click()
+      await button('处理').click()
+      await page.getByLabel('处理方式').selectOption('COMMENT')
+      if (process.env.COMPANION_SHOTS) await page.screenshot({ path: path.join(process.env.COMPANION_SHOTS, 'action-' + width + '.png') })
+      await button('进入助手').click()
+      await expect(page).toHaveURL(new RegExp('/agent.*' + runId))
+      const editor = page.locator('.creator-draft textarea')
+      await editor.fill('请重启终端。', { timeout: 8000 })
+      await page.locator('.creator-draft input[type=checkbox]').check()
+      page.once('dialog', dialog => dialog.dismiss())
+      await button('确认发送 1 条评论').click()
+      expect(sends).toBe(0)
+      page.once('dialog', async dialog => {
+        expect(dialog.message()).toContain('视频 123')
+        expect(dialog.message()).toContain('请重启终端。')
+        await dialog.accept()
+      })
+      await button('确认发送 1 条评论').click()
+      await expect(editor).toBeDisabled()
+      await button('查询发送结果').click()
+      await expect(page.locator('.creator-draft header')).toContainText('已发送')
+      expect(sends).toBe(1)
+      await page.goto('http://localhost/platform/companion')
       await button('设置').click()
       const auto = page.getByRole('checkbox', { name: '自动检查' })
       await expect(auto).not.toBeChecked()

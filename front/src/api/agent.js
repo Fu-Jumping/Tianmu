@@ -258,6 +258,22 @@ export async function companionInbox(goal, signal, finding, action) {
   if (!finding) return result.json()
 }
 
+export async function handleFinding(goal, finding, action, requestId, text, signal) {
+  const base = '/api/agent/companion/' + encodeURIComponent(goal.id) + '/inbox/' + encodeURIComponent(finding)
+  const query = new URLSearchParams({ version: goal.version })
+  if (action === 'NOTE') {
+    await request(base + '/note?' + query, {
+      method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text })
+    })
+    return
+  }
+  query.set('action', action)
+  query.set('request', requestId)
+  const result = await (await request(base + '/runs?' + query, { method: 'POST', signal })).json()
+  if (!validRunId(result.runId)) throw new Error('任务编号无效')
+  return result.runId
+}
+
 export async function companionCheck(goal, signal, { requestId, finding } = {}) {
   const base = '/api/agent/companion/' + encodeURIComponent(goal.id)
   const path = requestId ? '/checks' : finding ? '/evidence/' + encodeURIComponent(finding) : ''
