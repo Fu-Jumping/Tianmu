@@ -51,7 +51,8 @@ class MysqlStorageIntegrationTest {
             var provider = mock(com.tianmu.agent.model.deepseek.DeepSeekProperties.class);
             when(provider.baseUrl()).thenReturn(java.net.URI.create("https://api.deepseek.com"));
             var client = mock(com.tianmu.agent.model.deepseek.DeepSeekClient.class);
-            var api = new com.tianmu.agent.api.CompanionCheckController(identity,source,business,provider,client,mapper,service);
+            var api = new com.tianmu.agent.api.CompanionCheckController(
+                    new com.tianmu.agent.application.CompanionCheckService(identity,source,business,provider,client,mapper,service));
             assertThrows(AgentException.class,()->api.check(UUID.randomUUID(),1,UUID.randomUUID(),"Bearer creator"));
             assertThrows(AgentException.class,()->api.check(goal,2,UUID.randomUUID(),"Bearer creator"));
             api.check(goal,1,UUID.randomUUID(),"Bearer creator");
