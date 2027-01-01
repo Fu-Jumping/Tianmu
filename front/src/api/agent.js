@@ -235,6 +235,14 @@ export async function getMyVideos(params = {}, signal) {
   return (await request(myVideosPath(params), { signal })).json()
 }
 
+export async function companionGoals(body, id, signal) {
+  const response = await request('/api/creator/companion' + (id ? '/' + encodeURIComponent(id) : ''), {
+    signal,
+    ...(body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
+  })
+  if (!body) return response.json()
+}
+
 export async function videoContentIndex(videoId, method = 'GET', signal) {
   if (!/^[1-9][0-9]{0,18}$/.test(videoId)) throw new Error('无效的视频 ID');
   return (await request('/api/agent/videos/' + videoId + '/index', { method, signal })).json();
