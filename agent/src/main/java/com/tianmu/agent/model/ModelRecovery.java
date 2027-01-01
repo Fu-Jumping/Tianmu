@@ -3,10 +3,8 @@ package com.tianmu.agent.model;
 /**
  * Consultation point for the bounded compensation a logical model call may make.
  *
- * <p>The client asks at most {@link #maxCompensationsPerCall()} times (one by default), and only
- * after a typed failure it can prove safe to re-send (see {@link TransportFault#recoverable()}),
- * so an implementation cannot raise the attempt count beyond the declared ceiling — it can only
- * accept or refuse each offer. Production never installs one: {@link #NONE} keeps every dispatch
+ * <p>The client enforces the retry ceiling and fault classification even for permissive policies.
+ * Production never installs one: {@link #NONE} keeps every dispatch
  * a single attempt, byte-identically to before.
  *
  * <p>Every failure, accepted or not, is offered to the policy so the evaluation can persist a
@@ -109,6 +107,18 @@ public interface ModelRecovery {
      * yes, and the per-run spend guard still applies.
      */
     default int maxCompensationsPerCall() { return 1; }
+
+    /** Attempt 1 is the initial send. A refused resend must close its fee reservation. */
+    static Decision bounded(ModelRecovery policy, Decision decision, TransportFault fault, int attempt,
+                            boolean emitted, long remainingMillis) {
+        if (!decision.compensate()) return decision; // Includes retries owned by the durable analysis fence.
+        if (emitted || !fault.recoverable() || attempt > policy.maxCompensationsPerCall()
+                || decision.delayMillis() < fault.retryAfterMillis()
+                || decision.delayMillis() > MAX_COMPENSATION_DELAY_MILLIS
+                || remainingMillis >= 0 && decision.delayMillis() >= remainingMillis)
+            return Decision.STOP;
+        return decision;
+    }
 
     ModelRecovery NONE = (fault, attempt) -> Decision.STOP;
 }

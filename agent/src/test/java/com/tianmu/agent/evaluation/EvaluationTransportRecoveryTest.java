@@ -124,6 +124,34 @@ class EvaluationTransportRecoveryTest {
 
     // ---------------------------------------------------------------- the three roles, one rule
 
+    @Test void clientsEnforceTheResendCeilingEvenWithAPermissivePolicy() {
+        ModelRecovery permissive = (fault, attempt) -> ModelRecovery.Decision.compensateAfter(0, "TEST");
+        for (int i = 0; i < 6; i++) script.add(rateLimited("0"));
+        var chat = client(permissive);
+        assertThrows(AgentException.class, () -> harness(chat));
+        assertEquals(2, dispatched.get());
+        var video = vision(permissive);
+        assertThrows(AgentException.class, () -> video.understand(media(), "视频", "", control));
+        assertEquals(4, dispatched.get());
+        assertEquals(List.of(false, true, false, true), gate.terminalFlags);
+    }
+
+    @Test void retryAfterHttpDateIsNotTreatedAsMissing() {
+        var headers = java.net.http.HttpHeaders.of(Map.of("Retry-After",
+                List.of("Thu, 01 Jan 2099 00:00:00 GMT")), (name, value) -> true);
+        long wait = TransportFault.retryAfter(headers);
+        assertTrue(wait > ModelRecovery.MAX_COMPENSATION_DELAY_MILLIS);
+        var fault = TransportFault.http(TransportFault.Kind.HTTP_429, 429, wait, 0);
+        assertEquals(ModelRecovery.UNPAYABLE_DELAY, ModelRecovery.compensationDelayMillis(fault));
+    }
+
+    @Test void longProviderWaitCannotBecomeAShortBackoff() {
+        script.add(rateLimited("120"));
+        var chat = client(new EvaluationRecovery(diagnostics));
+        assertThrows(AgentException.class, () -> harness(chat));
+        assertEquals(1, dispatched.get());
+    }
+
     @Test void harnessRateLimitRecoversOnceWithAFreshReservation() throws Exception {
         script.add(rateLimited("0"));
         var client = client(new EvaluationRecovery(diagnostics));
@@ -280,13 +308,12 @@ class EvaluationTransportRecoveryTest {
         assertEquals(1, broken.attempts.get(), "a stream that already started must never be re-sent");
         assertEquals(List.of("部分"), List.copyOf(deltas), "the delta really reached the consumer first");
 
-        // The same policy and the same truncation WITHOUT a response head does retry once, which is
-        // what isolates the guard to the streamed case.
+        // A broken HTTP 200 body may already be billed even without a streamed delta.
         try (var raw = new RawServer(RawServer.truncated(4096), RawServer.ok())) {
             overridePort = raw.port();
             var second = new DeepSeekClient(properties(), JSON, ContextPolicy.defaults(), null, null, permissive);
-            assertEquals("{\"ok\":true}", harness(second).path("content").asText());
-            assertEquals(2, raw.connections.get());
+            assertThrows(AgentException.class, () -> harness(second));
+            assertEquals(1, raw.connections.get());
         } finally {
             overridePort = -1;
         }
