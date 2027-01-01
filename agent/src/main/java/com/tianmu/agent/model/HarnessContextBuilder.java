@@ -63,8 +63,11 @@ public final class HarnessContextBuilder {
         ObjectNode working=json.createObjectNode();working.set("tools",json.valueToTree(context.availableTools()));
         working.set("results",json.valueToTree(context.observations()));
         if(!context.finalizing()) {
-            if(compactTools || options!=null && options.shortDirectory())working.put("compactTools",true);
-            if(compactTools || options!=null && options.shortTail())working.put("compactTail",true);
+            // After skill discovery closes, the native tool schemas already carry the descriptions.
+            boolean scopedTools = !context.activeSkills().isEmpty() && context.capabilities().skills().isEmpty()
+                    && context.availableTools().stream().noneMatch(t -> t.name().equals("read_skill"));
+            if(scopedTools || compactTools || options!=null && options.shortDirectory())working.put("compactTools",true);
+            if(scopedTools || compactTools || options!=null && options.shortTail())working.put("compactTail",true);
         }
         if(options!=null && options.answer()==AdaptivePolicy.Dynamic.ENFORCE && plan!=null) {
             String directive=plan.directive(options.performance(),context.preparation().originalQuery());
