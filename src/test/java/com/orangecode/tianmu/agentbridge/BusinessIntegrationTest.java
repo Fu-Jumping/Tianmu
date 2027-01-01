@@ -35,11 +35,21 @@ class BusinessIntegrationTest {
             assertThrows(BridgeException.class, () -> api.page(null,page));
             var rows = api.page(secret,page).getBody();
             assertTrue(rows.stream().anyMatch(r -> r.id().equals("990001") && r.viewer().length()==64));
+            db.update("UPDATE video SET status=2,create_time='2026-03-01 08:00:00' WHERE video_id=1001");
+            db.update("UPDATE comment SET create_time='2026-03-01 09:00:00' WHERE comment_id=990001");
+            var window = new CompanionController.Window(id,1,"COMMENT",3600000,1);
+            var sample = api.window(secret,window).getBody();
+            assertEquals(Instant.parse("2026-03-01T08:00:00Z").toEpochMilli(),sample.publishedMs());
+            assertTrue(sample.rows().stream().anyMatch(r -> r.id().equals("990001")));
+            assertFalse(api.window(secret,new CompanionController.Window(id,1,"COMMENT",0,1)).getBody()
+                    .rows().stream().anyMatch(r -> r.id().equals("990001")));
+            assertThrows(BridgeException.class,()->api.window(null,window));
             org.mockito.Mockito.when(user.requireUserId()).thenReturn(882L);
             assertTrue(api.list().stream().noneMatch(g -> g.id().equals(id)));
             assertThrows(BridgeException.class, () -> api.change(id,new CompanionController.Change(1,"PAUSED")));
             org.mockito.Mockito.when(user.requireUserId()).thenReturn(881L);
             api.change(id,new CompanionController.Change(1,"PAUSED"));
+            assertThrows(BridgeException.class,()->api.window(secret,window));
             assertThrows(BridgeException.class, () -> api.page(secret,page));
             api.change(id,new CompanionController.Change(2,"ACTIVE"));
             assertThrows(BridgeException.class, () -> api.page(secret,page));
@@ -48,6 +58,7 @@ class BusinessIntegrationTest {
             assertThrows(BridgeException.class, () -> api.change(id,new CompanionController.Change(4,"ACTIVE")));
             assertThrows(BridgeException.class, () -> api.page(secret,new CompanionController.Page(id,4,"COMMENT",0)));
         } finally {
+            db.update("UPDATE video SET status=1,create_time=NOW() WHERE video_id=1001");
             db.update("DELETE FROM comment WHERE comment_id=990001");
             db.update("DELETE FROM companion_goal WHERE goal_id=?",id.toString());
         }

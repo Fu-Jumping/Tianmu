@@ -12,6 +12,7 @@ import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.security.*;
 import java.util.*;
+import java.time.*;
 
 @RestController
 @ConditionalOnProperty(name={"agent.bridge.enabled","companion.enabled"}, havingValue="true")
@@ -77,6 +78,46 @@ public class CompanionController {
     @Transactional
     public ResponseEntity<List<Row>> page(@RequestHeader(value="X-Companion-Token",required=false) String token,
                                           @RequestBody Page page) throws GeneralSecurityException {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(rows(page,grant(token,page),null,null));
+    }
+
+    public record Window(UUID id,long version,String source,long offsetMs,int hours) {}
+    public record Sample(String video,long publishedMs,long expiresMs,List<Row> rows) {}
+
+    @PostMapping("/internal/agent/companion/window")
+    @Transactional
+    public ResponseEntity<Sample> window(@RequestHeader(value="X-Companion-Token",required=false) String token,
+                                         @RequestBody Window window) throws GeneralSecurityException {
+        var page = new Page(window.id(),window.version(),window.source(),0);
+        var grant = grant(token,page);
+        if (window.hours()<0 || window.hours()>168 || window.offsetMs()<0 || window.offsetMs()>Duration.ofDays(30).toMillis())
+            throw new BridgeException("INVALID_WINDOW",400);
+        var dates = db.query("""
+                SELECT v.create_time,g.expires_at FROM video v JOIN companion_goal g ON v.video_id=g.video_id
+                WHERE v.video_id=? AND v.status=2 AND g.goal_id=? AND g.tenant_id=?
+                """,(r,i) -> {
+            var zone = storageZone(r.getMetaData().getColumnTypeName(1));
+            return new long[]{r.getTimestamp(1,Calendar.getInstance(TimeZone.getTimeZone(zone))).getTime(),
+                    r.getTimestamp(2,Calendar.getInstance(TimeZone.getTimeZone("UTC"))).getTime()};
+        },grant.video(),window.id().toString(),config.tenantId());
+        if (dates.size()!=1) throw missing();
+        long published = dates.get(0)[0];
+        var start = Instant.ofEpochMilli(published+window.offsetMs());
+        var end = start.plus(Duration.ofHours(window.hours()));
+        var data = window.hours()==0 ? List.<Row>of() : rows(page,grant,start,end);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(
+                new Sample(Long.toString(grant.video()),published,dates.get(0)[1],data));
+    }
+
+    private ZoneId storageZone(String type) {
+        return switch (type.toLowerCase(Locale.ROOT)) {
+            case "timestamp" -> ZoneOffset.UTC;
+            case "datetime" -> ZoneId.of(config.datetimeStorageZone());
+            default -> throw new BridgeException("UNSUPPORTED_TIME_COLUMN",503);
+        };
+    }
+
+    private Grant grant(String token,Page page) {
         if (token == null || !MessageDigest.isEqual(secret,token.getBytes(StandardCharsets.UTF_8)))
             throw new BridgeException("UNAUTHORIZED",401);
         boolean comment = "COMMENT".equals(page.source());
@@ -91,27 +132,40 @@ public class CompanionController {
                 """, (r,i) -> new Grant(r.getLong(1),r.getLong(2),r.getString(3),r.getObject(4,Double.class)),
                 config.tenantId(),page.id().toString(),page.version());
         if (videos.size()!=1 || !config.activeUserStates().contains(videos.get(0).state())) throw missing();
-        var grant = videos.get(0);
+        return videos.get(0);
+    }
+
+    private List<Row> rows(Page page,Grant grant,Instant start,Instant end) throws GeneralSecurityException {
+        boolean comment = "COMMENT".equals(page.source());
         var mac = Mac.getInstance("HmacSHA256");
         mac.init(new SecretKeySpec(secret,"HmacSHA256"));
         String sql = comment ? """
                 SELECT c.comment_id,c.content,p.content,NULL,c.user_id FROM comment c
                 LEFT JOIN comment p ON p.video_id=c.video_id AND p.comment_id=c.parent_comment_id
                 WHERE c.video_id=? AND c.comment_id>? AND c.user_id>0 AND c.user_id<>?
-                ORDER BY c.comment_id LIMIT 100
                 """ : """
                 SELECT bullet_id,content,NULL,ROUND(playback_time*1000),user_id FROM bullet
                 WHERE video_id=? AND bullet_id>? AND user_id>0 AND user_id<>?
-                ORDER BY bullet_id LIMIT 100
                 """;
-        var rows = db.query(sql, (r,i) -> {
+        var args = new ArrayList<Object>(List.of(grant.video(),page.after(),grant.owner()));
+        if (start!=null) {
+            var type = db.queryForObject("SELECT DATA_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND COLUMN_NAME='create_time'",
+                    String.class,comment?"comment":"bullet");
+            var zone = storageZone(type);
+            String column = comment ? "c.create_time" : "create_time";
+            sql += " AND "+column+">=? AND "+column+"<?";
+            args.add(LocalDateTime.ofInstant(start,zone).toString().replace('T',' '));
+            args.add(LocalDateTime.ofInstant(end,zone).toString().replace('T',' '));
+        }
+        sql += comment ? " ORDER BY c.comment_id" : " ORDER BY bullet_id";
+        sql += start==null ? " LIMIT 100" : " LIMIT 201";
+        return db.query(sql, (r,i) -> {
             String identity = page.id()+"/"+page.source()+"/"+r.getString(5);
             String hash = HexFormat.of().formatHex(mac.doFinal(identity.getBytes(StandardCharsets.UTF_8)));
             Long ms = r.getObject(4,Long.class);
             if (ms!=null && (ms<0 || grant.duration()==null || ms>=grant.duration()*1000)) ms=null;
             return new Row(r.getString(1), clean(r.getString(2)), clean(r.getString(3)), ms, hash);
-        },grant.video(),page.after(),grant.owner());
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(rows);
+        },args.toArray());
     }
 
     private static String clean(String text) {
