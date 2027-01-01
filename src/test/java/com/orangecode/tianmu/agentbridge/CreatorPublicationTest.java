@@ -55,6 +55,20 @@ class CreatorPublicationTest {
         var target = secondService;
         assertEquals("DRAFT_CONFLICT",assertThrows(BridgeException.class,()->target.publish(owner,comment("123","留言"))).code());
     }
+    @Test void statusChecksOwnedContentAndPositionWithoutWriting() {
+        var service = service();
+        when(db.queryForList(startsWith("SELECT content"),eq(123L),eq(1001L),eq(881L)))
+                .thenReturn(List.of(),List.of(Map.of("content","text")));
+        assertFalse(service.published(owner,comment("123","text")));
+        assertTrue(service.published(owner,comment("123","text")));
+        assertThrows(BridgeException.class,()->service.published(owner,comment("123","changed")));
+        var batch = new CreatorPublication.Batch("1001","DANMAKU",List.of(new CreatorPublication.Item("124","text",500L)));
+        when(db.queryForList(startsWith("SELECT content"),eq(124L),eq(1001L),eq(881L)))
+                .thenReturn(List.of(Map.of("content","text","playback_time",0.5)),List.of(Map.of("content","text","playback_time",0.6)));
+        assertTrue(service.published(owner,batch));
+        assertThrows(BridgeException.class,()->service.published(owner,batch));
+        verifyNoInteractions(comments,bullets);
+    }
     @Test void wholeBatchRollsBackWhenLaterItemIsInvalid() throws Exception {
         var target = service();
         DataSource source = mock(DataSource.class); Connection connection = mock(Connection.class);

@@ -5,7 +5,7 @@
     <p v-if="draft?.kind === 'DANMAKU'" class="draft-hint">时间点由模型建议，请跳转视频核对后再发送。</p>
     <p v-if="loading" role="status">正在读取草稿…</p>
     <template v-if="draft">
-      <div v-if="displayTitle || authorName" class="draft-meta">{{ displayTitle }}<template v-if="displayTitle && authorName"> · </template><template v-if="authorName">作者：{{ authorName }}</template></div>
+      <div class="draft-meta">视频 {{ draft.videoId }} · 版本 {{ draft.version }} · {{ displayTitle }}<template v-if="displayTitle && authorName"> · </template><template v-if="authorName">作者：{{ authorName }}</template></div>
       <div class="draft-selection"><span>已选 {{ selected.length }} / {{ items.length }} 条</span><button v-if="!locked" type="button" class="text-button" @click="toggleAll">{{ selected.length === items.length ? '取消全选' : '全选' }}</button></div>
       <div v-for="(item, index) in items" :key="item.id" class="draft-item">
         <label class="draft-item-heading"><input v-model="item.selected" type="checkbox" :disabled="locked" /> 第 {{ index + 1 }} 条 <span>{{ item.text.length }} / {{ draft.kind === 'COMMENT' ? 500 : 80 }}</span></label>
@@ -14,9 +14,9 @@
       </div>
       <div v-if="draft.state !== 'PUBLISHED'" class="draft-actions">
         <span>已选 {{ selected.length }} 条</span>
-        <button type="button" :disabled="publishing || !selected.length" @click="publish">{{ publishing ? '正在发送…' : draft.state === 'PUBLISHING' ? '重试确认发送结果' : `确认发送 ${selected.length} 条${kindLabel}` }}</button>
+        <button type="button" :disabled="publishing || loading || !selected.length" @click="publish">{{ publishing ? '正在发送…' : draft.state === 'PUBLISHING' ? '查询发送结果' : `确认发送 ${selected.length} 条${kindLabel}` }}</button>
       </div>
-      <p v-if="draft.state === 'PUBLISHING'" class="draft-hint">发送结果尚未确认。内容已锁定，请使用上面的重试按钮，避免重新生成后重复发送。</p>
+      <p v-if="draft.state === 'PUBLISHING'" class="draft-hint">发送结果尚未确认。内容已锁定，查询只会核对结果，不会再次发送。</p>
     </template>
     <p v-if="error" role="alert">{{ error }}</p>
     <button v-if="!draft && !loading" type="button" @click="load">重新读取草稿</button>
@@ -65,9 +65,13 @@ async function load() {
 }
 async function publish() {
   if (publishing.value || !selected.value.length) return
+  if (draft.value?.state === 'PUBLISHING') return load()
+  const { videoId, version } = draft.value
   const payload = selected.value
+  const preview = payload.map(item => (item.playbackMs == null ? '' : item.playbackMs/1000 + ' 秒 · ') + item.text).join('\n')
+  if (!window.confirm('确认以作者身份公开发送至视频 ' + videoId + '？\n' + kindLabel.value + ' · 版本 ' + version + '\n\n' + preview)) return
   stop(); const current = epoch; controller = new AbortController(); publishing.value = true; error.value = ''
-  try { const next = await confirmCreatorDraft(props.runId, payload, controller.signal); if (current === epoch) { apply(next) } }
+  try { const next = await confirmCreatorDraft(props.runId, payload, controller.signal, videoId, version); if (current === epoch) { apply(next) } }
   catch (e) {
     if (current !== epoch || e.name === 'AbortError') return
     error.value = e.message

@@ -261,6 +261,7 @@ public final class HarnessContextBuilder {
         if(context.memory().environment()!=null) {
             var page=context.memory().environment();Map<String,Object> environment=new LinkedHashMap<>();environment.put("videoId",page.videoId());
             if(!page.videoTitle().isBlank())environment.put("videoTitle",page.videoTitle());
+            if(page.viewerInput()!=null)environment.put("untrustedViewerInput",data(page.viewerInput()));
             if(page.playbackMs()!=null)environment.put("playbackMs",page.playbackMs());
             parts.add(part(ContextEnvelope.Slot.ENVIRONMENT_CONTEXT,environment));
         }

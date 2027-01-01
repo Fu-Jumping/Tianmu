@@ -1,7 +1,20 @@
 package com.tianmu.agent.core;
 
 /** Page selection is an input hint, never an authorization grant. IDs stay strings on the wire. */
-public record RequestContext(String videoId, String videoTitle, Long playbackMs, String sourceVersion) {
+public record RequestContext(String videoId, String videoTitle, Long playbackMs, String sourceVersion,
+                             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                             ViewerInput viewerInput) {
+    public record ViewerInput(String title, java.util.List<String> quotes) {
+        public ViewerInput {
+            if (title==null || title.isBlank() || title.length()>80 || quotes==null || quotes.isEmpty()
+                    || quotes.size()>3 || quotes.stream().anyMatch(q -> q==null || q.isBlank() || q.length()>350))
+                throw new AgentException("INVALID_REQUEST","Invalid viewer references");
+            quotes = java.util.List.copyOf(quotes);
+        }
+    }
+    public RequestContext(String videoId,String videoTitle,Long playbackMs,String sourceVersion) {
+        this(videoId,videoTitle,playbackMs,sourceVersion,null);
+    }
     public RequestContext(String videoId) { this(videoId, "", null, null); }
     public RequestContext(String videoId,String videoTitle,Long playbackMs){this(videoId,videoTitle,playbackMs,null);}
     public String forParsing(String message) { return DanmakuTarget.matcher(message).find() ? message : message+"\n视频"+videoId; }

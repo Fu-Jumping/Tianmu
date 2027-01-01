@@ -32,6 +32,7 @@ class MysqlStorageIntegrationTest {
         String service = UUID.randomUUID().toString();
         UUID goal = UUID.randomUUID();
         var requests = new java.util.concurrent.atomic.AtomicInteger();
+        var available = new java.util.concurrent.atomic.AtomicBoolean();
         var offline = new java.util.concurrent.atomic.AtomicBoolean();
         server.createContext("/api/", exchange -> {
             boolean page = exchange.getRequestURI().getPath().equals("/api/internal/agent/companion/page");
@@ -41,7 +42,7 @@ class MysqlStorageIntegrationTest {
             if (page) requests.incrementAndGet();
             if (offline.get() && !page) ok = false;
             var data = page ? mapper.readTree(exchange.getRequestBody()) : null;
-            boolean sample = page && offline.get() && data.path("after").asLong()==0 && "COMMENT".equals(data.path("source").asText());
+            boolean sample = page && (offline.get() || available.get()) && data.path("after").asLong()==0 && "COMMENT".equals(data.path("source").asText());
             byte[] body = mapper.writeValueAsBytes(sample ? List.of(new MysqlCompanionChecks.Row(1,"low volume",null,null,"a".repeat(64)))
                     : page ? List.of() : List.of(Map.of("id",goal,"version",1,"video","1001","state","ACTIVE")));
             exchange.sendResponseHeaders(ok ? 200 : 403,body.length);
@@ -57,7 +58,8 @@ class MysqlStorageIntegrationTest {
             when(provider.baseUrl()).thenReturn(java.net.URI.create("https://api.deepseek.com"));
             var client = mock(com.tianmu.agent.model.deepseek.DeepSeekClient.class);
             when(provider.analysisModel()).thenReturn("fixture");
-            var app = new com.tianmu.agent.application.CompanionCheckService(identity,source,business,provider,client,mapper,service);
+            var runs = mock(RunService.class);
+            var app = new com.tianmu.agent.application.CompanionCheckService(identity,source,business,provider,client,mapper,service,runs);
             var api = new com.tianmu.agent.api.CompanionCheckController(app);
             assertThrows(AgentException.class,()->api.check(UUID.randomUUID(),1,UUID.randomUUID(),"Bearer creator"));
             assertThrows(AgentException.class,()->api.check(goal,2,UUID.randomUUID(),"Bearer creator"));
@@ -74,7 +76,7 @@ class MysqlStorageIntegrationTest {
             var queue = new MysqlCompanionSchedule(source);
             var scheduled = new MysqlCompanionSchedule.Goal(goal,1,1001,owner.tenantId(),owner.userId());
             var answer = mapper.readTree("""
-                    {"groups":[{"title":"volume","signal":"NORMAL","prior":null,"ids":[1]}],"skip":[]}
+                    {"groups":[{"title":"volume","signal":"CODE_ERROR","prior":null,"ids":[1]}],"skip":[]}
                     """);
             when(client.completeStructuredOnce(anyString(),anyList(),anyInt(),anyInt(),any()))
                     .thenAnswer(c -> { queue.set(scheduled,false); return answer; }).thenReturn(answer);
@@ -89,7 +91,23 @@ class MysqlStorageIntegrationTest {
             assertTrue(queue.claim().isEmpty());
             app.poll(new CancellationToken());
             verify(client,times(2)).completeStructuredOnce(anyString(),anyList(),anyInt(),anyInt(),any());
-            verifyNoInteractions(identity);
+            verifyNoInteractions(identity,runs);
+            offline.set(false);
+            available.set(true);
+            var finding = ledger.findings().keySet().iterator().next();
+            var action = com.tianmu.agent.application.CompanionCheckService.Action.COMMENT;
+            var run = new RunState(owner,action.message(1001));
+            var request = UUID.randomUUID();
+            when(identity.forCreate(eq("creator"),eq(run.message),isNull(),any(),isNull())).thenReturn(owner);
+            when(runs.create(eq(run.message),eq(owner),isNull(),eq("finding:"+request),isNull(),
+                    argThat(ctx -> ctx.viewerInput().quotes().equals(List.of("评论：low volume"))),isNull())).thenReturn(run);
+            assertEquals(run.id,api.handle(goal,finding,1,action,request,"Bearer creator").get("runId"));
+            api.note(goal,finding,1,"Bearer creator",new com.tianmu.agent.api.CompanionCheckController.Note("fix audio"));
+            assertTrue(mapper.valueToTree(api.inbox(goal,1,"Bearer creator")).toString().contains("fix audio"));
+            api.respond(goal,finding,1,"OPEN",0,"Bearer creator");
+            available.set(false);
+            assertThrows(AgentException.class,()->api.handle(goal,finding,1,action,request,"Bearer creator"));
+            verify(runs,times(1)).create(any(),any(),any(),any(),any(),any(),any());
             var stopped = new CancellationToken();
             stopped.cancel(StopReason.SHUTDOWN);
             assertThrows(AgentException.class,()->app.poll(stopped));
