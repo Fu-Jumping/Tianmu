@@ -32,6 +32,7 @@ import {
 import WatchCommentRow from "./components/WatchCommentRow.vue";
 import WatchWorkbenchModals from "./components/WatchWorkbenchModals.vue";
 import WatchToastStack from "./components/WatchToastStack.vue";
+import WatchVideoTuningDrawer from "./components/WatchVideoTuningDrawer.vue";
 
 const props = defineProps({ videoId: { type: String, required: true } });
 const router = useRouter();
@@ -72,6 +73,8 @@ const clearChatError = ref("");
 const stopModalOpen = ref(false);
 const stopWatchError = ref("");
 const modalsRef = ref(null);
+const tuningDrawerRef = ref(null);
+const drawerOpen = ref(false);
 const queueBtnRefs = ref([]);
 
 let clearChatTriggerEl = null;
@@ -273,7 +276,7 @@ const statusPill = computed(() => {
 
 const MAX_BIGINT_ID_STR = "9223372036854775807";
 function isValidWatchVideoId(value) {
-  const raw = String(value || "").trim();
+  const raw = String(value ?? "");
   if (!/^[1-9]\d{0,18}$/.test(raw)) return false;
   if (raw.length < MAX_BIGINT_ID_STR.length) return true;
   return raw <= MAX_BIGINT_ID_STR;
@@ -386,6 +389,14 @@ function pushReceiptToast(text, kind = "receipt") {
   receiptToastTimers.set(id, timer);
 }
 
+function focusToastFallback() {
+  if (drawerOpen.value) {
+    tuningDrawerRef.value?.focusClose?.();
+    return;
+  }
+  focusIfUsable(activeQueueTabFallback());
+}
+
 function restoreFocusAfterToastClose(event, forceRestore = false) {
   const triggerEl = event?.currentTarget || null;
   nextTick(() => {
@@ -393,7 +404,7 @@ function restoreFocusAfterToastClose(event, forceRestore = false) {
     if (!forceRestore && active && active !== document.body && active !== triggerEl) {
       return;
     }
-    focusIfUsable(activeQueueTabFallback());
+    focusToastFallback();
   });
 }
 
@@ -424,7 +435,7 @@ function dismissActionErrorBanner() {
     errorToasts.value = errorToasts.value.filter((t) => t.text !== text);
   }
   nextTick(() => {
-    focusIfUsable(activeQueueTabFallback());
+    focusToastFallback();
   });
 }
 
@@ -557,7 +568,7 @@ async function load(targetSession = session, quiet = false, notifyOnPollChange =
         batchConfirmOpen.value = false;
         if (hadFocusInsideBatch) {
           nextTick(() => {
-            focusIfUsable(activeQueueTabFallback());
+            focusToastFallback();
           });
         }
       }
@@ -1146,7 +1157,7 @@ async function batchDismissSelected(mode) {
       if (shouldRestoreFocus) {
         nextTick(() => {
           if (typeof document !== "undefined" && (!document.activeElement || document.activeElement === document.body)) {
-            focusIfUsable(activeQueueTabFallback());
+            focusToastFallback();
           }
         });
       }
@@ -1261,7 +1272,7 @@ async function confirmBatchApprove() {
       if (shouldRestoreFocus) {
         nextTick(() => {
           if (typeof document !== "undefined" && (!document.activeElement || document.activeElement === document.body)) {
-            focusIfUsable(activeQueueTabFallback());
+            focusToastFallback();
           }
         });
       }
@@ -1319,7 +1330,7 @@ async function undoApproveBatch(batch) {
       if (shouldRestoreFocus) {
         nextTick(() => {
           if (typeof document !== "undefined" && (!document.activeElement || document.activeElement === document.body)) {
-            focusIfUsable(activeQueueTabFallback());
+            focusToastFallback();
           }
         });
       }
@@ -1377,7 +1388,7 @@ async function undoDismissToast(toast) {
       if (shouldRestoreFocus) {
         nextTick(() => {
           if (typeof document !== "undefined" && (!document.activeElement || document.activeElement === document.body)) {
-            focusIfUsable(activeQueueTabFallback());
+            focusToastFallback();
           }
         });
       }
@@ -1416,8 +1427,38 @@ function handleDocumentFocusIn(event) {
   }
 }
 
+const hasVisibleToasts = computed(
+  () =>
+    visibleBatchToasts.value.length > 0 ||
+    liveDismissUndoToasts.value.length > 0 ||
+    errorToasts.value.length > 0 ||
+    receiptToasts.value.length > 0
+);
+
+function openFineTuneDrawer(event) {
+  if (!session || saving.value || undoingKeys.size > 0) return;
+  tuningDrawerRef.value?.open?.(event);
+}
+
+function goAccountSettings() {
+  router?.push({ path: "/platform/comment-watch/settings", query: { from: "watch" } });
+}
+
+function onDrawerSaved() {
+  pushReceiptToast("单视频微调已保存，仅对保存后新巡检评论生效");
+  selfEmittingWatchUpdate = true;
+  try {
+    notifyCommentWatchUpdated("videoConfig");
+  } finally {
+    selfEmittingWatchUpdate = false;
+  }
+}
+
 function handleDocumentKeydown(event) {
   if (event.defaultPrevented || isImeComposing(event)) return;
+  if (drawerOpen.value && tuningDrawerRef.value?.handleKeydown?.(event)) {
+    return;
+  }
   if (event.key === "Tab") {
     if (clearChatModalOpen.value) {
       trapDialogTabKey(modalsRef.value?.clearChatCardRef, event);
@@ -1446,17 +1487,28 @@ function handleVisibilityChange() {
       nowMs.value = Date.now();
       load(session, true, true);
     }
+    if (drawerOpen.value) {
+      tuningDrawerRef.value?.syncFromExternal?.("queue");
+    }
   }
 }
 
 watch(
-  () => [props.videoId, user.isLogin, user.user?.userId],
+  [() => props.videoId, () => user.isLogin, () => user.user?.userId],
   ([videoId, loggedIn, actor]) => {
     if (!isValidWatchVideoId(videoId)) {
       session?.controller.abort();
       session?.loadController?.abort();
       session = null;
       data.value = null;
+      clearChatModalOpen.value = false;
+      clearChatError.value = "";
+      clearChatTriggerEl = null;
+      stopModalOpen.value = false;
+      stopWatchError.value = "";
+      stopModalTriggerEl = null;
+      drawerOpen.value = false;
+      tuningDrawerRef.value?.resetForSwitch?.();
       router?.replace?.({ path: "/platform/comment", query: { tab: "watch" } })?.catch?.(() => {});
       return;
     }
@@ -1481,6 +1533,8 @@ watch(
     stopModalOpen.value = false;
     stopWatchError.value = "";
     stopModalTriggerEl = null;
+    drawerOpen.value = false;
+    tuningDrawerRef.value?.resetForSwitch?.();
     hadActiveServerBatches = false;
     pendingDeliveryPollUntil = 0;
     clearPageSelections();
@@ -1506,7 +1560,7 @@ watch(
 );
 
 watch(
-  () => clearChatModalOpen.value || stopModalOpen.value,
+  () => clearChatModalOpen.value || stopModalOpen.value || drawerOpen.value,
   (open) => {
     syncBodyScrollLock(open);
   }
@@ -1525,10 +1579,15 @@ watch(
 );
 
 onMounted(() => {
-  unsubscribeWatch = subscribeCommentWatchUpdates(() => {
+  unsubscribeWatch = subscribeCommentWatchUpdates((topic) => {
     if (selfEmittingWatchUpdate) return;
     if (session && !loading.value && !saving.value && undoingKeys.size === 0) {
       load(session, true, false);
+    }
+    if (drawerOpen.value) {
+      tuningDrawerRef.value?.syncFromExternal?.(
+        typeof topic === "string" ? topic : topic?.topic || ""
+      );
     }
   });
   if (typeof document !== "undefined") {
@@ -1661,6 +1720,30 @@ onBeforeUnmount(() => {
       </div>
 
       <div v-if="data?.available && data.published" ref="topActionsRef" class="wb-top-actions">
+        <button
+          type="button"
+          class="btn btn-soft-brand btn-sm"
+          :disabled="loading || saving || undoingKeys.size > 0"
+          aria-haspopup="dialog"
+          :aria-expanded="drawerOpen"
+          aria-controls="fine-tune-drawer-panel"
+          @click="openFineTuneDrawer($event)"
+        >
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+            width="13"
+            height="13"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" />
+          </svg>
+          <span>微调</span>
+        </button>
         <button
           v-if="data.state === 'ACTIVE'"
           type="button"
@@ -2092,6 +2175,18 @@ onBeforeUnmount(() => {
       @confirm-stop="confirmStopWatch"
     />
 
+    <WatchVideoTuningDrawer
+      ref="tuningDrawerRef"
+      :video-id="String(videoId)"
+      :video-title="data?.videoTitle || ''"
+      :auth-user-id="user.user?.userId"
+      :has-toasts="hasVisibleToasts"
+      @update:open="(v) => { drawerOpen = v; }"
+      @saved="onDrawerSaved"
+      @toast="pushReceiptToast"
+      @open-settings="goAccountSettings"
+    />
+
     <WatchToastStack
       ref="toastStackCompRef"
       :live-polite-announcement="livePoliteAnnouncement"
@@ -2101,6 +2196,7 @@ onBeforeUnmount(() => {
       :receipt-toasts="receiptToasts"
       :saving="saving"
       :undoing-keys="undoingKeys"
+      :drawer-shifted="drawerOpen && !clearChatModalOpen && !stopModalOpen"
       @close-error="closeErrorToast"
       @undo-approve="undoApproveBatch"
       @close-batch="closeBatchToast"

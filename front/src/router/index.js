@@ -21,7 +21,23 @@ const routes = [
       { path: '/platform/manuscripts', component: () => import('@/views/platform/children/PlatformManage.vue'), props: { kind: 'videos' }, meta: { requestAuth: true } },
       { path: '/platform/comment', name: 'CommentManage', component: () => import('@/views/platform/children/CommentManagePortal.vue'), meta: { requestAuth: true } },
       { path: '/platform/admin/comment-watch', name: 'CommentWatchAdmin', component: () => import('@/views/platform/children/CommentWatchAdminPage.vue'), meta: { requestAuth: true } },
-      { path: '/platform/comment-watch/:videoId', name: 'CommentWatch', component: () => import('@/views/platform/children/CommentWatchPage.vue'), props: true, meta: { requestAuth: true } },
+      { path: '/platform/comment-watch/settings', name: 'CommentWatchSettings', component: () => import('@/views/platform/children/CommentWatchSettingsPage.vue'), meta: { requestAuth: true } },
+      {
+        path: '/platform/comment-watch/:videoId',
+        name: 'CommentWatch',
+        component: () => import('@/views/platform/children/CommentWatchPage.vue'),
+        props: true,
+        meta: { requestAuth: true },
+        beforeEnter: (to) => {
+          const raw = String(to.params?.videoId ?? '');
+          const valid = /^[1-9]\d{0,18}$/.test(raw) && (raw.length < 19 || raw <= '9223372036854775807');
+          if (!valid) {
+            ElMessage.warning('视频参数无效');
+            return { path: '/platform/comment', query: { tab: 'watch' } };
+          }
+          return true;
+        },
+      },
       { path: '/platform/danmu', component: () => import('@/views/platform/children/PlatformManage.vue'), props: { kind: 'DANMAKU' }, meta: { requestAuth: true } },
       { path: '/platform/home', redirect: '/platform/manuscripts', meta: { requestAuth: true } },
       {
@@ -79,7 +95,8 @@ router.afterEach((to) => {
     to.name === 'CommentWatch' ||
       to.name === 'CommentManage' ||
       to.name === 'CommentWatchAdmin' ||
-      ['/history', '/platform/home', '/platform/manuscripts', '/platform/comment', '/platform/admin/comment-watch', '/platform/danmu'].includes(to.path)
+      to.name === 'CommentWatchSettings' ||
+      ['/history', '/platform/home', '/platform/manuscripts', '/platform/comment', '/platform/comment-watch/settings', '/platform/admin/comment-watch', '/platform/danmu'].includes(to.path)
   )
   document.documentElement.classList.toggle('home-page', to.name === 'Index')
   document.documentElement.classList.toggle('agent-workspace-page', to.name === 'AgentWorkspace')
