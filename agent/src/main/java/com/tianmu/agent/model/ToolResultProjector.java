@@ -17,7 +17,10 @@ final class ToolResultProjector {
                     || !result.path("terminalAnswer").isNull() && !result.path("terminalAnswer").isMissingNode()
                     || !result.path("terminalClarification").isNull() && !result.path("terminalClarification").isMissingNode()
                     || result.path("tool").asText().equals("read_result") || result.path("data").has("error_code") || result.path("data").has("input_validation"))continue;
-            try{if(json.writeValueAsBytes(result.path("data")).length<=4096)continue;}catch(java.io.IOException e){continue;}
+            int originalBytes;
+            try { originalBytes=json.writeValueAsBytes(result.path("data")).length; }
+            catch(java.io.IOException e){continue;}
+            if(originalBytes<=4096)continue;
             var compact=json.createObjectNode();compact.put("projection",scoped?"EVIDENCE_REFERENCE_V2":"EVIDENCE_REFERENCE_V1");compact.put("complete",false);
             compact.put("details","Full result remains in owned evidence; read_result returns authorized pages.");
             compact.set("readback",json.valueToTree(Map.of("tool","read_result","arguments",Map.of("result_id",result.path("evidenceId").asText(),"offset",0,"limit",2048))));
@@ -25,15 +28,18 @@ final class ToolResultProjector {
                 var facts=semantic(result);
                 if(facts==null)continue;
                 compact.set("facts",facts);
-                try { if(json.writeValueAsBytes(compact).length>=json.writeValueAsBytes(result.path("data")).length)continue; }
-                catch(java.io.IOException ignored){continue;}
-                result.set("data",compact);
-                count++;
-                continue;
+            } else {
+                var facts=compact.putObject("facts");
+                for(var field:result.path("data").properties()){
+                    if(facts.size()>=12)break;
+                    var value=field.getValue();
+                    if(field.getKey().length()<=64 && (value.isNumber() || value.isBoolean()
+                            || value.isTextual() && value.asText().length()<=120))
+                        facts.set(field.getKey(),value);
+                }
             }
-            // Preserve direct bounded scalar facts, never manufacture a preview from cut JSON.
-            var facts=compact.putObject("facts");var fields=result.path("data").fields();int kept=0;
-            while(fields.hasNext() && kept<12){var field=fields.next();if(field.getKey().length()<=64 && (field.getValue().isNumber() || field.getValue().isBoolean() || field.getValue().isTextual() && field.getValue().asText().length()<=120)){facts.set(field.getKey(),field.getValue());kept++;}}
+            try { if(json.writeValueAsBytes(compact).length>=originalBytes)continue; }
+            catch(java.io.IOException ignored){continue;}
             result.set("data",compact);count++;
         }
         return count;
