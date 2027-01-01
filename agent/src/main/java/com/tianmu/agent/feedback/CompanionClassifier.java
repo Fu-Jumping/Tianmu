@@ -62,6 +62,11 @@ public final class CompanionClassifier {
             JsonNode prior = group.path("prior");
             UUID id = prior.isTextual() ? aliases.get(prior.textValue()) : null;
             require(prior.isNull() || id != null && used.add(id));
+            if (id == null) {
+                for (Item item : items) {
+                    require(!title.equals(item.text().strip()) && (item.parent() == null || !title.equals(item.parent().strip())));
+                }
+            }
             List<Integer> ids = claim(group.path("ids"), seen, items.size());
             require(!ids.isEmpty());
             groups.add(new Group(title, id, ids));
