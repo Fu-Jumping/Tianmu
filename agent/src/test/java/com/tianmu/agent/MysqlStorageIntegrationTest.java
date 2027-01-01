@@ -2,6 +2,7 @@ package com.tianmu.agent;
 
 import com.tianmu.agent.adapters.storage.*;
 import com.tianmu.agent.feedback.FeedbackReview;
+import com.tianmu.agent.feedback.CompanionClassifier;
 import com.tianmu.agent.core.*;
 import com.tianmu.agent.core.AgentTypes.*;
 import com.tianmu.agent.core.PreparationTypes.*;
@@ -26,6 +27,66 @@ import static org.mockito.Mockito.*;
 /** Opt-in real MySQL/Redis integration. Refuses URLs outside a database ending in _it. */
 @EnabledIfEnvironmentVariable(named="AGENT_STORAGE_IT", matches="true")
 class MysqlStorageIntegrationTest {
+    @Test void companionClassificationIsAtomicAndReversible() throws Exception {
+        var goal = UUID.randomUUID();
+        var ledger = new MysqlCompanionLedger(source, owner, goal);
+        var model = mock(CompanionClassifier.Model.class);
+        when(model.name()).thenReturn("fixture");
+        var control = new CallControl(Instant.now().plusSeconds(60), new CancellationToken());
+        var item = new CompanionClassifier.Item("too quiet", null);
+        var first = new MysqlCompanionLedger.Key(FeedbackAnalysis.Source.COMMENT, 1001, 8, 1);
+        var next = new MysqlCompanionLedger.Key(FeedbackAnalysis.Source.DANMAKU, 1002, 8, 1);
+        var noise = new MysqlCompanionLedger.Key(FeedbackAnalysis.Source.COMMENT, 1002, 9, 1);
+        var batch = new LinkedHashMap<MysqlCompanionLedger.Key, CompanionClassifier.Item>();
+        batch.put(next, new CompanionClassifier.Item("cannot hear", null));
+        batch.put(noise, new CompanionClassifier.Item("thanks", null));
+        var create = mapper.readTree("""
+                {"groups":[{"title":"volume","prior":null,"ids":[1]}],"skip":[]}
+                """);
+        var extend = mapper.readTree("""
+                {"groups":[{"title":"quiet","prior":"F1","ids":[1]}],"skip":[2]}
+                """);
+        var usage = mapper.readTree("""
+                {"usage":{"prompt_tokens":30,"completion_tokens":10}}
+                """);
+        try {
+            ledger.observe(first, "a".repeat(64), null);
+            ledger.observe(next, "b".repeat(64), 500L);
+            ledger.observe(noise, "c".repeat(64), null);
+            when(model.infer(anyString(), anyMap(), any())).thenAnswer(call -> {
+                ModelBudget.execute(control, "fixture", false, () -> usage);
+                return create;
+            }).thenReturn(extend, extend).thenAnswer(call -> {
+                ledger.delete(new MysqlCompanionLedger.Key(noise.source(), noise.video(), noise.feedback(), 3));
+                return extend;
+            });
+            assertTrue(ledger.classify(Map.of(first, item), model, control));
+            assertFalse(ledger.classify(Map.of(first, item), model, control));
+            var id = ledger.findings().keySet().iterator().next();
+            assertTrue(ledger.classify(batch, model, control));
+            assertEquals(Map.of(id,"volume"), ledger.findings());
+            assertEquals(2, ledger.evidence(id).size());
+            assertFalse(ledger.classify(batch, model, control));
+            assertFalse(ledger.detach(next, UUID.randomUUID()));
+            assertTrue(ledger.detach(next, id));
+            assertEquals(1, ledger.evidence(id).size());
+            assertThrows(IllegalArgumentException.class, () -> ledger.classify(Map.of(next, item), model, control));
+            var revised = new MysqlCompanionLedger.Key(noise.source(), noise.video(), noise.feedback(), 2);
+            ledger.observe(revised, "c".repeat(64), null);
+            batch.remove(noise);
+            batch.put(revised, item);
+            assertThrows(ConcurrentModificationException.class, () -> ledger.classify(batch, model, control));
+            assertEquals(1, ledger.evidence(id).size());
+            assertEquals(2, db.queryForObject("SELECT COUNT(*) FROM agent_companion_batch WHERE goal_id=? AND committed", Integer.class, goal.toString()));
+            assertEquals(40, db.queryForObject("SELECT SUM(charged_tokens) FROM agent_companion_batch WHERE goal_id=?", Integer.class, goal.toString()));
+            verify(model, times(4)).infer(anyString(), anyMap(), any());
+        } finally {
+            db.update("DELETE FROM agent_companion_evidence WHERE goal_id=?", goal.toString());
+            db.update("DELETE FROM agent_companion_finding WHERE goal_id=?", goal.toString());
+            db.update("DELETE FROM agent_companion_batch WHERE goal_id=?", goal.toString());
+        }
+    }
+
     @Test void companionLedgerRejectsStaleEvidence() {
         UUID goal = UUID.randomUUID(), finding = UUID.randomUUID();
         var ledger = new MysqlCompanionLedger(source, owner, goal);
@@ -36,9 +97,14 @@ class MysqlStorageIntegrationTest {
         var bullet = new MysqlCompanionLedger.Key(danmaku, 1001, 1, 1);
         String viewer = "a".repeat(64);
         try {
+            db.update("""
+                    INSERT INTO agent_companion_finding (tenant_id,owner_user_id,goal_id,finding_id,title)
+                    VALUES (?,?,?,?,?)
+                    """, owner.tenantId(), owner.userId(), goal.toString(), finding.toString(), "volume");
             for (var key : List.of(first, second, bullet)) {
                 Long position = key.equals(bullet) ? 1200L : null;
                 ledger.observe(key, viewer, position);
+                assertFalse(ledger.assign(key, UUID.randomUUID()));
                 assertTrue(ledger.assign(key, finding));
                 ledger.observe(key, viewer, position);
                 assertFalse(ledger.assign(key, UUID.randomUUID()));
@@ -65,6 +131,7 @@ class MysqlStorageIntegrationTest {
             assertEquals(Map.of(comment, 2), ledger.viewers(finding));
         } finally {
             db.update("DELETE FROM agent_companion_evidence WHERE tenant_id=? AND goal_id=?", owner.tenantId(), goal.toString());
+            db.update("DELETE FROM agent_companion_finding WHERE tenant_id=? AND goal_id=?", owner.tenantId(), goal.toString());
         }
     }
 
