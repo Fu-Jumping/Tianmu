@@ -149,6 +149,7 @@ public final class MysqlCompanionLedger {
         tx.executeWithoutResult(status -> {
             control.checkpoint();
             check.run();
+            String[] signals = new String[keys.size()];
             UUID[] links = new UUID[keys.size()];
             for (var group : groups) {
                 UUID id = group.prior();
@@ -164,15 +165,18 @@ public final class MysqlCompanionLedger {
                         """, Long.class, owner.tenantId(), owner.userId(), goal.toString(), id.toString()).isEmpty()) {
                     throw new ConcurrentModificationException("Finding lost its evidence");
                 }
-                for (int index : group.ids()) links[index] = id;
+                for (int index : group.ids()) {
+                    links[index] = id;
+                    signals[index] = group.signal().name();
+                }
             }
             for (int i = 0; i < keys.size(); i++) {
                 Key key = keys.get(i);
                 if (db.update("""
-                        UPDATE agent_companion_evidence SET finding_id=?,batch_id=?
+                        UPDATE agent_companion_evidence SET finding_id=?,batch_id=?,signal_kind=?
                         WHERE tenant_id=? AND owner_user_id=? AND goal_id=? AND source=? AND video_id=?
                         AND feedback_id=? AND revision=? AND viewer_hash IS NOT NULL AND finding_id IS NULL AND batch_id IS NULL
-                        """, Objects.toString(links[i], null), batch.toString(), owner.tenantId(), owner.userId(),
+                        """, Objects.toString(links[i], null), batch.toString(), signals[i], owner.tenantId(), owner.userId(),
                         goal.toString(), key.source().name(), key.video(), key.feedback(), key.revision()) != 1)
                     throw new ConcurrentModificationException("Stale evidence");
             }

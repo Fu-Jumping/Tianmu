@@ -71,7 +71,7 @@ class MysqlStorageIntegrationTest {
             var queue = new MysqlCompanionSchedule(source);
             var scheduled = new MysqlCompanionSchedule.Goal(goal,1,1001,owner.tenantId(),owner.userId());
             var answer = mapper.readTree("""
-                    {"groups":[{"title":"volume","prior":null,"ids":[1]}],"skip":[]}
+                    {"groups":[{"title":"volume","signal":"NORMAL","prior":null,"ids":[1]}],"skip":[]}
                     """);
             when(client.completeStructuredOnce(anyString(),anyList(),anyInt(),anyInt(),any()))
                     .thenAnswer(c -> { queue.set(scheduled,false); return answer; }).thenReturn(answer);
@@ -108,7 +108,7 @@ class MysqlStorageIntegrationTest {
         var late = new MysqlCompanionChecks.Row(1,"quiet",null,null,"b".repeat(64));
         when(model.name()).thenReturn("fixture");
         var result = mapper.readTree("""
-                {"groups":[{"title":"audio","prior":null,"ids":[1]}],"skip":[]}
+                {"groups":[{"title":"audio","signal":"NORMAL","prior":null,"ids":[1]}],"skip":[]}
                 """);
         when(model.infer(anyString(),anyMap(),any())).thenReturn(result);
         when(reader.page(comment,0)).thenReturn(List.of(row));
@@ -168,10 +168,10 @@ class MysqlStorageIntegrationTest {
         batch.put(next, new CompanionClassifier.Item("cannot hear", null));
         batch.put(noise, new CompanionClassifier.Item("thanks", null));
         var create = mapper.readTree("""
-                {"groups":[{"title":"volume","prior":null,"ids":[1]}],"skip":[]}
+                {"groups":[{"title":"volume","signal":"NORMAL","prior":null,"ids":[1]}],"skip":[]}
                 """);
         var extend = mapper.readTree("""
-                {"groups":[{"title":"quiet","prior":"F1","ids":[1]}],"skip":[2]}
+                {"groups":[{"title":"quiet","signal":"NORMAL","prior":"F1","ids":[1]}],"skip":[2]}
                 """);
         var usage = mapper.readTree("""
                 {"usage":{"prompt_tokens":30,"completion_tokens":10}}
