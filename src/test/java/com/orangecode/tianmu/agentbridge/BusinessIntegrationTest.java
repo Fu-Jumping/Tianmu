@@ -21,6 +21,37 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @EnabledIfEnvironmentVariable(named="BUSINESS_IT", matches="true")
 class BusinessIntegrationTest {
+    @Test void companionGrantIsOwnedVersionedAndRevocable() throws Exception {
+        var user = org.mockito.Mockito.mock(com.orangecode.tianmu.application.CurrentUser.class);
+        org.mockito.Mockito.when(user.requireUserId()).thenReturn(881L);
+        String secret = UUID.randomUUID().toString();
+        var api = new CompanionController(db,user,new BridgeProperties("tianmu",Set.of("normal"),"Asia/Shanghai",2),secret);
+        assertThrows(BridgeException.class, () -> api.create(new CompanionController.Create(1002,true)));
+        assertThrows(BridgeException.class, () -> api.create(new CompanionController.Create(1001,false)));
+        var id = api.create(new CompanionController.Create(1001,true));
+        var page = new CompanionController.Page(id,1,"COMMENT",0);
+        try {
+            db.update("INSERT INTO comment(comment_id,video_id,user_id,content,create_time) VALUES(990001,1001,882,'fixture',NOW())");
+            assertThrows(BridgeException.class, () -> api.page(null,page));
+            var rows = api.page(secret,page).getBody();
+            assertTrue(rows.stream().anyMatch(r -> r.id().equals("990001") && r.viewer().length()==64));
+            org.mockito.Mockito.when(user.requireUserId()).thenReturn(882L);
+            assertTrue(api.list().stream().noneMatch(g -> g.id().equals(id)));
+            assertThrows(BridgeException.class, () -> api.change(id,new CompanionController.Change(1,"PAUSED")));
+            org.mockito.Mockito.when(user.requireUserId()).thenReturn(881L);
+            api.change(id,new CompanionController.Change(1,"PAUSED"));
+            assertThrows(BridgeException.class, () -> api.page(secret,page));
+            api.change(id,new CompanionController.Change(2,"ACTIVE"));
+            assertThrows(BridgeException.class, () -> api.page(secret,page));
+            api.page(secret,new CompanionController.Page(id,3,"DANMAKU",0));
+            api.change(id,new CompanionController.Change(3,"REVOKED"));
+            assertThrows(BridgeException.class, () -> api.change(id,new CompanionController.Change(4,"ACTIVE")));
+            assertThrows(BridgeException.class, () -> api.page(secret,new CompanionController.Page(id,4,"COMMENT",0)));
+        } finally {
+            db.update("DELETE FROM comment WHERE comment_id=990001");
+            db.update("DELETE FROM companion_goal WHERE goal_id=?",id.toString());
+        }
+    }
     @Test void pageAndOwnedSearchReturnTheSamePublicationInstant() {
         var published = start().plusSeconds(52_325);
         db.update("UPDATE video SET title='publication fixture',create_time=? WHERE video_id=1001",
