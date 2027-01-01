@@ -47,7 +47,7 @@ class CommentWatchHttpIntegrationTest {
         CommentServiceImpl.class, VideoStatsServiceImpl.class, UserServiceImpl.class, VideoLookup.class,
         CurrentUser.class, SessionAuthentication.class, JWTInterceptor.class, WebConfig.class,
         com.orangecode.tianmu.config.CorsConfig.class, com.orangecode.tianmu.config.JsonConfig.class,
-        VideoController.class, CreatorWorkspace.class, GlobalExceptionHandler.class})
+        VideoController.class, com.orangecode.tianmu.controller.CreatorWorkspaceController.class, CreatorWorkspace.class, GlobalExceptionHandler.class})
     static class Config {
         @Bean UserStatsService userStats() { return mock(UserStatsService.class); }
         @Bean FollowService follows() { return mock(FollowService.class); }
@@ -176,6 +176,8 @@ class CommentWatchHttpIntegrationTest {
             .andExpect(status().isOk())
             .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
                 .string("Access-Control-Allow-Credentials", "true"));
+        mvc.perform(patch("/creator/videos/10").contentType("application/json").content("{}"))
+            .andExpect(status().isUnauthorized());
         mvc.perform(get("/creator/comment-watch/config").header("Authorization", author))
             .andExpect(status().isOk())
             .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header().string("Cache-Control", "no-store"))
