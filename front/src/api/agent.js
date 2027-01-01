@@ -160,9 +160,9 @@ export async function getCreatorDraft(id, signal) {
   const body = await response.text()
   return body ? JSON.parse(body) : null
 }
-export async function confirmCreatorDraft(id, items, signal) {
+export async function confirmCreatorDraft(id, items, signal, videoId, version) {
   return (await request(`${runPath(id)}/creator-draft/confirm`, {
-    method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items }),
+    method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items, videoId, version }),
   })).json()
 }
 export async function cancelAgentRun(id, signal) {

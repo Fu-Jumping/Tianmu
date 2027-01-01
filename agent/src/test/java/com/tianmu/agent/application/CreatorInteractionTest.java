@@ -64,7 +64,7 @@ class CreatorInteractionTest {
             verifyNoInteractions(publications);
             mvc.perform(get("/api/agent/runs/"+run.id+"/creator-draft").header("Authorization","Bearer demo-bob")).andExpect(status().isNotFound());
             String path = "/api/agent/runs/"+run.id+"/creator-draft/confirm";
-            String body = json.writeValueAsString(Map.of("items",draft.items()));
+            String body = json.writeValueAsString(Map.of("videoId",draft.videoId(),"version",draft.version(),"items",draft.items()));
             mvc.perform(post(path).contentType("application/json").content(body)).andExpect(status().isUnauthorized());
             for (int repeat=0; repeat<2; repeat++) mvc.perform(post(path).header("Authorization","Bearer demo-alice").contentType("application/json").content(body)).andExpect(status().isOk()).andExpect(jsonPath("$.state").value("PUBLISHED"));
             verify(publications,times(1)).publish(any(),any());

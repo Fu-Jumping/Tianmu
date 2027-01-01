@@ -101,11 +101,17 @@ final class RemoteBusinessAdapter implements com.tianmu.agent.video.content.Cont
     private final HttpClient http;
     private final BusinessCredentials credentials = new BusinessCredentials();
     @Override public void publish(com.tianmu.agent.interaction.CreatorDraft draft, AccessScope scope) {
+        if (!publication(draft,scope,"")) throw new AgentException("PUBLICATION_UNAVAILABLE", "发送结果尚未确认。");
+    }
+    @Override public boolean published(com.tianmu.agent.interaction.CreatorDraft draft, AccessScope scope) {
+        return publication(draft,scope,"/status");
+    }
+    private boolean publication(com.tianmu.agent.interaction.CreatorDraft draft, AccessScope scope,String suffix) {
         if (!scope.videoIds().contains(Long.parseLong(draft.videoId())) || !scope.userId().equals(draft.userId())
                 || !scope.tenantId().equals(draft.tenantId())) throw new AgentException("FORBIDDEN", "Draft owner mismatch");
-        JsonNode response = request("POST", "/internal/agent/creator-publications", credentials.token(scope.authorizationRef()),
+        JsonNode response = request("POST", "/internal/agent/creator-publications"+suffix, credentials.token(scope.authorizationRef()),
                 Map.of("videoId",draft.videoId(),"kind",draft.kind(),"items",draft.items()),null);
-        if (!response.path("published").asBoolean(false)) throw new AgentException("PUBLICATION_UNAVAILABLE", "发送结果尚未确认，请重试确认状态。");
+        return response.path("published").asBoolean(false);
     }
     RemoteBusinessAdapter(BusinessProperties config, ObjectMapper json, ObjectProvider<ResourceScopeStore> repositories) {
         this.config = config; this.json = json.copy().enable(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
@@ -133,7 +139,7 @@ final class RemoteBusinessAdapter implements com.tianmu.agent.video.content.Cont
                 if (response.statusCode() == 403) throw new AgentException("FORBIDDEN", "Video is outside your current scope");
                 if (path.startsWith("/internal/agent/content-identity?") && response.statusCode()==409)
                     throw new AgentException("VIDEO_VERSION_CHANGED","Video changed while resolving read identity");
-                if (path.equals("/internal/agent/creator-publications") && Set.of(400,409,422).contains(response.statusCode())) {
+                if (path.startsWith("/internal/agent/creator-publications") && Set.of(400,409,422).contains(response.statusCode())) {
                     String code = json.readTree(response.body()).path("code").asText();
                     if (Set.of("INVALID_DRAFT","DRAFT_CONFLICT").contains(code)) throw new AgentException(code,"请检查草稿内容与时间。");
                 }

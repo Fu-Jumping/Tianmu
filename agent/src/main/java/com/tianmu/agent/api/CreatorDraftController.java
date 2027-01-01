@@ -11,7 +11,7 @@ import java.util.*;
 @RestController
 @RequestMapping("/api/agent/runs/{runId}/creator-draft")
 public final class CreatorDraftController {
-    public record Confirmation(List<CreatorDraft.Item> items) {}
+    public record Confirmation(String videoId, Long version, List<CreatorDraft.Item> items) {}
     private final IdentityPort identity;
     private final RunService runs;
     private final CreatorPublicationService service;
@@ -28,11 +28,11 @@ public final class CreatorDraftController {
     }
     @GetMapping
     public ResponseEntity<CreatorDraft> get(@PathVariable UUID runId, @RequestHeader(value="Authorization", required=false) String auth) {
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.owned(runId, access(runId, auth)));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.status(runId, access(runId, auth)));
     }
     @PostMapping("/confirm")
     public ResponseEntity<CreatorDraft> confirm(@PathVariable UUID runId, @RequestHeader(value="Authorization", required=false) String auth,
                                                @RequestBody Confirmation body) {
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.confirm(runId, body.items(), access(runId, auth)));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.confirm(runId, body.videoId(), body.version(), body.items(), access(runId, auth)));
     }
 }
