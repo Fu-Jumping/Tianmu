@@ -23,12 +23,21 @@ public class CreatorPublication {
     }
     @Transactional(rollbackFor=Exception.class)
     public void publish(BusinessAuthentication.Principal principal, Batch batch) {
+        process(principal,batch,false);
+    }
+
+    @Transactional(readOnly=true)
+    public boolean published(BusinessAuthentication.Principal principal, Batch batch) {
+        return process(principal,batch,true);
+    }
+
+    private boolean process(BusinessAuthentication.Principal principal, Batch batch, boolean lookup) {
         if (batch == null || batch.videoId() == null || !batch.videoId().matches("[1-9][0-9]{0,18}")
                 || batch.kind() == null || !Set.of("COMMENT","DANMAKU").contains(batch.kind())
                 || batch.items() == null || batch.items().isEmpty() || batch.items().size() > 10)
             throw new BridgeException("INVALID_DRAFT", 400);
         long video = positive(batch.videoId()), user = positive(principal.userId());
-        var rows = db.queryForList("SELECT duration FROM video WHERE video_id=? AND user_id=? AND is_delete=0 FOR UPDATE", video, user);
+        var rows = db.queryForList("SELECT duration FROM video WHERE video_id=? AND user_id=? AND is_delete=0"+(lookup ? "" : " FOR UPDATE"), video, user);
         if (rows.size() != 1) throw new BridgeException("FORBIDDEN", 403);
         double duration = ((Number)rows.get(0).get("duration")).doubleValue();
         Set<String> texts = new HashSet<>(), ids = new HashSet<>();
@@ -42,6 +51,19 @@ public class CreatorPublication {
                         || !Double.isFinite(duration) || item.playbackMs() >= duration * 1000))
                 throw new BridgeException("INVALID_DRAFT", 400);
             long id = positive(item.id());
+            if (lookup) {
+                boolean bullet = batch.kind().equals("DANMAKU");
+                String sql = bullet
+                        ? "SELECT content,playback_time FROM bullet WHERE bullet_id=? AND video_id=? AND user_id=?"
+                        : "SELECT content FROM comment WHERE comment_id=? AND video_id=? AND user_id=? AND COALESCE(parent_comment_id,0)=0";
+                var saved = db.queryForList(sql,id,video,user);
+                if (saved.isEmpty()) return false;
+                var row = saved.get(0);
+                if (!item.text().equals(row.get("content")) || bullet &&
+                        Double.compare(((Number)row.get("playback_time")).doubleValue(),item.playbackMs()/1000.0)!=0)
+                    throw new BridgeException("DRAFT_CONFLICT",409);
+                continue;
+            }
             if (batch.kind().equals("DANMAKU")) {
                 SendBulletRequest event = new SendBulletRequest();
                 event.setBulletId(id); event.setVideoId(video); event.setUserId(user); event.setContent(item.text());
@@ -62,6 +84,7 @@ public class CreatorPublication {
                 comments.createAuthorComment(request, id);
             }
         }
+        return true;
     }
     private static long positive(String value) {
         try { long id = Long.parseLong(value); if (id > 0) return id; } catch (Exception ignored) {}
