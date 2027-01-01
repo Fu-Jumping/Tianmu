@@ -230,8 +230,20 @@ class MysqlStorageIntegrationTest {
             db.update("UPDATE agent_companion_event SET available_at=UTC_TIMESTAMP()-INTERVAL 1 MINUTE WHERE goal_id=?",id);
             var fresh = queue.claim().orElseThrow();
             assertThrows(ConcurrentModificationException.class,()->queue.complete(old));
-            queue.complete(fresh);
-            assertTrue(queue.claim().isEmpty());
+            var transaction = new org.springframework.transaction.support.TransactionTemplate(
+                    new org.springframework.jdbc.datasource.DataSourceTransactionManager(source));
+            assertThrows(IllegalStateException.class,()->transaction.executeWithoutResult(status -> {
+                queue.complete(fresh);
+                throw new IllegalStateException("interrupted before commit");
+            }));
+            var restarted = new MysqlCompanionSchedule(source);
+            restarted.renew(fresh);
+            db.update("UPDATE agent_companion_event SET available_at=UTC_TIMESTAMP()-INTERVAL 1 MINUTE WHERE goal_id=?",id);
+            var recovered = restarted.claim().orElseThrow();
+            assertNotEquals(fresh.request(),recovered.request());
+            assertThrows(ConcurrentModificationException.class,()->queue.complete(fresh));
+            restarted.complete(recovered);
+            assertTrue(new MysqlCompanionSchedule(source).claim().isEmpty());
             db.update("UPDATE agent_companion_timer SET next_due=UTC_TIMESTAMP() WHERE goal_id=?",id);
             queue.enqueue();
             for (int i=0;i<4;i++) {
