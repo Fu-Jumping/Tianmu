@@ -32,13 +32,18 @@ class MysqlStorageIntegrationTest {
         String service = UUID.randomUUID().toString();
         UUID goal = UUID.randomUUID();
         var requests = new java.util.concurrent.atomic.AtomicInteger();
+        var offline = new java.util.concurrent.atomic.AtomicBoolean();
         server.createContext("/api/", exchange -> {
             boolean page = exchange.getRequestURI().getPath().equals("/api/internal/agent/companion/page");
             var headers = exchange.getRequestHeaders();
             boolean ok = page ? service.equals(headers.getFirst("X-Companion-Token")) && headers.getFirst("Authorization")==null
                     : "Bearer creator".equals(headers.getFirst("Authorization")) && headers.getFirst("X-Companion-Token")==null;
             if (page) requests.incrementAndGet();
-            byte[] body = mapper.writeValueAsBytes(page ? List.of() : List.of(Map.of("id",goal,"version",1,"video","1001","state","ACTIVE")));
+            if (offline.get() && !page) ok = false;
+            var data = page ? mapper.readTree(exchange.getRequestBody()) : null;
+            boolean sample = page && offline.get() && data.path("after").asLong()==0 && "COMMENT".equals(data.path("source").asText());
+            byte[] body = mapper.writeValueAsBytes(sample ? List.of(new MysqlCompanionChecks.Row(1,"low volume",null,null,"a".repeat(64)))
+                    : page ? List.of() : List.of(Map.of("id",goal,"version",1,"video","1001","state","ACTIVE")));
             exchange.sendResponseHeaders(ok ? 200 : 403,body.length);
             try(var out = exchange.getResponseBody()) { out.write(body); }
         });
@@ -51,15 +56,44 @@ class MysqlStorageIntegrationTest {
             var provider = mock(com.tianmu.agent.model.deepseek.DeepSeekProperties.class);
             when(provider.baseUrl()).thenReturn(java.net.URI.create("https://api.deepseek.com"));
             var client = mock(com.tianmu.agent.model.deepseek.DeepSeekClient.class);
-            var api = new com.tianmu.agent.api.CompanionCheckController(
-                    new com.tianmu.agent.application.CompanionCheckService(identity,source,business,provider,client,mapper,service));
+            when(provider.analysisModel()).thenReturn("fixture");
+            var app = new com.tianmu.agent.application.CompanionCheckService(identity,source,business,provider,client,mapper,service);
+            var api = new com.tianmu.agent.api.CompanionCheckController(app);
             assertThrows(AgentException.class,()->api.check(UUID.randomUUID(),1,UUID.randomUUID(),"Bearer creator"));
             assertThrows(AgentException.class,()->api.check(goal,2,UUID.randomUUID(),"Bearer creator"));
             api.check(goal,1,UUID.randomUUID(),"Bearer creator");
             assertEquals(2,requests.get());
             assertEquals(Map.of(),api.summary(goal,1,"Bearer creator").get("findings"));
             verifyNoInteractions(client);
-        } finally { server.stop(0); }
+            assertThrows(AgentException.class,()->api.schedule(goal,1,true,"Bearer creator"));
+            org.springframework.test.util.ReflectionTestUtils.setField(app,"backgroundEnabled",true);
+            assertEquals("ACTIVE",api.schedule(goal,1,true,"Bearer creator").get("state"));
+            var queue = new MysqlCompanionSchedule(source);
+            var scheduled = new MysqlCompanionSchedule.Goal(goal,1,1001,owner.tenantId(),owner.userId());
+            var answer = mapper.readTree("""
+                    {"groups":[{"title":"volume","prior":null,"ids":[1]}],"skip":[]}
+                    """);
+            when(client.completeStructuredOnce(anyString(),anyList(),anyInt(),anyInt(),any()))
+                    .thenAnswer(c -> { queue.set(scheduled,false); return answer; }).thenReturn(answer);
+            offline.set(true);
+            clearInvocations(identity);
+            assertThrows(ConcurrentModificationException.class,()->app.poll(new CancellationToken()));
+            var ledger = new MysqlCompanionLedger(source,owner,goal);
+            assertTrue(ledger.findings().isEmpty());
+            queue.set(scheduled,true);
+            app.poll(new CancellationToken());
+            assertEquals(1,ledger.findings().size());
+            assertTrue(queue.claim().isEmpty());
+            app.poll(new CancellationToken());
+            verify(client,times(2)).completeStructuredOnce(anyString(),anyList(),anyInt(),anyInt(),any());
+            verifyNoInteractions(identity);
+            var stopped = new CancellationToken();
+            stopped.cancel(StopReason.SHUTDOWN);
+            assertThrows(AgentException.class,()->app.poll(stopped));
+        } finally {
+            db.update("DELETE FROM agent_companion_timer WHERE goal_id=?",goal.toString());
+            server.stop(0);
+        }
     }
 
     @Test void companionManualChecksRecoverAndRespectRevocation() throws Exception {
@@ -178,6 +212,82 @@ class MysqlStorageIntegrationTest {
             db.update("DELETE FROM agent_companion_finding WHERE goal_id=?", goal.toString());
             db.update("DELETE FROM agent_companion_batch WHERE goal_id=?", goal.toString());
         }
+    }
+
+    @Test void companionTimerCoalescesAndFencesExpiredWorkers() {
+        var queue = new MysqlCompanionSchedule(source);
+        var goal = new MysqlCompanionSchedule.Goal(UUID.randomUUID(),1,1001,owner.tenantId(),owner.userId());
+        String id = goal.id().toString();
+        try {
+            assertEquals(MysqlCompanionSchedule.State.OFF,queue.state(goal));
+            queue.set(goal,true);
+            queue.enqueue();
+            db.update("UPDATE agent_companion_timer SET next_due=UTC_TIMESTAMP()-INTERVAL 1 DAY WHERE goal_id=?",id);
+            queue.enqueue();
+            var old = queue.claim().orElseThrow();
+            assertTrue(queue.claim().isEmpty());
+            queue.renew(old);
+            db.update("UPDATE agent_companion_event SET available_at=UTC_TIMESTAMP()-INTERVAL 1 MINUTE WHERE goal_id=?",id);
+            var fresh = queue.claim().orElseThrow();
+            assertThrows(ConcurrentModificationException.class,()->queue.complete(old));
+            queue.complete(fresh);
+            assertTrue(queue.claim().isEmpty());
+            db.update("UPDATE agent_companion_timer SET next_due=UTC_TIMESTAMP() WHERE goal_id=?",id);
+            queue.enqueue();
+            for (int i=0;i<4;i++) {
+                db.update("UPDATE agent_companion_event SET available_at=UTC_TIMESTAMP() WHERE goal_id=?",id);
+                queue.retry(queue.claim().orElseThrow(),false);
+            }
+            assertEquals(MysqlCompanionSchedule.State.PAUSED,queue.state(goal));
+            queue.set(goal,true);
+            queue.enqueue();
+            var pending = queue.claim().orElseThrow();
+            var revised = new MysqlCompanionSchedule.Goal(goal.id(),2,1001,owner.tenantId(),owner.userId());
+            queue.set(revised,true);
+            assertThrows(ConcurrentModificationException.class,()->queue.renew(pending));
+            assertThrows(ConcurrentModificationException.class,()->queue.set(goal,false));
+            queue.enqueue();
+            var revisedJob = queue.claim().orElseThrow();
+            queue.set(revised,false);
+            assertThrows(ConcurrentModificationException.class,()->queue.complete(revisedJob));
+            assertTrue(queue.claim().isEmpty());
+        } finally {
+            db.update("DELETE FROM agent_companion_timer WHERE goal_id=?",id);
+        }
+    }
+
+    @Test void companionBackgroundReservesLastDailyCallAndSharesManualAdmission() throws Exception {
+        var goal = UUID.randomUUID();
+        var reader = mock(MysqlCompanionChecks.Reader.class);
+        var model = mock(CompanionClassifier.Model.class);
+        var checks = new MysqlCompanionChecks(source,owner,goal,1001,reader);
+        var control = new CallControl(Instant.now().plusSeconds(60),new CancellationToken());
+        var comment = FeedbackAnalysis.Source.COMMENT;
+        var response = mapper.readTree("""
+                {"groups":[],"skip":[1]}
+                """);
+        when(model.name()).thenReturn("fixture");
+        when(reader.background()).thenReturn(true);
+        when(model.infer(anyString(),anyMap(),any())).thenAnswer(call -> {
+            assertThrows(MysqlCompanionChecks.Busy.class,()->checks.run(UUID.randomUUID(),1,model,control));
+            throw new IllegalArgumentException("bad response");
+        }).thenReturn(response);
+        for (int i=0;i<6;i++) {
+            when(reader.page(comment,0)).thenReturn(List.of(new MysqlCompanionChecks.Row(1,"quiet"+i,null,null,"d".repeat(64))));
+            if (i==0) assertThrows(IllegalArgumentException.class,()->checks.run(UUID.randomUUID(),1,model,control));
+            else checks.run(UUID.randomUUID(),1,model,control);
+        }
+        when(reader.page(comment,0)).thenReturn(List.of(new MysqlCompanionChecks.Row(1,"new",null,null,"d".repeat(64))));
+        checks.run(UUID.randomUUID(),1,model,control);
+        assertEquals("AUTO_LIMIT",checks.activity().get(0).outcome());
+        verify(model,times(6)).infer(anyString(),anyMap(),any());
+        when(reader.background()).thenReturn(false);
+        checks.run(UUID.randomUUID(),1,model,control);
+        assertEquals("DONE",checks.activity().get(0).outcome());
+        when(reader.page(comment,0)).thenReturn(List.of(new MysqlCompanionChecks.Row(1,"updated",null,null,"d".repeat(64))));
+        checks.run(UUID.randomUUID(),1,model,control);
+        assertEquals("DEFERRED",checks.activity().get(0).outcome());
+        verify(model,times(7)).infer(anyString(),anyMap(),any());
     }
 
     @Test void companionLedgerRejectsStaleEvidence() {

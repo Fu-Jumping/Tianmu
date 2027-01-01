@@ -29,7 +29,11 @@ public final class MysqlCompanionChecks {
     public interface Reader {
         void verify();
         List<Row> page(Source source, long after);
+        default void fence() {}
+        default void complete() {}
+        default boolean background() { return false; }
     }
+    public static final class Busy extends ConcurrentModificationException {}
     public record Activity(String started, String outcome, int scanned, int pending) {}
     public record Quote(Source source, String text, Long playbackMs) {}
     public record Detail(List<Quote> quotes, int comments, int danmaku, boolean incomplete) {}
@@ -101,6 +105,7 @@ public final class MysqlCompanionChecks {
     }
 
     private void lock(String request) {
+        reader.fence();
         if (db.queryForList("SELECT running FROM agent_companion_scan" + SCOPE +
                 "AND running=? AND deadline>UTC_TIMESTAMP(6) FOR UPDATE",String.class,tenant,user,goal,request).isEmpty())
             throw new ConcurrentModificationException("Check expired");
@@ -114,7 +119,7 @@ public final class MysqlCompanionChecks {
                     Integer.class,tenant,user,goal,request)>0) return false;
             if (db.update("UPDATE agent_companion_scan SET running=?,deadline=UTC_TIMESTAMP(6)+INTERVAL 2 MINUTE"+SCOPE+
                     "AND (running IS NULL OR deadline<=UTC_TIMESTAMP(6))",request,tenant,user,goal)!=1)
-                throw new ConcurrentModificationException("Check running");
+                throw new Busy();
             db.update("UPDATE agent_companion_check SET outcome='FAILED'"+SCOPE+"AND outcome='RUNNING'",tenant,user,goal);
             db.update("INSERT INTO agent_companion_check(tenant_id,owner_user_id,goal_id,request_id,goal_version,started_at,outcome) "+
                     "VALUES(?,?,?,?,?,UTC_TIMESTAMP(6),'RUNNING')",tenant,user,goal,request,version);
@@ -150,11 +155,15 @@ public final class MysqlCompanionChecks {
                 int calls = db.queryForObject("SELECT COUNT(*) FROM agent_companion_batch"+SCOPE+
                         "AND created_at>=UTC_DATE()",Integer.class,tenant,user,goal);
                 if (calls>=7) outcome="DEFERRED";
+                else if (reader.background() && calls>=6) outcome="AUTO_LIMIT";
                 else {
                     var batch = new LinkedHashMap<Key,CompanionClassifier.Item>();
                     pending.entrySet().stream().limit(CompanionClassifier.MAX_ITEMS).forEach(e -> batch.put(e.getKey(),e.getValue()));
                     reader.verify();
-                    ledger.classify(batch,model,control,() -> {
+                    int remaining = pending.size()-batch.size();
+                    int count = scanned;
+                    String result = more || remaining>0 ? "MORE" : "DONE";
+                    if (!ledger.classify(batch,model,control,() -> {
                         reader.verify();
                         for (Source source : Source.values()) {
                             var ids = batch.keySet().stream().filter(k -> k.source()==source).map(Key::feedback).toList();
@@ -164,10 +173,10 @@ public final class MysqlCompanionChecks {
                                 if (ids.contains(row.id()) && !current.contains(row))
                                     throw new ConcurrentModificationException("Feedback changed during inference");
                         }
-                        lock(request);
-                    });
-                    batch.keySet().forEach(pending::remove);
-                    if (!pending.isEmpty()) outcome="MORE";
+                        // Joins the ledger transaction. A stale link also rolls back event acknowledgement.
+                        finish(request,result,count,remaining);
+                    })) throw new ConcurrentModificationException("Batch no longer pending");
+                    return;
                 }
             }
             reader.verify();
@@ -180,6 +189,10 @@ public final class MysqlCompanionChecks {
 
     private void finish(String request,String outcome,int scanned,int pending) {
         tx.executeWithoutResult(s -> {
+            if (!"FAILED".equals(outcome)) {
+                lock(request);
+                reader.complete();
+            }
             if (db.update("UPDATE agent_companion_scan SET running=NULL,deadline=NULL"+SCOPE+"AND running=?",
                     tenant,user,goal,request)==1)
                 db.update("UPDATE agent_companion_check SET outcome=?,scanned=?,pending=?"+SCOPE+"AND request_id=?",
