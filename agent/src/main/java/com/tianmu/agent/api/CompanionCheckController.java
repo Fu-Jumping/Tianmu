@@ -23,6 +23,18 @@ public record CompanionCheckController(CompanionCheckService service) {
         return Map.of("state",service.automatic(id,version,auth,enabled));
     }
 
+    @PostMapping("/inbox")
+    public Object inbox(@PathVariable UUID id,@RequestParam long version,@RequestHeader("Authorization") String auth) {
+        return service.inbox(id,version,auth);
+    }
+
+    @PostMapping("/inbox/{finding}")
+    public void respond(@PathVariable UUID id,@PathVariable UUID finding,@RequestParam long version,
+                        @RequestParam(required=false) String response,
+                        @RequestParam(defaultValue="0") long seen,@RequestHeader("Authorization") String auth) {
+        service.respond(id,version,auth,finding,response,seen);
+    }
+
     @PostMapping("/checks")
     public void check(@PathVariable UUID id, @RequestParam long version, @RequestParam UUID request,
                       @RequestHeader("Authorization") String auth) {
