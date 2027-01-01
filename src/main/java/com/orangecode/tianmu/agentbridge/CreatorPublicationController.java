@@ -20,6 +20,11 @@ public final class CreatorPublicationController {
         publications.publish(authentication.authenticate(auth), body);
         return Map.of("published",true);
     }
+    @PostMapping("/status")
+    public Map<String,Boolean> status(@RequestHeader(value="Authorization",required=false) String auth,
+                                      @RequestBody CreatorPublication.Batch body) {
+        return Map.of("published",publications.published(authentication.authenticate(auth),body));
+    }
     @ExceptionHandler(BridgeException.class)
     public ResponseEntity<Map<String,String>> failure(BridgeException error) {
         return ResponseEntity.status(error.status()).body(Map.of("code",error.code()));

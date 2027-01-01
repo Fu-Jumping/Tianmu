@@ -56,8 +56,8 @@ public final class PreparationContextResolver {
                 if (end > 0 && Character.isHighSurrogate(title.charAt(end - 1))) end--;
                 Long position = page.playbackMs();
                 page = new RequestContext(page.videoId(), title.substring(0, end),
-                        position != null && position < metadata.durationMs() ? position : null, page.sourceVersion());
-            } else page = new RequestContext(page.videoId(), "", page.playbackMs(), page.sourceVersion());
+                        position != null && position < metadata.durationMs() ? position : null, page.sourceVersion(),page.viewerInput());
+            } else page = new RequestContext(page.videoId(), "", page.playbackMs(), page.sourceVersion(),page.viewerInput());
         }
         if (explicitId != null && pages != null && input.owner().readableVideoIds().contains(explicitId)
                 && (page == null || !Long.toString(explicitId).equals(page.videoId()))) {
@@ -161,8 +161,8 @@ public final class PreparationContextResolver {
                 var metadata=pages.page(Long.parseLong(page.videoId()),input.owner());controls.get().checkpoint();
                 if(metadata==null || !page.videoId().equals(metadata.videoId()))throw new AgentException("BUSINESS_UNAVAILABLE","Invalid page metadata");
                 videoDurationMs=metadata.durationMs();
-                page=new RequestContext(page.videoId(),metadata.title(),page.playbackMs()!=null && page.playbackMs()<metadata.durationMs()?page.playbackMs():null,page.sourceVersion());
-            } else page=new RequestContext(page.videoId(),"",page.playbackMs(),page.sourceVersion());
+                page=new RequestContext(page.videoId(),metadata.title(),page.playbackMs()!=null && page.playbackMs()<metadata.durationMs()?page.playbackMs():null,page.sourceVersion(),page.viewerInput());
+            } else page=new RequestContext(page.videoId(),"",page.playbackMs(),page.sourceVersion(),page.viewerInput());
         }
         if(ClarificationInputs.isReport(input.query()) && !com.tianmu.agent.preparation.AudienceReportTask.isImpureOrNonReport(input.query())){
             try{TaskTimeText.normalize(input.query(),input.businessDate());}

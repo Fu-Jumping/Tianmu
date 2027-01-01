@@ -276,7 +276,7 @@ HTTP / SSE、存储、Trace 和模型适配的详细契约分别保存在本模�
 
 `smart-comment`、`smart-danmaku` 两个 Skill 共用 `analyze_video_content` ；草稿分别使用 `prepare_comment_draft`、`prepare_danmaku_draft`。任务由代码分流为 `creator.draft`，固定视频、类型和用户指定片段；先复用视频分析缓存，再一次生成原生对象数组，避免嵌套 JSON 字符串。默认评论 3 条、弹幕 5 条，每批最多 10 条。工具保存草稿并直接交付预览，不再调用模型总结，也不发送内容。
 
-作者可在对话卡片中编辑、勾选条目，点击一次“确认发送”即发布。发送仅经过 `POST /api/agent/runs/{runId}/creator-draft/confirm`，不暴露为 Harness 工具；服务端重验登录身份、任务所有者和当前视频归属。确认后冻结具体内容与时间点；网络超时保留待确认状态，只允许使用相同内容重试。
+作者可在对话卡片中编辑、勾选条目，核对视频编号、版本和编辑后的内容再确认发布。发送仅经过 `POST /api/agent/runs/{runId}/creator-draft/confirm`，不暴露为 Harness 工具；服务端重验登录身份、任务所有者和当前视频归属。确认后冻结具体内容与时间点；确认请求必须携带 videoId、version 和 items。网络超时保留待确认状态，查询草稿时只通过业务端 /internal/agent/creator-publications/status 逐条比对已保存内容，不重发。查不到时保持冻结。明确拒绝后版本递增，重新读取并确认。旧客户端需升级后才能确认。
 
 草稿由 Agent 的 V6 迁移保存至专用表，随会话删除和过期任务清理；内存模式仅供开发。业务侧确认接口复用现有 `CommentService`、`BulletIngestionService`，以作者本人身份发送，以稳定记录 ID 防重。整个批次在同一事务内完成，失败回滚。普通报告和评论分析保持只读。
 

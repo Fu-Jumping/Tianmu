@@ -27,6 +27,7 @@
           <span>{{ opened === id ? '收起' : '查看依据' }}</span>
         </button>
         <div v-if="opened === id" class="quotes" aria-live="polite">
+          <p v-if="item.note">修改项 · {{ item.note }}</p>
           <p v-if="detailError" role="alert">原话暂时无法核对，请重新展开。</p>
           <p v-else-if="!detail">正在核对原话…</p>
           <template v-else>
@@ -42,14 +43,29 @@
                 {{ quote.text }}
               </blockquote>
               <router-link :to="'/video/' + goal.video">回看视频</router-link>
-              <div v-if="item.response" class="actions">
+              <div v-if="item.response && !working" class="actions">
                 <template v-if="item.response === 'OPEN'">
+                  <el-button size="small" type="primary" :aria-expanded="handling" @click="handling = !handling">处理</el-button>
                   <el-button size="small" @click="respond(id, 'DONE')">已处理</el-button>
                   <el-button size="small" @click="respond(id, 'INACCURATE')">不准确</el-button>
                   <el-button size="small" @click="respond(id, 'MUTED')">别再提醒</el-button>
                 </template>
                 <el-button v-else size="small" @click="respond(id, 'OPEN')">恢复待办</el-button>
               </div>
+              <form v-if="handling && item.response === 'OPEN'" @submit.prevent="handle(id)">
+                <select v-model="action" :disabled="working" aria-label="处理方式" @change="requestId = ''">
+                  <option value="CHECK">查证原因</option>
+                  <option value="NOTE">只记修改项</option>
+                  <option value="COMMENT">起草作者评论</option>
+                  <option value="DANMAKU">起草作者弹幕</option>
+                </select>
+                <textarea v-if="action === 'NOTE'" v-model.trim="note" rows="2" maxlength="500" required aria-label="修改项" placeholder="下次要改什么？" />
+                <p v-else>将问题和最多 3 条原话存入独立对话并交给模型核对。不会自动发布。</p>
+                <el-button native-type="submit" type="primary" size="small" :loading="working" :disabled="action === 'NOTE' && !note">
+                  {{ action === 'NOTE' ? '保存修改项' : '进入助手' }}
+                </el-button>
+                <p v-if="actionError" role="alert">{{ actionError }}</p>
+              </form>
             </template>
           </template>
         </div>
@@ -67,12 +83,15 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { companionCheck, companionInbox } from '@/api/agent'
+import { useRouter } from 'vue-router'
+import { companionCheck, companionInbox, handleFinding } from '@/api/agent'
 
 const props = defineProps({ goal: { type: Object, required: true }, showTitle: Boolean })
 const labels = { AUTO_LIMIT: '自动检查额度已用完，仍可手动检查', FAILED: '检查失败，请重试', RUNNING: '检查尚未确认完成', MORE: '还有反馈待核对', DEFERRED: '今日模型额度已用完，次日可继续', DONE: '本轮已完成' }
 const data = ref(null), detail = ref(null), opened = ref(''), detailError = ref(false)
 const busy = ref(false), retry = ref(''), error = ref('')
+const router = useRouter()
+const handling = ref(false), action = ref('CHECK'), requestId = ref(''), note = ref(''), actionError = ref(''), working = ref(false)
 const session = new AbortController()
 let lookup
 const responses = { DONE: '已处理', INACCURATE: '不准确', MUTED: '已静音' }
@@ -125,7 +144,29 @@ function respond(id, response) {
   showOthers.value = false
   load(false, id, response)
 }
+async function handle(id) {
+  if (working.value) return
+  working.value = true
+  actionError.value = ''
+  const { signal } = lookup
+  try {
+    requestId.value ||= crypto.randomUUID()
+    const runId = await handleFinding(props.goal, id, action.value, requestId.value, note.value, signal)
+    if (signal.aborted) return
+    if (runId) await router.push({ name: 'AgentWorkspace', query: { runId } })
+    else {
+      showOthers.value = true
+      await load(false)
+    }
+  } catch {
+    if (!signal.aborted) actionError.value = '处理结果未确认，请重试或刷新核对依据。'
+  } finally { working.value = false }
+}
 async function expand(id) {
+  handling.value = false
+  action.value = 'CHECK'
+  requestId.value = actionError.value = ''
+  note.value = data.value.inbox?.[id]?.note || ''
   lookup?.abort()
   opened.value = opened.value === id ? '' : id
   detail.value = null
@@ -150,6 +191,8 @@ onBeforeUnmount(() => { session.abort(); lookup?.abort() })
 
 <style scoped>
 .bar,.finding { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+form { margin-top:14px; }
+select,textarea { display:block; width:100%; box-sizing:border-box; padding:8px; margin-bottom:12px; color:inherit; border:1px solid #ccd5df; border-radius:6px; }
 .actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:16px; }
 .actions .el-button { margin:0; }
 small { color:#255e95; font-size:13px; font-weight:500; }

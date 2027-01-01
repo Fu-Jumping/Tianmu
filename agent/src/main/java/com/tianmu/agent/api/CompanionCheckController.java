@@ -35,6 +35,20 @@ public record CompanionCheckController(CompanionCheckService service) {
         service.respond(id,version,auth,finding,response,seen);
     }
 
+    @PostMapping("/inbox/{finding}/runs")
+    public Map<String,UUID> handle(@PathVariable UUID id,@PathVariable UUID finding,@RequestParam long version,
+                                  @RequestParam CompanionCheckService.Action action,@RequestParam UUID request,
+                                  @RequestHeader("Authorization") String auth) {
+        return Map.of("runId",service.handle(id,version,auth,finding,action,request));
+    }
+
+    public record Note(String text) {}
+    @PostMapping("/inbox/{finding}/note")
+    public void note(@PathVariable UUID id,@PathVariable UUID finding,@RequestParam long version,
+                     @RequestHeader("Authorization") String auth,@RequestBody Note note) {
+        service.note(id,version,auth,finding,note.text());
+    }
+
     @PostMapping("/checks")
     public void check(@PathVariable UUID id, @RequestParam long version, @RequestParam UUID request,
                       @RequestHeader("Authorization") String auth) {

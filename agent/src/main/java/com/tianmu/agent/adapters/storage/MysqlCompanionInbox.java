@@ -12,7 +12,7 @@ import java.util.*;
 
 public final class MysqlCompanionInbox {
     public enum Response { OPEN, DONE, INACCURATE, MUTED }
-    public record Item(String title, int comments, int danmaku, boolean verifyOnly, Response response, long unread) {}
+    public record Item(String title, int comments, int danmaku, boolean verifyOnly, Response response, long unread, String note) {}
     private record Link(UUID finding, String fingerprint, String signal) {}
     private record Last(long seq, int comments, int danmaku, Instant sent, String state) {}
     private static final String SCOPE = " WHERE tenant_id=? AND owner_user_id=? AND goal_id=? AND goal_version=? ";
@@ -88,8 +88,13 @@ public final class MysqlCompanionInbox {
             int danmaku = collect(Source.DANMAKU,votes,start);
             reader.verify();
             Map<UUID,Response> responses = new HashMap<>();
-            db.query("SELECT finding_id,response FROM agent_companion_todo"+SCOPE,
-                    r -> { responses.put(UUID.fromString(r.getString(1)),Response.valueOf(r.getString(2))); },scope);
+            Map<UUID,String> notes = new HashMap<>();
+            db.query("SELECT finding_id,response,change_note FROM agent_companion_todo"+SCOPE,
+                    r -> {
+                        UUID id = UUID.fromString(r.getString(1));
+                        responses.put(id,Response.valueOf(r.getString(2)));
+                        notes.put(id,r.getString(3));
+                    },scope);
             Map<UUID,String> titles = new LinkedHashMap<>();
             db.query("SELECT finding_id,title FROM agent_companion_finding WHERE tenant_id=? AND owner_user_id=? AND goal_id=? ORDER BY created_at DESC,finding_id",
                     r -> { titles.put(UUID.fromString(r.getString(1)),r.getString(2)); },scope[0],scope[1],scope[2]);
@@ -109,7 +114,7 @@ public final class MysqlCompanionInbox {
                 long unread = 0;
                 if (response!=Response.OPEN || verify || v.veto) cancel(id);
                 else unread = deliver(id,c,d,fromComments,fromDanmaku);
-                result.put(id,new Item(title,c,d,verify,response,unread));
+                result.put(id,new Item(title,c,d,verify,response,unread,notes.get(id)));
             });
             reader.verify();
             return result;
@@ -147,6 +152,19 @@ public final class MysqlCompanionInbox {
                 """,scope[0],scope[1],scope[2],scope[3],id.toString(),seq,c,d,defer?"DEFERRED":"UNREAD",
                 defer?null:LocalDateTime.ofInstant(now,ZoneOffset.UTC));
         return defer ? unread : seq;
+    }
+
+    public void note(UUID id,String text) {
+        if (text==null || text.isBlank() || text.length()>500)
+            throw new com.tianmu.agent.core.AgentException("INVALID_REQUEST","修改项须为 1 至 500 字");
+        tx.executeWithoutResult(s -> {
+            if (!lock()) throw new ConcurrentModificationException();
+            reader.verify();
+            if (db.update("UPDATE agent_companion_todo SET response='DONE',change_note=?"+SCOPE+
+                    "AND finding_id=? AND response='OPEN'",text.strip(),scope[0],scope[1],scope[2],scope[3],id.toString())!=1)
+                throw new ConcurrentModificationException("Refresh finding");
+            cancel(id);
+        });
     }
 
     public void respond(UUID id,Response response,long seen) {

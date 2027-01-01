@@ -38,6 +38,8 @@ public class AgentController {
     @PostMapping
     public ResponseEntity<Snapshot> create(@RequestHeader(value = "Authorization", required = false) String auth,
                                            @RequestHeader(value = "Idempotency-Key", required = false) String key, @RequestBody @Valid CreateRun input) {
+        if (input.context()!=null && input.context().viewerInput()!=null)
+            throw new AgentException("INVALID_REQUEST","Use the verified finding endpoint");
         var request = RequestMessages.normalize(input.message(), input.context());
         String execution = RequestMessages.execution(request.message(), request.context());
         RunState run = runs.create(request.message(), identity.forCreate(credential(auth), execution, input.replyToRunId(),request.context(),input.sessionId()), input.sessionId(), key, input.replyToRunId(), request.context(),input.modelId());
