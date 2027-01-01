@@ -554,8 +554,15 @@ public class AgentRuntime {
                 if (decision.kind() == Kind.TOOL) throw new AgentException("FINALIZATION_TOOL_CALL", "Tools are disabled during finalization");
             } catch (AgentException e) {
                 run.checkpoint();
-                if (!Set.of("MODEL_CALL_TIMEOUT", "MODEL_ERROR", "INVALID_DECISION", "FINALIZATION_TOOL_CALL").contains(e.code())) throw e;
-                if(!complete(run,EvidenceFallbackRenderer.render(run),null,StopReason.FINALIZED_ANSWER,reservation))throw new AgentException("INVALID_ANSWER","Finalization did not produce a terminal decision");
+                Answer fallback = switch (e.code()) {
+                    case "MODEL_OUTPUT_LIMIT", "MODEL_CONTEXT_TOO_LARGE" ->
+                            EvidenceFallbackRenderer.tryRender(run).orElseThrow(() -> e);
+                    case "MODEL_CALL_TIMEOUT", "MODEL_ERROR", "INVALID_DECISION", "FINALIZATION_TOOL_CALL" ->
+                            EvidenceFallbackRenderer.render(run);
+                    default -> throw e;
+                };
+                if (!complete(run, fallback, null, StopReason.FINALIZED_ANSWER, reservation))
+                    throw new AgentException("INVALID_ANSWER", "Finalization did not produce a terminal decision");
                 return true;
             }
             if(!complete(run,decision.kind()==Kind.CLARIFY?null:decision.answer(),decision.kind()==Kind.CLARIFY?decision.clarification():null,StopReason.FINALIZED_ANSWER,reservation))throw new AgentException("INVALID_ANSWER","Finalization did not produce a terminal decision");

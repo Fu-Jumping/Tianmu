@@ -8,13 +8,16 @@ import java.util.*;
 public final class EvidenceFallbackRenderer {
     private EvidenceFallbackRenderer() {}
     public static Answer render(RunState run) {
+        return tryRender(run).orElseThrow(() -> new AgentException("STEP_LIMIT", "No usable evidence for finalization"));
+    }
+    static Optional<Answer> tryRender(RunState run) {
         List<Evidence> evidence = run.execution().evidence().snapshot().values().stream().filter(item -> item.data() != null && item.runId().equals(run.id)
                 && item.owner().equals(run.owner) && run.owner.videoIds().contains(item.data().videoId())
                 && item.data().complete() && item.data().value() >= 0 && item.data().metric().equals("bullet_count")
                 && item.data().timezone().equals("Asia/Shanghai"))
                 .sorted(Comparator.comparing((Evidence item) -> item.data().date()).thenComparing(item -> item.data().videoId()))
                 .limit(10).toList();
-        if (evidence.isEmpty()) throw new AgentException("STEP_LIMIT", "No usable evidence for finalization");
+        if (evidence.isEmpty()) return Optional.empty();
         StringJoiner text = new StringJoiner("\n");
         if (evidence.stream().anyMatch(item -> item.data().demo())) text.add("【模拟数据】");
         for (Evidence item : evidence) {
@@ -24,6 +27,6 @@ public final class EvidenceFallbackRenderer {
             text.add("查到了，" + target + "在" + day + "共有"
                     + String.format(Locale.ROOT, "%,d", item.data().value()) + "条弹幕。");
         }
-        return new Answer(text.toString(), evidence.stream().map(Evidence::id).toList());
+        return Optional.of(new Answer(text.toString(), evidence.stream().map(Evidence::id).toList()));
     }
 }
