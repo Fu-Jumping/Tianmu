@@ -18,3 +18,10 @@
 - 并行任务各用独立分支与工作目录。开始时检查 git status，保留他人的修改，不跨任务清理或重置。
 - 公开回归只用合成样本。密钥、历史原文、脱敏标注包和可回溯个人的产物留在仓库外，不进入日志、PR 或 CI 附件。
 - 按下级指南验证受影响模块。提交前运行 git diff --cached --check 和 python scripts/check_publication.py。PR 记录关联 Issue、实际结果、未验证项与兼容性影响。
+
+## 并行任务与 Worktree
+
+1. 在现有仓库运行 `git worktree list` 和 `git fetch origin master`，确认任务未被占用。以 #85 为例，运行 `git worktree add --no-track -b docs/issue-85 ../echo-85 origin/master`，进入新目录后用 `git status -sb` 核对分支。
+2. 工作树共享 Git 引用和仓库配置。只暂存本任务文件，分开使用端口、测试库和输出目录。跨模块改动先在 Issue 约定字段、兼容期、负责人及合入顺序，共享契约由一个 PR 修改。
+3. 提交前检查 `git diff --cached`。合入前再次抓取 master，用 `git diff origin/master...HEAD` 核对范围。若依赖已变，在干净的任务分支执行 `git merge origin/master` 并复测。冲突涉及他人意图时先协调，必要时用 `git merge --abort` 退回。
+4. 合入后从原目录核实 PR 已合并、分支无新增提交，检查 `git -C ../echo-85 status --short --ignored`，先保留需要的本地产物。确认无人使用后执行 `git worktree remove ../echo-85`。抓取最新 master，仅在 `git branch --merged origin/master` 列出该分支时用 `git branch -d docs/issue-85` 清理。遇到拒绝或压缩合并时保留分支复核，不强制删除。
