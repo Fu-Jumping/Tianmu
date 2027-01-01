@@ -6,6 +6,8 @@ import com.tianmu.agent.interaction.*;
 import com.tianmu.agent.preparation.*;
 import com.tianmu.agent.runtime.*;
 import com.tianmu.agent.model.ModelPort;
+import com.tianmu.agent.model.ContextPolicy;
+import com.tianmu.agent.model.HarnessContextBuilder;
 import com.tianmu.agent.video.VideoAnalysisService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -48,9 +50,15 @@ class CreatorInteractionTest {
             assertEquals(ModelInstructions.requireAny(), context.instructions());
             String kind = (String)context.task().specification().conditions().get("kind");
             String skill = kind.equals("COMMENT") ? "smart-comment" : "smart-danmaku";
-            if (!context.activeSkills().contains(skill)) return Decision.tool("read_skill",Map.of("name",skill));
+            assertTrue(context.activeSkills().contains(skill));
+            assertTrue(context.capabilities().skills().isEmpty());
+            var messages = new HarnessContextBuilder(json,ContextPolicy.defaults()).build("rules",context);
+            assertFalse(messages.toString().contains("<disclosed_tools>"));
+            assertFalse(messages.toString().contains("<available_skills>"));
+            assertTrue(messages.stream().anyMatch(m -> "tool".equals(m.get("role")) && m.get("content").toString().contains(skill)));
+            if (context.message().contains("附带的原话")) assertTrue(messages.toString().contains("视频9999"));
             String draft = kind.equals("COMMENT") ? "prepare_comment_draft" : "prepare_danmaku_draft";
-            assertEquals(Set.of("read_skill","ask_clarification","analyze_video_content",draft),
+            assertEquals(Set.of("ask_clarification","analyze_video_content",draft),
                     context.availableTools().stream().map(ToolDefinition::name).collect(java.util.stream.Collectors.toSet()));
             var observed = context.observations().stream().filter(r -> r.tool().equals("analyze_video_content")).findFirst();
             if (observed.isEmpty()) return Decision.tool("analyze_video_content",Map.of("video_id",1001));
@@ -72,6 +80,8 @@ class CreatorInteractionTest {
             while (!AgentTypes.terminal(run.snapshot().status()) && System.nanoTime() < until) Thread.sleep(10);
             assertEquals(Status.SUCCEEDED,run.snapshot().status(),run.snapshot().errorCode());
             assertEquals("creator.draft",run.snapshot().task().specification().type());
+            assertEquals(2,run.snapshot().modelCalls());
+            assertEquals("read_skill",run.execution().exchanges().get(0).call().name());
             CreatorDraft draft = drafts.get(run.id);
             assertEquals("DRAFT",draft.state()); assertEquals(kind,draft.kind());
             verifyNoInteractions(publications);

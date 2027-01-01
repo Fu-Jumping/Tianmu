@@ -158,7 +158,19 @@ public final class BusinessTaskExecutionPolicy implements TaskExecutionPolicy {
     }
     public ReportTaskState project(Input input) { return new ReportTaskStateView(input).build(); }
 
+    private static Optional<String> videoDraftSkill(Input input) {
+        var task = input.task();
+        if (task == null || !"creator.draft".equals(task.specification().type())
+                || !task.specification().reading().textSources().isEmpty()) return Optional.empty();
+        var draft = (com.tianmu.agent.core.TaskConditions.Interaction) task.specification().typed();
+        if (draft.feedback()!=null) return Optional.empty();
+        String skill = draft.kind().equals("COMMENT") ? "smart-comment" : "smart-danmaku";
+        return task.resourceVersions().containsKey("skill:" + skill) ? Optional.of(skill) : Optional.empty();
+    }
+
     @Override public Optional<ToolCall> initialTool(Input input) {
+        var draft = videoDraftSkill(input);
+        if (draft.isPresent()) return Optional.of(new ToolCall("read_skill", Map.of("name", draft.get())));
         if (scopedReport(input)) return Optional.of(new ToolCall("read_skill", Map.of("name", REPORT_SKILL)));
         var task = input.task();
         if (ruleRoutingEnabled(input) && task != null && "resource.lookup".equals(task.specification().type())
@@ -169,10 +181,13 @@ public final class BusinessTaskExecutionPolicy implements TaskExecutionPolicy {
     }
 
     @Override public boolean presentTool(Input input, Set<String> activeSkills, String name) {
+        if ("read_skill".equals(name) && videoDraftSkill(input).filter(activeSkills::contains).isPresent()) return false;
         return !activeSkills.contains(REPORT_SKILL) || !scopedReport(input) || REPORT_TOOLS.contains(name);
     }
 
     @Override public boolean presentSkill(Input input, Set<String> activeSkills, String name) {
+        var draft = videoDraftSkill(input);
+        if (draft.isPresent()) return activeSkills.isEmpty() && draft.get().equals(name);
         return !activeSkills.contains(REPORT_SKILL) || !scopedReport(input) || REPORT_SKILL.equals(name);
     }
 
