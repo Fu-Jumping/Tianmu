@@ -7,3 +7,5 @@
 - 不因Future取消提前释放仍在执行的worker容量；Trace/Context/缓存不作权威事实。WAITING恢复与RUNNING崩溃重放必须区分。
 - 文档遵循`docs/开发与维护规范.md`，验证遵循`docs/运维与验收手册.md`；明确未执行门控测试及真实模型验证。
 - 保留用户无关工作区修改。没有明确部署指令时保持本地变更，不将设计评审当发布批准。
+
+- 在仓库根目录运行 mvn -B -ntp -f agent/pom.xml verify 和 python scripts/check_agent_governance.py。运行时行为变化还需核对 CI 的默认、rule-only 和 adaptive 三种演示。
