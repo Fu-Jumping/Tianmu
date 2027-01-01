@@ -350,8 +350,9 @@ public final class DeepSeekClient {
                                     payloadSha, remainingMillis(control));
                     // Bounded compensation: the policy declares how many re-offers one logical call
                     // may make (one by default), and never after any streamed token reached the caller.
-                    boolean compensate = fault != null && attempt <= 1 + recovery.maxCompensationsPerCall()
-                            && decision.compensate() && !emitted.get();
+                    decision = com.tianmu.agent.model.ModelRecovery.bounded(recovery, decision, fault, attempt,
+                            emitted.get(), remainingMillis(control));
+                    boolean compensate = decision.compensate();
                     if (feeReservation != null) feeReservation.fail(fault == null
                             ? error.getClass().getSimpleName() : fault.kind().name(),
                             !compensate && decision.terminal());
@@ -621,18 +622,11 @@ public final class DeepSeekClient {
                     com.tianmu.agent.model.TransportFault.Kind.QUOTA, status, -1, started);
         }
         if (status == 429) throw failure(unavailableCode, "Model provider rate limited the request",
-                com.tianmu.agent.model.TransportFault.Kind.HTTP_429, status, retryAfter(headers), started);
+                com.tianmu.agent.model.TransportFault.Kind.HTTP_429, status, com.tianmu.agent.model.TransportFault.retryAfter(headers), started);
         if (status >= 500) throw failure(unavailableCode, "Model provider is temporarily unavailable",
-                com.tianmu.agent.model.TransportFault.Kind.HTTP_5XX, status, retryAfter(headers), started);
+                com.tianmu.agent.model.TransportFault.Kind.HTTP_5XX, status, com.tianmu.agent.model.TransportFault.retryAfter(headers), started);
         if (status != 200) throw failure(rejectedCode, "Model provider rejected request",
                 com.tianmu.agent.model.TransportFault.Kind.REJECTED, status, -1, started);
-    }
-    private static long retryAfter(java.net.http.HttpHeaders headers) {
-        String raw = headers.firstValue("Retry-After").orElse("").trim();
-        try {
-            long seconds = Long.parseLong(raw);
-            return seconds >= 0 && seconds <= 60 ? seconds * 1000 : -1;
-        } catch (NumberFormatException notSeconds) { return -1; }
     }
     private static byte[] readBounded(InputStream stream, int limit, long started) throws IOException {
         byte[] bytes = stream.readNBytes(limit + 1);

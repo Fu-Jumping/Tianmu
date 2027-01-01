@@ -629,8 +629,9 @@ public final class VideoModelClient implements VisionModelPort, TranscriptionPor
                         ? com.tianmu.agent.model.ModelRecovery.Decision.STOP
                         : consult(fault, model, attempt, feeReservation, body.length, digest,
                                 remainingMillis(control));
-                boolean compensate = fault != null && attempt <= 1 + recovery.maxCompensationsPerCall()
-                        && decision.compensate();
+                decision = com.tianmu.agent.model.ModelRecovery.bounded(recovery, decision, fault, attempt,
+                        false, remainingMillis(control));
+                boolean compensate = decision.compensate();
                 if (feeReservation != null) feeReservation.fail(fault == null
                         ? error.getClass().getSimpleName() : fault.kind().name(),
                         !compensate && decision.terminal());
@@ -702,10 +703,10 @@ public final class VideoModelClient implements VisionModelPort, TranscriptionPor
                         "Video model quota exhausted", com.tianmu.agent.model.TransportFault.Kind.QUOTA, status, -1, started);
                 if (status == 429) throw videoFault("VIDEO_MODEL_UNAVAILABLE",
                         "Video model rate limited the request", com.tianmu.agent.model.TransportFault.Kind.HTTP_429, status,
-                        retryAfter(response.headers()), started);
+                        com.tianmu.agent.model.TransportFault.retryAfter(response.headers()), started);
                 if (status >= 500) throw videoFault("VIDEO_MODEL_UNAVAILABLE",
                         "Video model temporarily unavailable", com.tianmu.agent.model.TransportFault.Kind.HTTP_5XX, status,
-                        retryAfter(response.headers()), started);
+                        com.tianmu.agent.model.TransportFault.retryAfter(response.headers()), started);
                 if (status != 200) throw videoFault("VIDEO_MODEL_UNAVAILABLE",
                         "Video model service rejected the request", com.tianmu.agent.model.TransportFault.Kind.REJECTED, status, -1, started);
                 JsonNode value;
@@ -718,13 +719,6 @@ public final class VideoModelClient implements VisionModelPort, TranscriptionPor
             }
         } catch (AgentException e) { throw e; }
         catch (Exception e) { control.checkpoint(); throw videoTransport(e, started); }
-    }
-    private static long retryAfter(java.net.http.HttpHeaders headers) {
-        String raw = headers.firstValue("Retry-After").orElse("").trim();
-        try {
-            long seconds = Long.parseLong(raw);
-            return seconds >= 0 && seconds <= 60 ? seconds * 1000 : -1;
-        } catch (NumberFormatException notSeconds) { return -1; }
     }
     private static com.tianmu.agent.model.TransportFailure videoTransport(Throwable cause, long started) {
         Throwable root = cause;

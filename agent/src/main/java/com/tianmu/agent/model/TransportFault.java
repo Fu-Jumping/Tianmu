@@ -41,6 +41,23 @@ public record TransportFault(Kind kind, int httpStatus, long retryAfterMillis, l
         return new TransportFault(kind, 0, -1, elapsedMillis);
     }
 
+    public static long retryAfter(java.net.http.HttpHeaders headers) {
+        String raw = headers.firstValue("Retry-After").orElse("").trim();
+        if (raw.isEmpty()) return -1;
+        try {
+            long seconds = Long.parseLong(raw);
+            return seconds < 0 ? -1 : java.util.concurrent.TimeUnit.SECONDS.toMillis(seconds);
+        } catch (NumberFormatException ignored) {
+            if (raw.matches("[0-9]+")) return Long.MAX_VALUE;
+            try {
+                var date = java.time.ZonedDateTime.parse(raw, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME);
+                return Math.max(0, date.toInstant().toEpochMilli() - System.currentTimeMillis());
+            } catch (java.time.DateTimeException invalid) {
+                return -1;
+            }
+        }
+    }
+
     public static TransportFault http(Kind kind, int status, long retryAfterMillis, long elapsedMillis) {
         return new TransportFault(kind, status, retryAfterMillis, elapsedMillis);
     }
