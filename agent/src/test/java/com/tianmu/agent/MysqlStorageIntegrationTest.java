@@ -368,6 +368,50 @@ class MysqlStorageIntegrationTest {
         }
     }
 
+    @Test void skippedFeedbackRejoinsFreshEvidenceWithBoundedRetries() throws Exception {
+        var reader = mock(MysqlCompanionChecks.Reader.class);
+        var model = mock(CompanionClassifier.Model.class);
+        var id = UUID.randomUUID();
+        var checks = new MysqlCompanionChecks(source,owner,id,1001,reader);
+        var control = new CallControl(Instant.now().plusSeconds(60),new CancellationToken());
+        var rows = new ArrayList<MysqlCompanionChecks.Row>();
+        when(reader.page(FeedbackAnalysis.Source.DANMAKU,0)).thenReturn(rows);
+        when(model.name()).thenReturn("fixture");
+        when(model.infer(anyString(),anyMap(),any())).thenAnswer(call -> {
+            Map<String,?> input = call.getArgument(1);
+            int n = ((List<?>)input.get("items")).size();
+            if (rows.size()==5) {
+                assertEquals(4,n);
+                return mapper.readTree("""
+                        {"groups":[{"title":"audio","signal":"NORMAL","prior":null,"ids":[1,2,3,4]}],"skip":[]}
+                        """);
+            }
+            return mapper.readTree("{\"groups\":[],\"skip\":" + java.util.stream.IntStream.rangeClosed(1,n).boxed().toList() + "}");
+        });
+        Runnable scan = () -> checks.run(UUID.randomUUID(),1,model,control);
+        rows.add(new MysqlCompanionChecks.Row(1,"哈哈哈",null,1000L,"%064x".formatted(1)));
+        scan.run();
+        verifyNoInteractions(model);
+        for (int i=2;i<=4;i++) rows.add(new MysqlCompanionChecks.Row(i,"听不清",null,40000L,"%064x".formatted(i)));
+        scan.run();
+        scan.run();
+        verify(model).infer(anyString(),anyMap(),any());
+        rows.add(new MysqlCompanionChecks.Row(5,"声音小",null,42000L,"%064x".formatted(5)));
+        scan.run();
+        assertEquals(1,checks.findings().size());
+        assertEquals(4,db.queryForObject("SELECT COUNT(DISTINCT viewer_hash) FROM agent_companion_evidence WHERE goal_id=? AND finding_id IS NOT NULL",Integer.class,id.toString()));
+        for (int i=6;i<=9;i++) {
+            rows.add(new MysqlCompanionChecks.Row(i,"待定",null,50000L,"%064x".formatted(i)));
+            scan.run();
+        }
+        String attempts = "SELECT skip_count FROM agent_companion_evidence WHERE goal_id=? AND feedback_id=6";
+        assertEquals(3,db.queryForObject(attempts,Integer.class,id.toString()));
+        db.update("UPDATE agent_companion_evidence SET skip_version='old' WHERE goal_id=? AND feedback_id=6",id.toString());
+        rows.add(new MysqlCompanionChecks.Row(10,"新增",null,50000L,"%064x".formatted(10)));
+        scan.run();
+        assertEquals(1,db.queryForObject(attempts,Integer.class,id.toString()));
+    }
+
     @Test void companionWeakVotesCannotTriggerOrSuppressIndependentEvidence() throws Exception {
         var id = UUID.randomUUID();
         var goal = new MysqlCompanionSchedule.Goal(id,1,1001,owner.tenantId(),owner.userId());
