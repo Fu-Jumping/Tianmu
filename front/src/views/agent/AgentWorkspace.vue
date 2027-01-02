@@ -90,17 +90,20 @@
             aria-label="个人助手对话"
           >
             <template v-for="(turn, index) in timeline" :key="turn.delivery ? turn.key : turn.localId || turn.runId">
-            <button v-if="turn.delivery" type="button" class="delivery" @click="emit('open-delivery', turn)">
-              <span><b v-if="turn.unread">新提醒</b>{{ turn.video }} · {{ messageTime.format(new Date(turn.at)) }}</span>
-              {{ turn.title }}
-            </button>
+            <div v-if="turn.delivery" class="delivery">
+              <button type="button" class="delivery-body" @click="emit('open-delivery', turn)">
+                <span><b v-if="turn.unread">新提醒</b>{{ turn.video }} · {{ messageTime.format(new Date(turn.at)) }}</span>
+                {{ turn.title }}
+              </button>
+              <button v-if="turn.canReply" class="text-button" :disabled="busy || needsInput" @click="quoteDelivery(turn)">回复</button>
+            </div>
             <article v-else class="analysis-turn" :data-stream-run="turn.runId" :class="{ 'fresh-turn': turn === freshTurn }" @animationend.self="finishEntrance(turn)">
               <time v-if="desktop && startsGroup(turn, timeline[index - 1]?.delivery ? undefined : timeline[index - 1])" class="message-time" :datetime="turn.snapshot.createdAt">
                 {{ messageTime.format(new Date(turn.snapshot.createdAt)) }}
               </time>
               <div class="user-question">
                 <span>你</span>
-                <p>{{ turn.message }}<small v-if="turn.videoId && isSegmentQuestion(turn.message)" class="turn-video"> · {{ turn.videoTitle || '当前视频' }}{{ turn.playbackMs != null ? ' · ' + Math.floor(turn.playbackMs / 60000) + ':' + String(Math.floor(turn.playbackMs / 1000) % 60).padStart(2, '0') : '' }}</small></p>
+                <p>{{ turn.message?.replace(/^只分析视频\d+的视频内容，查证原因并建议如何修改。.*\n创作者追问：/, '') }}<small v-if="turn.videoId && isSegmentQuestion(turn.message)" class="turn-video"> · {{ turn.videoTitle || '当前视频' }}{{ turn.playbackMs != null ? ' · ' + Math.floor(turn.playbackMs / 60000) + ':' + String(Math.floor(turn.playbackMs / 1000) % 60).padStart(2, '0') : '' }}</small></p>
               </div>
               <section v-if="turn.command === 'log'" class="assistant-result" aria-label="Trace ID 回复">
                 <div class="result-heading"><span class="assistant-avatar" aria-hidden="true"><EchoMark /></span><strong>EchoFrame</strong></div>
@@ -247,6 +250,10 @@
       </div>
       <div class="composer-wrap" :class="{ 'is-generating': running && !paused }">
         <Transition name="workbench-popover"><button v-if="showJump" type="button" class="jump-to-latest" @click="jumpToLatest"><TraceIcon name="down" :size="desktop ? 20 : 14" /><span :class="{ 'sr-only': desktop }">回到最新</span></button></Transition>
+        <div v-if="quoted" class="quoted-delivery">
+          <span>回复《{{ quoted.video }}》· {{ quoted.title }}</span>
+          <button class="text-button" :disabled="submitting" @click="quoted = null">取消引用</button>
+        </div>
         <p v-if="needsInput && !pages" class="reply-hint">助手需要你补充信息</p>
         <div v-if="!companion && turns.length && !busy && (!needsInput || pages)" class="quick-suggestions" aria-label="常用提问">
           <button v-for="item in quickSuggestions" :key="item.text" type="button" @click="useSuggestion(item)">{{ item.title }}</button>
@@ -298,7 +305,7 @@
 </template>
 <script setup>
 /* global defineProps, defineEmits */
-import { mergeTimeline } from '@/agent/delivery-timeline.mjs';
+import { mergeTimeline, replyCandidates } from '@/agent/delivery-timeline.mjs';
 import { mergeMessages, historicalTurns, foldConversationTurns } from '@/agent/session-history.mjs';
 import { extractVideoPicker } from '@/agent/video-picker.mjs';
 import VideoPickerCard from '@/components/agent/VideoPickerCard.vue';
@@ -312,7 +319,7 @@ import { useConversationViewport } from '@/composables/useConversationViewport';
 import { isolatedReportReader, reportDocumentHtml, reportScriptHash, resizeIsolatedReport } from '@/agent/report-document.mjs';
 import VideoContentIndex from '@/components/agent/VideoContentIndex.vue';
 import VideoNotes from '@/components/agent/VideoNotes.vue';
-import { getAssistantModels } from '@/api/agent';
+import { getAssistantModels, handleFinding } from '@/api/agent';
 import { computed, toRefs, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue';
 import MemoryManager from '@/components/agent/MemoryManager.vue';
 import AnswerContent from '@/components/agent/AnswerContent.vue';
@@ -644,8 +651,14 @@ function replaceRun(id, videoId = form.videoId, topic = false) {
         query: { runId: id || undefined, videoId: videoId || undefined, topic: topic ? 'new' : undefined },
       });
 }
+const quoted = shallowRef(null);
+function quoteDelivery(row) {
+  quoted.value = row;
+  notice.value = '';
+  composerInput.value?.focus();
+}
 async function submit() {
-  if (isLogCommand(focus.value) && !submitting.value && !loadingRun.value) {
+  if (!quoted.value && isLogCommand(focus.value) && !submitting.value && !loadingRun.value) {
     commandReplies.value.push({ localId: createKey(), afterRunId: activeRunId.value,
       command: 'log', message: '/log', ...logReply(activeTurn.value?.snapshot) });
     focus.value = '';
@@ -657,10 +670,43 @@ async function submit() {
   notice.value = '';
   let body;
   try {
-    body = buildChatRequest(focus.value, form.videoId, contextTitle.value);
+    body = buildChatRequest(focus.value, quoted.value ? '' : form.videoId, contextTitle.value);
     if (body.context && Number.isSafeInteger(props.playbackMs) && props.playbackMs >= 0 && props.playbackMs <= 3600000) body.context.playbackMs = props.playbackMs;
   } catch (error) {
     notice.value = error.message;
+    return;
+  }
+  let row = quoted.value;
+  if (!row && props.companion && !needsInput.value) {
+    const candidates = replyCandidates(timeline.value,body.message);
+    const differentVideo = form.videoId && candidates.length && String(candidates[0].goal.video) !== form.videoId;
+    if (differentVideo || candidates.length > 1 || (candidates.length && props.olderDeliveries)) {
+      notice.value = '请点对应提醒旁的「回复」，确认要查的问题。';
+      return;
+    }
+    row = candidates[0];
+  }
+  if (row) {
+    if (!props.deliveries?.some(d => d.key === row.key && d.canReply && d.sessionId === row.sessionId)) {
+      notice.value = '这条提醒已失效，请取消引用或重新选择。';
+      return;
+    }
+    const reply = { sessionId: row.sessionId, sequence: row.sequence, message: body.message };
+    const fingerprint = JSON.stringify([row.key,reply]);
+    if (pendingRequest?.fingerprint !== fingerprint) pendingRequest = { fingerprint, key: crypto.randomUUID() };
+    submitting.value = true;
+    submitController = new AbortController();
+    const { signal } = submitController;
+    try {
+      const id = await handleFinding(row.goal,row.id,'CHECK',pendingRequest.key,null,signal,reply);
+      if (signal.aborted) return;
+      pendingRequest = null;
+      quoted.value = null;
+      focus.value = '';
+      await replaceRun(id,row.goal.video);
+    } catch (error) {
+      if (!signal.aborted) notice.value = error.message;
+    } finally { submitting.value = false; }
     return;
   }
   if (selectedModel.value) body.modelId = selectedModel.value;
@@ -963,6 +1009,7 @@ watch(() => route.query.runId || route.query.assistantRunId, id => { if (props.m
 watch(
   () => [currentQueryRun.value, props.videoId || route.query.videoId, mainRoute.value],
   ([id, videoId]) => {
+    quoted.value = null;
     if (props.companion && !videoId) form.videoId = '';
     if (!props.managed && typeof videoId === 'string' && /^\d{1,19}$/.test(videoId)) form.videoId = videoId;
     if (validRunId(id) && id !== activeRunId.value) restoreRun(id);
@@ -1013,6 +1060,10 @@ onBeforeUnmount(() => {
 <style scoped>
 .companion .earlier {display:block;margin:12px auto;font-size:15px;color:var(--workbench-muted);}
 .delivery {display:grid;gap:8px;align-self:flex-start;max-width:88%;padding:16px 20px;border:none;border-radius:20px;background:var(--workbench-soft,#f3f4f6);color:inherit;text-align:left;font:inherit;font-size:17px;font-weight:550;line-height:1.55;cursor:pointer;overflow-wrap:anywhere;}
+.delivery-body {display:grid;gap:8px;border:0;padding:0;background:none;color:inherit;text-align:left;font:inherit;cursor:pointer;}
+.delivery .text-button {justify-self:start;}
+.quoted-delivery {display:flex;align-items:center;gap:12px;padding:8px 16px;background:white;border-radius:16px;}
+.quoted-delivery span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;flex:1;}
 .delivery span {font-size:15px;font-weight:400;color:var(--workbench-muted);}
 .delivery b {color:#126ac4;margin-right:12px;}
 .delivery:hover {background:#edf4fc;}

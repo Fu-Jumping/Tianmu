@@ -277,7 +277,7 @@ export async function companionFollowup(goal, finding, plan, signal) {
   })).json()
 }
 
-export async function handleFinding(goal, finding, action, requestId, text, signal) {
+export async function handleFinding(goal, finding, action, requestId, text, signal, reply) {
   const base = '/api/agent/companion/' + encodeURIComponent(goal.id) + '/inbox/' + encodeURIComponent(finding)
   const query = new URLSearchParams({ version: goal.version })
   if (action === 'NOTE') {
@@ -288,7 +288,10 @@ export async function handleFinding(goal, finding, action, requestId, text, sign
   }
   query.set('action', action)
   query.set('request', requestId)
-  const result = await (await request(base + '/runs?' + query, { method: 'POST', signal })).json()
+  const result = await (await request(base + '/runs?' + query, {
+    method: 'POST', signal,
+    ...(reply && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(reply) })
+  })).json()
   if (!validRunId(result.runId)) throw new Error('任务编号无效')
   return result.runId
 }

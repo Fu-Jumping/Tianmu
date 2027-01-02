@@ -123,6 +123,7 @@ async function run() {
         }
         if (pathname.endsWith('/inbox/first/runs')) {
           const params = new URL(request.url()).searchParams
+          if (showMain) expect(request.postDataJSON()).toEqual({sessionId:mainId,sequence:1,message:'这里怎么改？'})
           if (params.get('action') === 'CHECK') {
             expect(params.get('request')).toBeTruthy()
             return route.fulfill({ json: { runId: checkRun } })
@@ -417,6 +418,14 @@ async function run() {
         await page.goto('http://localhost/platform/companion')
         const prior = page.getByText('主会话的第一条消息', { exact: true })
         await expect(prior).toBeVisible()
+        await page.locator('#assistant-message').fill('帮我查一下')
+        await page.locator('#assistant-message').press('Enter')
+        await expect(page.getByText('请点对应提醒旁的「回复」，确认要查的问题。')).toBeVisible()
+        await page.locator('.delivery').getByText('回复', { exact: true }).click()
+        await page.locator('#assistant-message').fill('这里怎么改？')
+        await page.locator('#assistant-message').press('Enter')
+        await expect(page).toHaveURL(new RegExp(checkRun))
+        await page.goto('http://localhost/platform/companion')
         await page.reload()
         await expect(prior).toBeVisible()
         const delivery = page.locator('.delivery')
@@ -427,10 +436,13 @@ async function run() {
         expect(unread).toBe(1)
         await button('加载更早的消息').click()
         await expect(delivery).toHaveCount(2)
-        await delivery.last().click()
+        await delivery.last().locator('.delivery-body').click()
         await expect(page.getByText('JAVA_HOME 应该填什么？', { exact: false }).first()).toBeVisible()
         await expect(delivery.last()).not.toContainText('新提醒')
         const composer = page.locator('#assistant-message')
+        await delivery.last().getByText('回复', { exact: true }).click()
+        await expect(page.locator('.quoted-delivery')).toContainText('环境变量')
+        await button('取消引用').click()
         await composer.fill('保留这行草稿')
         goals[0].state = 'REVOKED'
         await page.evaluate(() => window.dispatchEvent(new Event('focus')))

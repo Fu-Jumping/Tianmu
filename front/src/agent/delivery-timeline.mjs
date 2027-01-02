@@ -12,3 +12,8 @@ export function mergeTimeline(turns, deliveries) {
   }
   return result.concat(rows.slice(i))
 }
+
+export function replyCandidates(timeline, message) {
+  if (!timeline.at(-1)?.canReply || !/^(?:请|帮我|你|再)*(?:查一下|查查|怎么改|为什么|怎么处理|分析一下|看看)(?:这个|这条|这条提醒|这个问题)?[？?！!。]*$/.test(message)) return []
+  return [...new Map(timeline.filter(d => d.canReply).map(d => [d.finding,d])).values()]
+}
