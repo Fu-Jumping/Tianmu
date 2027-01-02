@@ -1,3 +1,4 @@
+-- V48 adds a nullable main_slot unique per tenant and owner. Keep this V1 baseline unchanged.
 -- V1 baseline reference. Apply Flyway migrations through V26 for memory jobs and the DIRECT route constraint.
 -- Tianmu Agent storage DESIGN DRAFT, 2026-10-21.
 -- MySQL 8.0.16+ / InnoDB syntax baseline. NOT an applied migration.
@@ -9,8 +10,6 @@
 -- Global worker/GC indexes require restricted service-account access.
 
 CREATE TABLE agent_session (
-    main_slot TINYINT NULL,
-    UNIQUE KEY uq_session_main (tenant_id, owner_user_id, main_slot),
     tenant_id VARCHAR(64) NOT NULL,
     session_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     owner_user_id VARCHAR(64) NOT NULL,
