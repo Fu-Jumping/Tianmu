@@ -227,6 +227,9 @@ class MysqlStorageIntegrationTest {
         var topic = create("来源专题").sessionId;
         var key = UUID.randomUUID();
         UUID goal = new MysqlCompanionOrigins(source).reserve(owner,key,1001,topic);
+        UUID next = UUID.randomUUID();
+        long now = System.currentTimeMillis(), hour = 3_600_000L;
+        var expires = new java.util.concurrent.atomic.AtomicReference<Object>("invalid");
         var requests = new java.util.concurrent.atomic.AtomicInteger();
         var available = new java.util.concurrent.atomic.AtomicBoolean();
         var offline = new java.util.concurrent.atomic.AtomicBoolean();
@@ -235,7 +238,8 @@ class MysqlStorageIntegrationTest {
             boolean page = exchange.getRequestURI().getPath().equals("/api/internal/agent/companion/page");
             var headers = exchange.getRequestHeaders();
             boolean snapshot = exchange.getRequestURI().getPath().equals("/api/internal/agent/companion/snapshot");
-            boolean ok = page || snapshot ? service.equals(headers.getFirst("X-Companion-Token")) && headers.getFirst("Authorization")==null
+            boolean window = exchange.getRequestURI().getPath().equals("/api/internal/agent/companion/window");
+            boolean ok = page || snapshot || window ? service.equals(headers.getFirst("X-Companion-Token")) && headers.getFirst("Authorization")==null
                     : "Bearer creator".equals(headers.getFirst("Authorization")) && headers.getFirst("X-Companion-Token")==null;
             if (exchange.getRequestURI().getPath().equals("/api/creator/companion/"+goal+"/create")) {
                 var grant = mapper.readTree(exchange.getRequestBody());
@@ -247,6 +251,15 @@ class MysqlStorageIntegrationTest {
             }
             if (snapshot) {
                 var body = mapper.writeValueAsBytes(Map.of("objective","audio","objectiveId",goal,"grantId",key,"grantVersion",1));
+                exchange.sendResponseHeaders(ok ? 200 : 403,body.length);
+                try (var out = exchange.getResponseBody()) { out.write(body); }
+                return;
+            }
+            if (window) {
+                var id = mapper.readTree(exchange.getRequestBody()).path("id").asText();
+                boolean original = id.equals(goal.toString());
+                var body = mapper.writeValueAsBytes(Map.of("video",original ? "1001" : "1002","rows",List.of(),
+                        "publishedMs",original ? Long.toString(now-50*hour) : now-hour, "expiresMs",expires.get()));
                 exchange.sendResponseHeaders(ok ? 200 : 403,body.length);
                 try (var out = exchange.getResponseBody()) { out.write(body); }
                 return;
@@ -263,7 +276,8 @@ class MysqlStorageIntegrationTest {
                 return;
             }
             byte[] body = mapper.writeValueAsBytes(sample ? List.of(new MysqlCompanionChecks.Row(1,"low volume",null,null,"a".repeat(64)))
-                    : page ? List.of() : List.of(Map.of("id",goal,"version",1,"video","1001","state","ACTIVE")));
+                    : page ? List.of() : List.of(Map.of("id",goal,"version",1,"video","1001","state","ACTIVE"),
+                    Map.of("id",next,"version",1,"video","1002","state","ACTIVE")));
             exchange.sendResponseHeaders(ok ? 200 : 403,body.length);
             try(var out = exchange.getResponseBody()) { out.write(body); }
         });
@@ -375,6 +389,17 @@ class MysqlStorageIntegrationTest {
             assertEquals(follow.id,api.handle(goal,finding,1,check,UUID.randomUUID(),reply,"Bearer creator").get("runId"));
             api.note(goal,finding,1,"Bearer creator",new com.tianmu.agent.api.CompanionCheckController.Note("fix audio"));
             assertTrue(mapper.valueToTree(api.inbox(goal,1,"Bearer creator")).toString().contains("fix audio"));
+            var plan = new com.tianmu.agent.application.CompanionCheckService.Plan(next,1,
+                    com.tianmu.agent.core.FeedbackAnalysis.Source.COMMENT,now-2*hour,24);
+            for (Object value : List.of("invalid",1.5,"9223372036854775808")) {
+                expires.set(value);
+                var failure = assertThrows(AgentException.class,()->app.followup(goal,1,finding,"Bearer creator",plan));
+                assertEquals("BUSINESS_UNAVAILABLE",failure.code());
+            }
+            expires.set(Long.toString(now+72*hour));
+            var review = (MysqlCompanionFollowup.Result)app.followup(goal,1,finding,"Bearer creator",plan);
+            assertEquals("WAITING",review.state());
+            assertEquals(now+23*hour,review.dueMs());
             api.respond(goal,finding,1,"OPEN",0,"Bearer creator");
             available.set(false);
             assertThrows(AgentException.class,()->api.handle(goal,finding,1,action,request,null,"Bearer creator"));
