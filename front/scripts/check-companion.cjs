@@ -212,6 +212,12 @@ async function run() {
           if (request.method() === 'GET') return route.fulfill({ json: goals.length && !checked
             ? [...goals, { id: 'next', video: '456', title: 'Java 入门 04', version: 1, state: 'ACTIVE' }] : goals })
           const data = request.postDataJSON()
+          if (pathname.endsWith('/objective')) {
+            expect(data).toEqual({ version: goals[0].version, objective: '安装步骤' })
+            Object.assign(goals[0], { objective: data.objective, version: data.version + 1 })
+            automatic = false
+            return route.fulfill({ json: {} })
+          }
           if (data.consent) {
             expect(data).toEqual({ consent: true, video: '123', sessionId: mainId })
             expect(pathname).toMatch(/^\/api\/agent\/companion\/[a-f0-9-]{36}\/create$/)
@@ -415,6 +421,10 @@ async function run() {
       expect(automatic).toBe(false)
       await auto.click()
       await expect(auto).toBeChecked()
+      await button('修改重点').click()
+      await page.locator('#edit-objective').fill('安装步骤')
+      await button('保存重点').click()
+      await expect(page.getByText('安装步骤', {exact:true})).toBeVisible()
       await button('暂停').click()
       await button('恢复').click()
       await expect(button('暂停')).toBeVisible()
