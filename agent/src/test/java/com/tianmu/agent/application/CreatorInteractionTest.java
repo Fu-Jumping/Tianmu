@@ -41,6 +41,10 @@ class CreatorInteractionTest {
             if (context.message().contains("附带的原话"))
                 assertEquals("volume",context.memory().environment().viewerInput().title());
             if (context.task().specification().type().equals("video.content")) {
+                if (context.message().startsWith("根据刚才核实的内容") &&
+                        context.instructions().toolChoice() == ModelInstructions.ToolChoice.AUTO &&
+                        context.observations().stream().noneMatch(r -> r.tool().equals("analyze_video_content")))
+                    return Decision.answer("可以补充一段说明。", List.of());
                 if (!context.activeSkills().contains("video-content"))
                     return Decision.tool("read_skill",Map.of("name","video-content"));
                 var visual = context.observations().stream().filter(r -> r.tool().equals("analyze_video_content")).findFirst();
@@ -70,6 +74,26 @@ class CreatorInteractionTest {
             return Decision.tool(draft,Map.of("video_id",1001,"video_evidence_id",observed.get().evidenceId(),"items",List.of(item)));
         });
     }
+    @Test void videoFollowUpCollectsFreshEvidenceInTheSameSession() throws Exception {
+        UUID session = null;
+        Set<String> evidence = new HashSet<>();
+        for (String message : List.of(CompanionCheckService.Action.CHECK.message(1001),
+                "根据刚才核实的内容，用两句话告诉我应该怎么补充这段教程。")) {
+            var input = session == null ? new RequestContext.ViewerInput("volume",List.of("声音太小了")) : null;
+            var run = runs.create(message,owner,session,UUID.randomUUID().toString(),null,
+                    new RequestContext("1001","",null,null,input));
+            session = run.sessionId;
+            long until = System.nanoTime() + 5_000_000_000L;
+            while (!AgentTypes.terminal(run.snapshot().status()) && System.nanoTime() < until) Thread.sleep(10);
+            assertEquals(Status.SUCCEEDED,run.snapshot().status(),run.snapshot().errorCode());
+            var ids = run.snapshot().answer().evidenceIds();
+            assertEquals(1,ids.size());
+            assertTrue(evidence.add(ids.get(0)));
+        }
+        verify(video,times(2)).analyze(anyLong(),any(),any(),anyString(),any(),any());
+        verifyNoInteractions(publications);
+    }
+
     @Test void bothKindsRunInsideHarnessAndNeverPublishUntilHumanConfirmation() throws Exception {
         for (String kind : List.of("COMMENT","DANMAKU")) {
             String request = json.writeValueAsString(Map.of("message","请为这个视频生成" + (kind.equals("COMMENT") ? "智能评论" : "智能弹幕") + "草稿", "context", Map.of("videoId","1001")));
