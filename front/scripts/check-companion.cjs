@@ -28,6 +28,7 @@ async function run() {
       const draftId = '62345678-1234-4234-8234-123456789123'
       const pauseId = '72345678-1234-4234-8234-123456789123'
       let confirmed = 0
+      let mainUnavailable = false, otherSession = false
       let checkFailed = false, showMain = false, expired = false, goalRequest
       const draft = { runId, videoId: '123', kind: 'COMMENT', version: 2, state: 'DRAFT',
         items: [{ id: '42', text: '设置环境变量后请重新打开终端。', playbackMs: null }] }
@@ -98,7 +99,7 @@ async function run() {
             const older = !!params.get('before')
             return route.fulfill({ json: {
               items: { first: { title: '环境变量的配置步骤不清楚', comments: 3, response, unread } },
-              sessionId: mainId, before: older ? '' : 'cursor',
+              sessionId: otherSession ? sessionId : mainId, before: older ? '' : 'cursor',
               deliveries: [{ finding: 'first', sequence: older ? 0 : 1, at: older ? '2026-12-31T10:00:00Z' : '2027-01-02T02:00:00Z' }]
             } })
           }
@@ -143,7 +144,7 @@ async function run() {
           answer: checkFailed ? null : { text: '视频里配置好环境变量后就直接执行了命令，没有展示重启终端的步骤。观众如果沿用之前打开的终端，可能会看到旧的环境变量。\n依据：\n02:05 附近没有切换终端。', evidenceIds: [] }
         } })
         if (pathname === '/api/agent/sessions/main' && request.method() === 'PUT')
-          return route.fulfill({ json: { sessionId: mainId } })
+          return route.fulfill(mainUnavailable ? { status: 503 } : { json: { sessionId: mainId } })
         if (pathname === '/api/agent/sessions/' + mainId + '/messages')
           return route.fulfill({ json: showMain ? [{ id: 'first', sequence: 1, role: 'user', runId, text: '主会话的第一条消息', at: '2027-01-01T01:00:00Z' }] : [] })
         if (pathname === '/api/agent/sessions/' + sessionId + '/messages') return route.fulfill({ json: [] })
@@ -423,6 +424,17 @@ async function run() {
       await expect(page.locator('article')).toContainText('已撤销')
       if (width === 1440) {
         showMain = true
+        mainUnavailable = true
+        Object.assign(goals[0], { state: 'ACTIVE', version: 1 })
+        response = 'OPEN'
+        await page.goto('http://localhost/platform/companion')
+        await expect(page.locator('.feed')).toContainText('环境变量的配置步骤不清楚')
+        await expect(page.locator('.feed')).not.toContainText('暂时没有需要处理的问题')
+        mainUnavailable = false
+        otherSession = true
+        await page.goto('http://localhost/platform/companion')
+        await expect(page.locator('.feed')).toContainText('环境变量的配置步骤不清楚')
+        otherSession = false
         Object.assign(goals[0], { state: 'ACTIVE', version: 1 })
         response = 'OPEN'
         unread = 1
