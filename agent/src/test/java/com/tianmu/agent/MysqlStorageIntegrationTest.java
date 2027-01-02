@@ -60,6 +60,11 @@ class MysqlStorageIntegrationTest {
         assertEquals("WAITING",service.states(goal).get(id));
         assertEquals(now,service.result(goal,id).orElseThrow().dueMs());
         service.poll(now-1,model,control);
+        String scan = " WHERE goal_id=?";
+        db.update("UPDATE agent_companion_scan SET running=UUID(),deadline=UTC_TIMESTAMP(6)+INTERVAL 1 MINUTE"+scan,goal.id().toString());
+        service.poll(now,model,control);
+        assertEquals("WAITING",service.states(goal).get(id));
+        db.update("UPDATE agent_companion_scan SET deadline=UTC_TIMESTAMP(6)-INTERVAL 1 MINUTE"+scan,goal.id().toString());
         verify(model,never()).infer(any(),any(),any());
         var matches = java.util.stream.IntStream.rangeClosed(1,205).filter(i -> i<=20 || i>200).boxed().toList();
         when(model.infer(anyString(),anyMap(),any())).thenReturn(mapper.valueToTree(Map.of("ids",matches)));
@@ -67,6 +72,7 @@ class MysqlStorageIntegrationTest {
         service.poll(now+1,model,control);
         var result = service.result(goal,id).orElseThrow();
         assertEquals("READY",result.state());
+        assertNull(db.queryForObject("SELECT running FROM agent_companion_scan WHERE goal_id=?",String.class,goal.id().toString()));
         assertEquals("UP",result.trend());
         assertEquals(20,result.before().people());
         assertEquals(200,result.before().total());

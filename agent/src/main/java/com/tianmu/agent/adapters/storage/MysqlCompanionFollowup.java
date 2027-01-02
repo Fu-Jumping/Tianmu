@@ -129,8 +129,7 @@ public final class MysqlCompanionFollowup {
     // Serialize admission with manual and scheduled scans. A lost response never causes a second paid call.
     private boolean claim(Job j,long now,String model) {
         Goal g = j.goal;
-        if (db.queryForList("SELECT goal_id FROM agent_companion_scan WHERE tenant_id=? AND owner_user_id=? AND goal_id=? AND running IS NULL FOR UPDATE",
-                String.class,g.tenant(),g.user(),g.id().toString()).isEmpty()
+        if (!MysqlCompanionChecks.scanAvailable(db,g.tenant(),g.user(),g.id().toString())
                 || MysqlCompanionChecks.callsToday(db,g.tenant(),g.user(),g.id().toString())>=6) return false;
         return db.update("UPDATE agent_companion_followup SET state='RUNNING',started_ms=?,model_name=?,prompt_version=?"+
                 KEY+"AND state='WAITING' AND deadline_ms>?",now,model,VERSION,g.tenant(),g.user(),g.id().toString(),

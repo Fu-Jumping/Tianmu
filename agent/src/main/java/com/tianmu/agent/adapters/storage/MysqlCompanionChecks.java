@@ -111,16 +111,27 @@ public final class MysqlCompanionChecks {
             throw new ConcurrentModificationException("Check expired");
     }
 
+    // Both callers hold this lock through admission. Expired scans must not strand a manual-only goal.
+    static boolean scanAvailable(JdbcTemplate db,String tenant,String user,String goal) {
+        var idle = db.queryForList("SELECT running IS NULL FROM agent_companion_scan"+SCOPE+
+                "AND (running IS NULL OR deadline<=UTC_TIMESTAMP(6)) FOR UPDATE",Boolean.class,tenant,user,goal);
+        if (idle.isEmpty()) return false;
+        if (!idle.get(0)) {
+            db.update("UPDATE agent_companion_scan SET running=NULL,deadline=NULL"+SCOPE,tenant,user,goal);
+            db.update("UPDATE agent_companion_check SET outcome='FAILED'"+SCOPE+"AND outcome='RUNNING'",tenant,user,goal);
+        }
+        return true;
+    }
+
     private boolean claim(String request,long version) {
         return Boolean.TRUE.equals(tx.execute(status -> {
             db.update("INSERT INTO agent_companion_scan(tenant_id,owner_user_id,goal_id) VALUES(?,?,?) " +
                     "ON DUPLICATE KEY UPDATE goal_id=goal_id",tenant,user,goal);
             if (db.queryForObject("SELECT COUNT(*) FROM agent_companion_check"+SCOPE+"AND request_id=?",
                     Integer.class,tenant,user,goal,request)>0) return false;
-            if (db.update("UPDATE agent_companion_scan SET running=?,deadline=UTC_TIMESTAMP(6)+INTERVAL 2 MINUTE"+SCOPE+
-                    "AND (running IS NULL OR deadline<=UTC_TIMESTAMP(6))",request,tenant,user,goal)!=1)
-                throw new Busy();
-            db.update("UPDATE agent_companion_check SET outcome='FAILED'"+SCOPE+"AND outcome='RUNNING'",tenant,user,goal);
+            if (!scanAvailable(db,tenant,user,goal)) throw new Busy();
+            db.update("UPDATE agent_companion_scan SET running=?,deadline=UTC_TIMESTAMP(6)+INTERVAL 2 MINUTE"+SCOPE,
+                    request,tenant,user,goal);
             db.update("INSERT INTO agent_companion_check(tenant_id,owner_user_id,goal_id,request_id,goal_version,started_at,outcome) "+
                     "VALUES(?,?,?,?,?,UTC_TIMESTAMP(6),'RUNNING')",tenant,user,goal,request,version);
             return true;
