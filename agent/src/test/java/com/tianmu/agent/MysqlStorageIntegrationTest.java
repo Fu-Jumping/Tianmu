@@ -74,6 +74,9 @@ class MysqlStorageIntegrationTest {
         assertEquals("READY",result.state());
         assertNull(db.queryForObject("SELECT running FROM agent_companion_scan WHERE goal_id=?",String.class,goal.id().toString()));
         assertEquals("UP",result.trend());
+        var resumed = new MysqlCompanionSchedule.Goal(goal.id(),3,goal.video(),goal.tenant(),goal.user());
+        assertEquals("PREVIOUS",service.states(resumed).get(id));
+        assertTrue(service.result(resumed,id).isEmpty());
         assertEquals(20,result.before().people());
         assertEquals(200,result.before().total());
         assertEquals(5,result.after().people());
@@ -263,6 +266,18 @@ class MysqlStorageIntegrationTest {
         assertEquals(0,new JdbcTemplate(source).queryForObject(
                 "SELECT COUNT(*) FROM agent_companion_delivery WHERE goal_id=? AND state IN ('UNREAD','DEFERRED')",
                 Integer.class,id.toString()));
+        var other = active.keySet().stream().filter(k -> !k.equals(audio)).findFirst().orElseThrow();
+        inbox.note(other,"review-note");
+        var restored = new MysqlCompanionSchedule.Goal(id,3,1001,owner.tenantId(),owner.userId());
+        var resumed = new MysqlCompanionInbox(source,restored,reader,clock);
+        var after = resumed.refresh();
+        assertEquals(MysqlCompanionInbox.Response.MUTED,after.get(audio).response());
+        assertEquals(0,after.get(audio).unread());
+        assertEquals("review-note",after.get(other).note());
+        assertEquals(MysqlCompanionInbox.Response.DONE,after.get(other).response());
+        resumed.respond(audio,MysqlCompanionInbox.Response.OPEN,0);
+        assertEquals(MysqlCompanionInbox.Response.OPEN,resumed.refresh().get(audio).response());
+        assertEquals(MysqlCompanionInbox.Response.MUTED,inbox.refresh().get(audio).response());
         when(reader.page(comment,0)).thenReturn(rows.subList(1,8));
         assertFalse(inbox.refresh().containsKey(audio));
         doThrow(new SecurityException()).when(reader).verify();

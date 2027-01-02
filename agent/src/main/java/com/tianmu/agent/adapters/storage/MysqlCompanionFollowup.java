@@ -191,6 +191,11 @@ public final class MysqlCompanionFollowup {
         db.query("SELECT finding_id,state FROM agent_companion_followup WHERE tenant_id=? AND owner_user_id=? AND goal_id=? AND goal_version=?",
                 r -> { states.put(UUID.fromString(r.getString(1)),r.getString(2)); },
                 g.tenant(),g.user(),g.id().toString(),g.version());
+        if (g.version()>1) db.query("""
+                SELECT DISTINCT finding_id FROM agent_companion_followup
+                WHERE tenant_id=? AND owner_user_id=? AND goal_id=? AND goal_version<? AND video_id=?
+                """,r -> { states.putIfAbsent(UUID.fromString(r.getString(1)),"PREVIOUS"); },
+                g.tenant(),g.user(),g.id().toString(),g.version(),g.video());
         return states;
     }
 

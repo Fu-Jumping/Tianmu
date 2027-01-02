@@ -36,7 +36,7 @@ async function run() {
           return route.fulfill({ status: 200, body: '' })
         }
         if (pathname === '/api/agent/companion/goal') return route.fulfill({ json: checked ? {
-          inboxEnabled: true, followupEnabled: true, followups: review ? { first: review.state } : {},
+          inboxEnabled: true, followupEnabled: true, followups: review ? { first: review.state } : width === 390 && note ? { first: 'PREVIOUS' } : {},
           findings: { first: '环境变量的配置步骤不清楚' },
           activity: [{ started: '2027-01-02 10:17:00', outcome: 'DONE', scanned: 5, pending: 0 }]
         } : { findings: {}, activity: [] } })
@@ -171,7 +171,8 @@ async function run() {
       await expect(page.getByText('待处理 1')).toBeVisible()
       await audio.click()
       await expect(page.getByText('修改项 · 补充环境变量配置步骤')).toBeVisible()
-      await button('安排回访').click()
+      await button(width === 390 ? '重新安排回访' : '安排回访').click()
+      if (width === 390) await expect(page.getByText(/原回访不会自动继续/)).toBeVisible()
       await page.locator('.review select').first().selectOption('next')
       await page.locator('input[type=datetime-local]').fill('2027-01-01T10:00')
       await button('确认安排').click()

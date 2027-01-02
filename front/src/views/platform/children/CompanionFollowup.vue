@@ -1,6 +1,6 @@
 <template>
   <div class="review">
-    <button v-if="!open" type="button" @click="start">{{ state ? '查看回访' : '安排回访' }}</button>
+    <button v-if="!open" type="button" @click="start">{{ state === 'PREVIOUS' ? '重新安排回访' : state ? '查看回访' : '安排回访' }}</button>
     <template v-else>
       <strong>改动回访</strong>
       <p v-if="error" role="alert">{{ error }}</p>
@@ -35,7 +35,8 @@
           <p v-if="waiting">观察至 {{ date(result.dueMs) }}，回访截止 {{ date(result.deadlineMs) }}。</p>
         </template>
       </template>
-      <template v-if="!state && !result">
+      <template v-if="(!state || state === 'PREVIOUS') && !result">
+        <p v-if="state === 'PREVIOUS'">授权状态已变更，原回访不会自动继续。请核对修改项后重新安排。</p>
         <p v-if="!options.length">请先在设置中为新一期视频创建目标并授权。</p>
         <form v-else @submit.prevent="submit">
           <label>可比的新一期
@@ -59,7 +60,7 @@
           <button :disabled="busy" type="submit">确认安排</button>
         </form>
       </template>
-      <button v-if="waiting || (state && error)" type="button" :disabled="busy" @click="load()">刷新回访</button>
+      <button v-if="waiting || (state && state !== 'PREVIOUS' && error)" type="button" :disabled="busy" @click="load()">刷新回访</button>
       <span v-if="busy" role="status">正在核对…</span>
     </template>
   </div>
@@ -91,7 +92,7 @@ const date = ms => new Date(ms).toLocaleString()
 const percent = side => Number((100 * side.people / side.total).toFixed(2)) + '%'
 function start() {
   open.value = true
-  if (props.state) load()
+  if (props.state && props.state !== 'PREVIOUS') load()
 }
 function submit() {
   const next = options.value.find(g => g.id === target.value)
