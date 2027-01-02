@@ -145,8 +145,10 @@ class MysqlStorageIntegrationTest {
         assertNull(db.queryForObject("SELECT running FROM agent_companion_scan WHERE goal_id=?",String.class,goal.id().toString()));
         assertEquals("UP",result.trend());
         var resumed = new MysqlCompanionSchedule.Goal(goal.id(),3,goal.video(),goal.tenant(),goal.user());
-        assertEquals("PREVIOUS",service.states(resumed).get(id));
-        assertTrue(service.result(resumed,id).isEmpty());
+        assertEquals("READY",service.states(resumed).get(id));
+        when(reader.read(resumed,comment,hour,1)).thenReturn(before);
+        assertEquals("UP",service.result(resumed,id).orElseThrow().trend());
+        verify(reader).read(resumed,comment,hour,1);
         assertEquals(20,result.before().people());
         assertEquals(200,result.before().total());
         assertEquals(5,result.after().people());
@@ -431,7 +433,8 @@ class MysqlStorageIntegrationTest {
         assertEquals(MysqlCompanionInbox.Response.DONE,after.get(other).response());
         resumed.respond(audio,MysqlCompanionInbox.Response.OPEN,0);
         assertEquals(MysqlCompanionInbox.Response.OPEN,resumed.refresh().get(audio).response());
-        assertEquals(MysqlCompanionInbox.Response.MUTED,inbox.refresh().get(audio).response());
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_companion_todo WHERE goal_id=? AND finding_id=?",
+                Integer.class,id.toString(),audio.toString()));
         when(reader.page(comment,0)).thenReturn(rows.subList(1,8));
         assertFalse(inbox.refresh().containsKey(audio));
         doThrow(new SecurityException()).when(reader).verify();

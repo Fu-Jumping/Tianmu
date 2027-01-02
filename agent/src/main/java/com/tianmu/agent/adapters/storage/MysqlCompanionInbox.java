@@ -63,7 +63,17 @@ public final class MysqlCompanionInbox {
         this.goal = goal;
         this.reader = reader;
         this.clock = clock;
-        scope = new Object[]{goal.tenant(),goal.user(),goal.id().toString(),goal.version()};
+        scope = new Object[]{goal.tenant(),goal.user(),goal.id().toString(),historyVersion(db,goal)};
+    }
+
+    // Reuse the last legacy partition. New watches always start in partition 1, regardless of grant revision.
+    static long historyVersion(JdbcTemplate db,Goal goal) {
+        long version = db.queryForObject("""
+                SELECT COALESCE(MAX(goal_version),1) FROM agent_companion_todo
+                WHERE tenant_id=? AND owner_user_id=? AND goal_id=?
+                """,Long.class,goal.tenant(),goal.user(),goal.id().toString());
+        if (version>goal.version()) throw new ConcurrentModificationException("Stale goal");
+        return version;
     }
 
     private Object[] key(UUID finding) {
@@ -129,7 +139,6 @@ public final class MysqlCompanionInbox {
             if (!lock()) return result;
             if (!commentLinks.equals(links(Source.COMMENT)) || !danmakuLinks.equals(links(Source.DANMAKU)))
                 throw new ConcurrentModificationException("Evidence changed during inbox refresh");
-            if (goal.version()>1) restoreDecisions();
             Map<UUID,Response> responses = new HashMap<>();
             Map<UUID,String> notes = new HashMap<>();
             db.query("SELECT finding_id,response,change_note FROM agent_companion_todo"+SCOPE,
@@ -166,18 +175,6 @@ public final class MysqlCompanionInbox {
         });
     }
 
-    // Goal IDs bind one immutable video. Copy decisions under the scan lock, never leases or evidence.
-    private void restoreDecisions() {
-        db.update("""
-                INSERT INTO agent_companion_todo(tenant_id,owner_user_id,goal_id,goal_version,finding_id,response,change_note)
-                SELECT tenant_id,owner_user_id,goal_id,?,finding_id,response,change_note FROM (
-                    SELECT t.*, ROW_NUMBER() OVER (PARTITION BY finding_id ORDER BY goal_version DESC) AS rn
-                    FROM agent_companion_todo t
-                    WHERE tenant_id=? AND owner_user_id=? AND goal_id=? AND goal_version<=?
-                ) latest WHERE rn=1 AND goal_version<?
-                """,goal.version(),goal.tenant(),goal.user(),goal.id().toString(),goal.version(),goal.version());
-    }
-
     private void cancel(UUID id) {
         db.update("UPDATE agent_companion_delivery SET state='CANCELLED'"+SCOPE+
                 "AND finding_id=? AND state IN ('DEFERRED','UNREAD')",key(id));
@@ -190,7 +187,7 @@ public final class MysqlCompanionInbox {
                         null : r.getObject(4,LocalDateTime.class).toInstant(ZoneOffset.UTC),r.getString(5)),key(id));
         Last latest = history.isEmpty() ? null : history.get(0);
         Last prior = history.stream().filter(h -> h.sent()!=null).findFirst().orElse(null);
-        if (prior==null && goal.version()>1) {
+        if (prior==null && (long)scope[3]>1) {
             // Keep the reminder threshold across pauses without accepting old acknowledgement IDs.
             prior = db.query("""
                     SELECT comments,danmaku,sent_at FROM agent_companion_delivery
