@@ -198,6 +198,18 @@ public final class CompanionCheckService {
         return new MysqlCompanionChecks(db,goal.owner(),goal.id(),goal.video(),reader(goal,auth));
     }
 
+    public Object timeline(UUID id,long version,String auth,String before) {
+        var inbox = openInbox(id,version,auth);
+        var items = inbox.refresh();
+        var page = inbox.deliveries(before);
+        var goal = authorize(id,version,auth);
+        return Map.of("items",items,"sessionId",sourceSession(goal),"deliveries",page.deliveries(),"before",page.before());
+    }
+
+    private UUID sourceSession(Goal goal) {
+        return origins.source(goal).orElseGet(() -> runs.mainSession(goal.owner()));
+    }
+
     public Object inbox(UUID id,long version,String auth) {
         return openInbox(id,version,auth).refresh();
     }
@@ -230,7 +242,7 @@ public final class CompanionCheckService {
         var page = new RequestContext(Long.toString(goal.video()),"",null,null,
                 new RequestContext.ViewerInput(item.title(),quotes));
         String message = action.message(goal.video());
-        var session = origins.source(goal).orElseGet(() -> runs.mainSession(goal.owner()));
+        var session = sourceSession(goal);
         var scope = identity.forCreate(auth.substring(7),message,null,page,session);
         if (!scope.covers(goal.owner())) throw unavailable();
         reader.verify();

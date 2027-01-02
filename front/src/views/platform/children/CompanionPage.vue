@@ -1,5 +1,6 @@
 <template>
-  <AgentWorkspace companion creator @show-chat="openTab('feed')" :class="{ panel: settings || editing || tab === 'activity' }">
+  <AgentWorkspace companion creator :deliveries="findings?.timeline" :older-deliveries="findings?.hasOlder"
+    @open-delivery="findings?.openDelivery($event)" @older-deliveries="findings?.loadEarlier()" @show-chat="openTab('feed')" :class="{ panel: settings || editing || tab === 'activity' }">
     <template #controls="{ newChat, busy: running }">
       <button class="portrait" aria-label="Echo Dots 工作动态" :title="tab === 'activity' ? '返回发现' : '查看动态'" :aria-expanded="tab === 'activity'" @click="openTab(tab === 'activity' ? 'feed' : 'activity')">
         <span class="face"><img src="@/assets/companion.jpg" alt="" width="78" height="78"></span>
@@ -35,7 +36,7 @@
     <section ref="home" class="companion" aria-label="Echo Dots">
     <p v-if="error" role="alert">{{ error }} <button @click="refresh" :disabled="busy">刷新</button></p>
     <template v-if="!settings && !editing && !busy && !error">
-      <CompanionFindings v-if="active.length" :activity="tab === 'activity'" :goals="active" :chatting="chatting" />
+      <CompanionFindings v-if="active.length" ref="findings" :session-id="sessionId" :activity="tab === 'activity'" :goals="active" :chatting="chatting" />
       <p v-else class="empty">{{ goals.length ? '暂时没有关注中的视频。你可以在任务里恢复关注。' : '我是 Echo Dots，想先看哪期视频的反馈？' }}</p>
     </template>
     <div v-if="!editing && !busy && !error && (settings || !goals.length)" class="task-heading">
@@ -97,6 +98,7 @@ function expiry(utc) {
   return date.toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
 }
 const labels = { PAUSED: '已暂停', REVOKED: '已撤销', EXPIRED: '已过期，请重新创建', UNAVAILABLE: '不可用' }
+const findings = ref(null)
 const goals = ref([]), busy = ref(false), error = ref(''), editing = ref(false)
 const settings = ref(false), home = ref(null)
 const active = computed(() => goals.value.filter(g => g.state === 'ACTIVE'))

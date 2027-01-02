@@ -13,6 +13,34 @@ import java.util.*;
 public final class MysqlCompanionInbox {
     public enum Response { OPEN, DONE, INACCURATE, MUTED }
     public record Item(String title, int comments, int danmaku, boolean verifyOnly, Response response, long unread, String note) {}
+    public record Delivery(UUID finding, long sequence, Instant at) {
+        public String cursor() { return at + "|" + finding + "|" + sequence; }
+    }
+    public record Page(List<Delivery> deliveries, String before) {}
+
+    public Page deliveries(String before) {
+        var args = new ArrayList<>(Arrays.asList(scope));
+        String filter = "";
+        if (before!=null && !before.isEmpty()) {
+            try {
+                var parts = before.split("[|]",-1);
+                if (parts.length!=3) throw new IllegalArgumentException();
+                args.add(LocalDateTime.ofInstant(Instant.parse(parts[0]),ZoneOffset.UTC));
+                args.add(UUID.fromString(parts[1]).toString());
+                args.add(Long.parseLong(parts[2]));
+                filter = " AND (sent_at,finding_id,sequence_no)<(?,?,?)";
+            } catch (DateTimeException | IllegalArgumentException invalid) {
+                throw new com.tianmu.agent.core.AgentException("INVALID_REQUEST","Invalid delivery cursor");
+            }
+        }
+        var rows = db.query("SELECT finding_id,sequence_no,sent_at FROM agent_companion_delivery"+SCOPE+
+                "AND state IN ('READ','UNREAD') AND sent_at IS NOT NULL"+filter+
+                " ORDER BY sent_at DESC,finding_id DESC,sequence_no DESC LIMIT 51",
+                (r,i) -> new Delivery(UUID.fromString(r.getString(1)),r.getLong(2),
+                        r.getObject(3,LocalDateTime.class).toInstant(ZoneOffset.UTC)),args.toArray());
+        return rows.size()>50 ? new Page(rows.subList(0,50),rows.get(49).cursor()) : new Page(rows,"");
+    }
+
     private record Link(UUID finding, String fingerprint, String signal) {}
     private record Last(long seq, int comments, int danmaku, Instant sent, String state) {}
     private static final String SCOPE = " WHERE tenant_id=? AND owner_user_id=? AND goal_id=? AND goal_version=? ";
