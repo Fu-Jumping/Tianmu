@@ -6,7 +6,11 @@ const root = path.resolve(__dirname, '../dist')
 async function run() {
   const browser = await chromium.launch()
   try {
-    for (const width of [390, 1280]) {
+    for (const { width, previous, followupEnabled } of [
+      { width: 390, previous: true, followupEnabled: true },
+      { width: 390, previous: true, followupEnabled: false },
+      { width: 1280, previous: false, followupEnabled: true }
+    ]) {
       const page = await browser.newPage({ viewport: { width, height: 900 } })
       await page.addInitScript(() => localStorage.setItem('TIANMU_USER', JSON.stringify({ userId: '9', token: 'fixture', nickname: '测试创作者' })))
       const goals = []
@@ -36,7 +40,7 @@ async function run() {
           return route.fulfill({ status: 200, body: '' })
         }
         if (pathname === '/api/agent/companion/goal') return route.fulfill({ json: checked ? {
-          inboxEnabled: true, followupEnabled: true, followups: review ? { first: review.state } : {},
+          inboxEnabled: true, followupEnabled, followups: review ? { first: review.state } : previous && note ? { first: 'PREVIOUS' } : {},
           findings: { first: '环境变量的配置步骤不清楚' },
           activity: [{ started: '2027-01-02 10:17:00', outcome: 'DONE', scanned: 5, pending: 0 }]
         } : { findings: {}, activity: [] } })
@@ -171,7 +175,13 @@ async function run() {
       await expect(page.getByText('待处理 1')).toBeVisible()
       await audio.click()
       await expect(page.getByText('修改项 · 补充环境变量配置步骤')).toBeVisible()
-      await button('安排回访').click()
+      if (!followupEnabled) {
+        await expect(page.getByRole('button', { name: /回访/ })).toHaveCount(0)
+        await page.close()
+        continue
+      }
+      await button(previous ? '重新安排回访' : '安排回访').click()
+      if (previous) await expect(page.getByText(/原回访不会自动继续/)).toBeVisible()
       await page.locator('.review select').first().selectOption('next')
       await page.locator('input[type=datetime-local]').fill('2027-01-01T10:00')
       await button('确认安排').click()

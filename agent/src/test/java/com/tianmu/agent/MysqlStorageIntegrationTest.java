@@ -60,6 +60,11 @@ class MysqlStorageIntegrationTest {
         assertEquals("WAITING",service.states(goal).get(id));
         assertEquals(now,service.result(goal,id).orElseThrow().dueMs());
         service.poll(now-1,model,control);
+        String scan = " WHERE goal_id=?";
+        db.update("UPDATE agent_companion_scan SET running=UUID(),deadline=UTC_TIMESTAMP(6)+INTERVAL 1 MINUTE"+scan,goal.id().toString());
+        service.poll(now,model,control);
+        assertEquals("WAITING",service.states(goal).get(id));
+        db.update("UPDATE agent_companion_scan SET deadline=UTC_TIMESTAMP(6)-INTERVAL 1 MINUTE"+scan,goal.id().toString());
         verify(model,never()).infer(any(),any(),any());
         var matches = java.util.stream.IntStream.rangeClosed(1,205).filter(i -> i<=20 || i>200).boxed().toList();
         when(model.infer(anyString(),anyMap(),any())).thenReturn(mapper.valueToTree(Map.of("ids",matches)));
@@ -67,7 +72,11 @@ class MysqlStorageIntegrationTest {
         service.poll(now+1,model,control);
         var result = service.result(goal,id).orElseThrow();
         assertEquals("READY",result.state());
+        assertNull(db.queryForObject("SELECT running FROM agent_companion_scan WHERE goal_id=?",String.class,goal.id().toString()));
         assertEquals("UP",result.trend());
+        var resumed = new MysqlCompanionSchedule.Goal(goal.id(),3,goal.video(),goal.tenant(),goal.user());
+        assertEquals("PREVIOUS",service.states(resumed).get(id));
+        assertTrue(service.result(resumed,id).isEmpty());
         assertEquals(20,result.before().people());
         assertEquals(200,result.before().total());
         assertEquals(5,result.after().people());
@@ -99,6 +108,16 @@ class MysqlStorageIntegrationTest {
             } else assertNull(actual.trend());
         }
         verify(model,times(3)).infer(any(),any(),any());
+        var inbox = new MysqlCompanionInbox(source,goal,mock(MysqlCompanionChecks.Reader.class),Clock.systemUTC());
+        inbox.respond(id,MysqlCompanionInbox.Response.OPEN,0);
+        inbox.note(id,"new change");
+        assertFalse(service.states(goal).containsKey(id));
+        for (int i=0;i<2;i++) service.schedule(goal,id,next,comment,effective,1,now);
+        assertEquals("WAITING",service.states(goal).get(id));
+        service.poll(now+25*hour,model,control);
+        assertEquals("EXPIRED",service.states(goal).get(id));
+        assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM agent_companion_followup WHERE finding_id=?",Integer.class,id.toString()));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_companion_followup WHERE finding_id=? AND started_ms IS NOT NULL",Integer.class,id.toString()));
     }
 
     @Test void companionHttpUsesSeparateCredentialsAndSkipsEmptyPages() throws Exception {
@@ -257,6 +276,18 @@ class MysqlStorageIntegrationTest {
         assertEquals(0,new JdbcTemplate(source).queryForObject(
                 "SELECT COUNT(*) FROM agent_companion_delivery WHERE goal_id=? AND state IN ('UNREAD','DEFERRED')",
                 Integer.class,id.toString()));
+        var other = active.keySet().stream().filter(k -> !k.equals(audio)).findFirst().orElseThrow();
+        inbox.note(other,"review-note");
+        var restored = new MysqlCompanionSchedule.Goal(id,3,1001,owner.tenantId(),owner.userId());
+        var resumed = new MysqlCompanionInbox(source,restored,reader,clock);
+        var after = resumed.refresh();
+        assertEquals(MysqlCompanionInbox.Response.MUTED,after.get(audio).response());
+        assertEquals(0,after.get(audio).unread());
+        assertEquals("review-note",after.get(other).note());
+        assertEquals(MysqlCompanionInbox.Response.DONE,after.get(other).response());
+        resumed.respond(audio,MysqlCompanionInbox.Response.OPEN,0);
+        assertEquals(MysqlCompanionInbox.Response.OPEN,resumed.refresh().get(audio).response());
+        assertEquals(MysqlCompanionInbox.Response.MUTED,inbox.refresh().get(audio).response());
         when(reader.page(comment,0)).thenReturn(rows.subList(1,8));
         assertFalse(inbox.refresh().containsKey(audio));
         doThrow(new SecurityException()).when(reader).verify();
