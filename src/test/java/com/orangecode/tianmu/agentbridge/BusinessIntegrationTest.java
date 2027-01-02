@@ -29,6 +29,9 @@ class BusinessIntegrationTest {
         assertThrows(BridgeException.class, () -> api.create(new CompanionController.Create(1002,true)));
         assertThrows(BridgeException.class, () -> api.create(new CompanionController.Create(1001,false)));
         var id = api.create(new CompanionController.Create(1001,true));
+        assertEquals(id,api.create(id,new CompanionController.Create(1001,true)));
+        assertEquals(1,api.list().size());
+        assertThrows(BridgeException.class, () -> api.create(id,new CompanionController.Create(1002,true)));
         var page = new CompanionController.Page(id,1,"COMMENT",0);
         try {
             db.update("INSERT INTO comment(comment_id,video_id,user_id,content,create_time) VALUES(990001,1001,882,'fixture',NOW())");
