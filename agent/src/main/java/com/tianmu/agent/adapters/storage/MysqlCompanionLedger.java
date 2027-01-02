@@ -104,10 +104,11 @@ public final class MysqlCompanionLedger {
 
     /** The caller resolves text only for the exact source revision, outside storage. */
     public boolean classify(Map<Key,CompanionClassifier.Item> input, CompanionClassifier.Model model, CallControl control) {
-        return classify(input,model,control,() -> {});
+        return classify(input,model,control,() -> {},() -> {});
     }
 
-    boolean classify(Map<Key,CompanionClassifier.Item> input, CompanionClassifier.Model model, CallControl control, Runnable check) {
+    boolean classify(Map<Key,CompanionClassifier.Item> input, CompanionClassifier.Model model, CallControl control,
+                     Runnable recheckPages, Runnable beforeCommit) {
         if (input.isEmpty()) return false;
         if (input.size() > CompanionClassifier.MAX_ITEMS) throw new IllegalArgumentException("Batch too large");
         var rows = new LinkedHashMap<>(input);
@@ -146,6 +147,8 @@ public final class MysqlCompanionLedger {
                     """, usage.charged() - before.charged(), usage.reported() == before.reported(),
                     owner.tenantId(), owner.userId(), goal.toString(), batch.toString());
         }
+        control.checkpoint();
+        recheckPages.run();
         tx.executeWithoutResult(status -> {
             control.checkpoint();
             String[] signals = new String[keys.size()];
@@ -179,7 +182,7 @@ public final class MysqlCompanionLedger {
                         goal.toString(), key.source().name(), key.video(), key.feedback(), key.revision()) != 1)
                     throw new ConcurrentModificationException("Stale evidence");
             }
-            check.run();
+            beforeCommit.run();
             db.update("""
                     UPDATE agent_companion_batch SET committed=true WHERE tenant_id=? AND owner_user_id=? AND goal_id=? AND batch_id=?
                     """, owner.tenantId(), owner.userId(), goal.toString(), batch.toString());

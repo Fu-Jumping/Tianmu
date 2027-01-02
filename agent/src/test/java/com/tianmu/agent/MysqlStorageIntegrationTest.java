@@ -127,6 +127,7 @@ class MysqlStorageIntegrationTest {
         var requests = new java.util.concurrent.atomic.AtomicInteger();
         var available = new java.util.concurrent.atomic.AtomicBoolean();
         var offline = new java.util.concurrent.atomic.AtomicBoolean();
+        var failRefresh = new java.util.concurrent.atomic.AtomicBoolean(true);
         server.createContext("/api/", exchange -> {
             boolean page = exchange.getRequestURI().getPath().equals("/api/internal/agent/companion/page");
             var headers = exchange.getRequestHeaders();
@@ -136,6 +137,13 @@ class MysqlStorageIntegrationTest {
             if (offline.get() && !page) ok = false;
             var data = page ? mapper.readTree(exchange.getRequestBody()) : null;
             boolean sample = page && (offline.get() || available.get()) && data.path("after").asLong()==0 && "COMMENT".equals(data.path("source").asText());
+            if (sample && failRefresh.get() && db.queryForObject(
+                    "SELECT COUNT(*) FROM agent_companion_event WHERE goal_id=? AND refresh_pending",Integer.class,goal.toString())==1) {
+                failRefresh.set(false);
+                exchange.sendResponseHeaders(503,-1);
+                exchange.close();
+                return;
+            }
             byte[] body = mapper.writeValueAsBytes(sample ? List.of(new MysqlCompanionChecks.Row(1,"low volume",null,null,"a".repeat(64)))
                     : page ? List.of() : List.of(Map.of("id",goal,"version",1,"video","1001","state","ACTIVE")));
             exchange.sendResponseHeaders(ok ? 200 : 403,body.length);
@@ -179,8 +187,12 @@ class MysqlStorageIntegrationTest {
             var ledger = new MysqlCompanionLedger(source,owner,goal);
             assertTrue(ledger.findings().isEmpty());
             queue.set(scheduled,true);
-            app.poll(new CancellationToken());
+            assertThrows(AgentException.class,()->app.poll(new CancellationToken()));
+            assertFalse(failRefresh.get());
             assertEquals(1,ledger.findings().size());
+            assertEquals(1,db.update("UPDATE agent_companion_event SET available_at=UTC_TIMESTAMP(6) WHERE goal_id=? AND refresh_pending AND lease_id IS NULL",goal.toString()));
+            app.poll(new CancellationToken());
+            assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_companion_todo WHERE goal_id=?",Integer.class,goal.toString()));
             assertTrue(queue.claim().isEmpty());
             app.poll(new CancellationToken());
             verify(client,times(2)).completeStructuredOnce(anyString(),anyList(),anyInt(),anyInt(),any());
@@ -227,7 +239,10 @@ class MysqlStorageIntegrationTest {
                            {"title":"bug","prior":null,"signal":"CODE_ERROR","ids":[5]},
                            {"title":"noise","prior":null,"signal":"VETO","ids":[6,7,8]}],"skip":[]}
                 """));
-        when(reader.page(comment,0)).thenReturn(rows);
+        when(reader.page(comment,0)).thenAnswer(call -> {
+            assertFalse(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive());
+            return rows;
+        });
         checks.run(UUID.randomUUID(),1,model,control);
         var findings = checks.findings();
         var audio = findings.entrySet().stream().filter(e -> e.getValue().equals("audio")).findFirst().orElseThrow().getKey();
@@ -236,6 +251,15 @@ class MysqlStorageIntegrationTest {
         var day = Instant.parse("2027-01-02T00:00:00Z");
         when(clock.instant()).thenReturn(night);
         var inbox = new MysqlCompanionInbox(source,goal,reader,clock);
+        doAnswer(call -> {
+            assertFalse(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive());
+            assertEquals(1,db.update("UPDATE agent_companion_evidence SET signal_kind='VETO' WHERE goal_id=? AND feedback_id=1",id.toString()));
+            return rows;
+        }).when(reader).page(comment,0);
+        assertThrows(ConcurrentModificationException.class,inbox::refresh);
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM agent_companion_todo WHERE goal_id=?",Integer.class,id.toString()));
+        db.update("UPDATE agent_companion_evidence SET signal_kind='NORMAL' WHERE goal_id=? AND feedback_id=1",id.toString());
+        doReturn(rows).when(reader).page(comment,0);
         assertTrue(inbox.refresh().values().stream().allMatch(item -> item.unread()==0));
         assertEquals(3,inbox.refresh().get(audio).comments());
         when(reader.page(comment,0)).thenThrow(new IllegalStateException("unavailable"));

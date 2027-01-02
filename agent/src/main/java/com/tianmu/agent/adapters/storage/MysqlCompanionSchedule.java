@@ -12,7 +12,7 @@ public final class MysqlCompanionSchedule {
     public record Goal(UUID id,long version,long video,String tenant,String user) {
         public AccessScope owner() { return new AccessScope(tenant,user,Set.of(video)); }
     }
-    public record Lease(Goal goal,UUID request) {}
+    public record Lease(Goal goal,UUID request,boolean refreshPending) {}
     public enum State { OFF, ACTIVE, PAUSED }
     private final JdbcTemplate db;
     private final TransactionTemplate tx;
@@ -69,16 +69,16 @@ public final class MysqlCompanionSchedule {
     public Optional<Lease> claim() {
         return tx.execute(s -> {
             var jobs = db.query("""
-                    SELECT t.goal_id,t.goal_version,t.video_id,t.tenant_id,t.owner_user_id,e.lease_id
+                    SELECT t.goal_id,t.goal_version,t.video_id,t.tenant_id,t.owner_user_id,e.lease_id,e.refresh_pending
                     FROM agent_companion_event e JOIN agent_companion_timer t USING(goal_id,goal_version)
                     WHERE t.next_due IS NOT NULL AND e.available_at<=UTC_TIMESTAMP(6)
                     ORDER BY e.available_at LIMIT 1 FOR UPDATE SKIP LOCKED
                     """, (r,i) -> new Lease(new Goal(UUID.fromString(r.getString(1)),r.getLong(2),r.getLong(3),
-                    r.getString(4),r.getString(5)),r.getString(6)==null ? null : UUID.fromString(r.getString(6))));
+                    r.getString(4),r.getString(5)),r.getString(6)==null ? null : UUID.fromString(r.getString(6)),r.getBoolean(7)));
             if (jobs.isEmpty()) return Optional.empty();
             var previous = jobs.get(0);
             if (previous.request()!=null && failure(previous.goal())) return Optional.empty();
-            var lease = new Lease(previous.goal(),UUID.randomUUID());
+            var lease = new Lease(previous.goal(),UUID.randomUUID(),previous.refreshPending());
             db.update("UPDATE agent_companion_event SET lease_id=?,available_at=UTC_TIMESTAMP(6)+INTERVAL 2 MINUTE WHERE goal_id=?",
                     lease.request().toString(),lease.goal().id().toString());
             return Optional.of(lease);
@@ -91,6 +91,15 @@ public final class MysqlCompanionSchedule {
                 SET e.available_at=UTC_TIMESTAMP(6)+INTERVAL 2 MINUTE
                 WHERE e.goal_id=? AND e.goal_version=? AND e.lease_id=? AND e.available_at>UTC_TIMESTAMP(6)
                 AND t.next_due IS NOT NULL
+                """,job.goal().id().toString(),job.goal().version(),job.request().toString())!=1)
+            throw new ConcurrentModificationException("Lost companion lease");
+    }
+
+    // Joins the scan commit. A later retry must not classify another batch.
+    public void requireRefresh(Lease job) {
+        if (db.update("""
+                UPDATE agent_companion_event SET refresh_pending=TRUE
+                WHERE goal_id=? AND goal_version=? AND lease_id=? AND available_at>UTC_TIMESTAMP(6)
                 """,job.goal().id().toString(),job.goal().version(),job.request().toString())!=1)
             throw new ConcurrentModificationException("Lost companion lease");
     }

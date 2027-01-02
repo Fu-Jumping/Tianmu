@@ -191,7 +191,9 @@ public final class MysqlCompanionChecks {
                                 if (ids.contains(row.id()) && !current.contains(row))
                                     throw new ConcurrentModificationException("Feedback changed during inference");
                         }
-                        // Joins the ledger transaction. A stale link also rolls back event acknowledgement.
+                    },() -> {
+                        // Keep the final authorization check and lease fence inside the commit.
+                        reader.verify();
                         finish(request,result,count,remaining);
                     })) throw new ConcurrentModificationException("Batch no longer pending");
                     return;
