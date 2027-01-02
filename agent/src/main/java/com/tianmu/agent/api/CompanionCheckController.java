@@ -29,6 +29,12 @@ public record CompanionCheckController(CompanionCheckService service) {
         return Map.of("state",service.automatic(id,version,auth,enabled));
     }
 
+    @PostMapping(value="/inbox",params="timeline")
+    public Object timeline(@PathVariable UUID id,@RequestParam long version,
+                           @RequestParam(defaultValue="") String before,@RequestHeader("Authorization") String auth) {
+        return service.timeline(id,version,auth,before);
+    }
+
     @PostMapping("/inbox")
     public Object inbox(@PathVariable UUID id,@RequestParam long version,@RequestHeader("Authorization") String auth) {
         return service.inbox(id,version,auth);

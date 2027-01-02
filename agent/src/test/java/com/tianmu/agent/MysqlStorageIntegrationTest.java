@@ -27,6 +27,28 @@ import static org.mockito.Mockito.*;
 /** Opt-in real MySQL/Redis integration. Refuses URLs outside a database ending in _it. */
 @EnabledIfEnvironmentVariable(named="AGENT_STORAGE_IT", matches="true")
 class MysqlStorageIntegrationTest {
+    @Test void deliveryCursorSurvivesRestartAndTiedTimes() {
+        var goal = new MysqlCompanionSchedule.Goal(UUID.randomUUID(),1,1001,owner.tenantId(),owner.userId());
+        var reader = mock(MysqlCompanionChecks.Reader.class);
+        var finding = UUID.randomUUID();
+        for (int n=1;n<=54;n++) db.update("""
+                INSERT INTO agent_companion_delivery(tenant_id,owner_user_id,goal_id,goal_version,finding_id,
+                    sequence_no,comments,danmaku,state,sent_at) VALUES(?,?,?,1,?,?,3,0,?,'2027-01-01 10:00:00')
+                """,goal.tenant(),goal.user(),goal.id().toString(),finding.toString(),n,
+                n==54?"CANCELLED":n==53?"DEFERRED":n==52?"UNREAD":"READ");
+        var page = new MysqlCompanionInbox(source,goal,reader,Clock.systemUTC()).deliveries("");
+        assertEquals(50,page.deliveries().size());
+        assertEquals(52,page.deliveries().get(0).sequence());
+        var restarted = new MysqlCompanionInbox(source,goal,reader,Clock.systemUTC());
+        assertEquals(page,restarted.deliveries(""));
+        var tail = restarted.deliveries(page.before());
+        assertEquals(List.of(2L,1L),tail.deliveries().stream().map(MysqlCompanionInbox.Delivery::sequence).toList());
+        assertEquals("",tail.before());
+        assertThrows(AgentException.class,()->restarted.deliveries("bad"));
+        var other = new MysqlCompanionSchedule.Goal(goal.id(),1,1001,goal.tenant(),"bob");
+        assertTrue(new MysqlCompanionInbox(source,other,reader,Clock.systemUTC()).deliveries("").deliveries().isEmpty());
+    }
+
     @Test void companionOriginIsImmutableOwnedAndFallsBackToMain() {
         var origins = new com.tianmu.agent.adapters.storage.MysqlCompanionOrigins(source);
         var topic = create("独立专题").sessionId;
@@ -232,6 +254,12 @@ class MysqlStorageIntegrationTest {
             assertThrows(AgentException.class,()->api.inbox(goal,1,"Bearer creator"));
             org.springframework.test.util.ReflectionTestUtils.setField(app,"inboxEnabled",true);
             assertEquals(Map.of(),api.inbox(goal,1,"Bearer creator"));
+            var timeline = mapper.valueToTree(api.timeline(goal,1,"","Bearer creator"));
+            assertEquals(topic.toString(),timeline.path("sessionId").asText());
+            assertTrue(timeline.path("deliveries").isArray());
+            assertTrue(timeline.path("deliveries").isEmpty());
+            assertThrows(AgentException.class,()->api.timeline(goal,2,"","Bearer creator"));
+            verifyNoInteractions(runs);
             assertThrows(AgentException.class,()->api.schedule(goal,1,true,"Bearer creator"));
             org.springframework.test.util.ReflectionTestUtils.setField(app,"backgroundEnabled",true);
             assertEquals("ACTIVE",api.schedule(goal,1,true,"Bearer creator").get("state"));
@@ -338,10 +366,12 @@ class MysqlStorageIntegrationTest {
         assertEquals(1,active.values().stream().filter(item -> item.unread()>0).count());
         long seq = active.get(audio).unread();
         assertEquals(2,seq);
+        assertEquals(seq,inbox.deliveries("").deliveries().get(0).sequence());
         assertEquals(seq,inbox.refresh().get(audio).unread());
         inbox.respond(audio,null,seq-1);
         assertEquals(seq,inbox.refresh().get(audio).unread());
         inbox.respond(audio,null,seq);
+        assertEquals(1,inbox.deliveries("").deliveries().size());
         assertEquals(0,inbox.refresh().get(audio).unread());
         var more = new ArrayList<>(rows);
         more.add(new MysqlCompanionChecks.Row(9,"more",null,null,"a".repeat(64)));
