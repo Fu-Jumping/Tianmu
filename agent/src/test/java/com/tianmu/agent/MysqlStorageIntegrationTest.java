@@ -134,6 +134,11 @@ class MysqlStorageIntegrationTest {
         for (int i=0;i<2;i++) service.schedule(goal,id,next,comment,effective,1,now);
         assertThrows(AgentException.class,()->service.schedule(goal,id,next,comment,effective,2,now));
         assertEquals("WAITING",service.states(goal).get(id));
+        var renewed = new MysqlCompanionSchedule.Goal(goal.id(),2,goal.video(),goal.tenant(),goal.user());
+        assertEquals("PREVIOUS",service.states(goal,Map.of(next.id(),2L)).get(id));
+        assertEquals("PREVIOUS",service.result(goal,id,Map.of(next.id(),2L)).orElseThrow().state());
+        assertEquals("PREVIOUS",service.states(renewed).get(id));
+        assertEquals("PREVIOUS",service.result(renewed,id).orElseThrow().state());
         assertEquals(now,service.result(goal,id).orElseThrow().dueMs());
         service.poll(now-1,model,control);
         String scan = " WHERE goal_id=?";
@@ -204,6 +209,15 @@ class MysqlStorageIntegrationTest {
         service.poll(now+25*hour,model,control);
         assertEquals("EXPIRED",service.states(goal).get(id));
         assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM agent_companion_followup WHERE finding_id=?",Integer.class,id.toString()));
+        when(reader.read(renewed,comment,0,0)).thenReturn(before);
+        service.schedule(renewed,id,next,comment,effective,1,now);
+        assertEquals("WAITING",service.states(renewed).get(id));
+        when(reader.read(renewed,comment,hour,1)).thenThrow(new IllegalStateException());
+        assertThrows(IllegalStateException.class,()->service.poll(now,model,control));
+        assertEquals("PREVIOUS",service.states(renewed).get(id));
+        service.schedule(renewed,id,next,comment,effective,1,now);
+        service.poll(now+25*hour,model,control);
+        assertEquals("EXPIRED",service.states(renewed).get(id));
         assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_companion_followup WHERE finding_id=? AND started_ms IS NOT NULL",Integer.class,id.toString()));
     }
 
@@ -336,7 +350,13 @@ class MysqlStorageIntegrationTest {
             when(identity.forCreate(eq("creator"),eq(run.message),isNull(),any(),eq(topic))).thenReturn(owner);
             when(runs.create(eq(run.message),eq(owner),eq(topic),eq("finding:"+request),isNull(),
                     argThat(ctx -> ctx.viewerInput().quotes().equals(List.of("评论：low volume"))),isNull())).thenReturn(run);
-            assertEquals(run.id,api.handle(goal,finding,1,action,request,null,"Bearer creator").get("runId"));
+            for (int attempt=0;attempt<2;attempt++)
+                assertEquals(run.id,api.handle(goal,finding,1,action,request,null,"Bearer creator").get("runId"));
+            assertEquals(run.id.toString(),db.queryForObject("SELECT run_id FROM agent_companion_action WHERE finding_id=? AND request_id=?",
+                    String.class,finding.toString(),request.toString()));
+            var actions = new com.tianmu.agent.adapters.storage.MysqlCompanionActions(source);
+            var original = new MysqlCompanionSchedule.Goal(goal,1,1001,owner.tenantId(),owner.userId());
+            assertThrows(AgentException.class,()->actions.reserve(original,finding,"CHECK",request,null,topic));
             db.update("""
                     INSERT INTO agent_companion_delivery(tenant_id,owner_user_id,goal_id,goal_version,finding_id,
                         sequence_no,comments,danmaku,state,sent_at) VALUES(?,?,?,1,?,77,1,0,'READ',UTC_TIMESTAMP())
@@ -358,7 +378,7 @@ class MysqlStorageIntegrationTest {
             api.respond(goal,finding,1,"OPEN",0,"Bearer creator");
             available.set(false);
             assertThrows(AgentException.class,()->api.handle(goal,finding,1,action,request,null,"Bearer creator"));
-            verify(runs,times(2)).create(any(),any(),any(),any(),any(),any(),any());
+            verify(runs,times(3)).create(any(),any(),any(),any(),any(),any(),any());
             var stopped = new CancellationToken();
             stopped.cancel(StopReason.SHUTDOWN);
             assertThrows(AgentException.class,()->app.poll(stopped));

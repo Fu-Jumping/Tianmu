@@ -41,7 +41,7 @@
         </template>
       </template>
       <template v-if="(!state || state === 'PREVIOUS') && !result">
-        <p v-if="state === 'PREVIOUS'">授权状态已变更，原回访不会自动继续。请核对修改项后重新安排。</p>
+        <p v-if="state === 'PREVIOUS'">授权已变更或原回访未完成，不会自动继续。请核对修改项后重新安排。</p>
         <p v-if="!options.length">请先在任务里关注新一期视频。</p>
         <form v-else @submit.prevent="submit">
           <label>可比的新一期
@@ -120,6 +120,7 @@ async function load(plan) {
   try {
     result.value = await companionFollowup(props.goal, props.finding, plan, controller.signal)
     emit('updated', result.value.state)
+    if (result.value.state === 'PREVIOUS') result.value = null
   } catch {
     error.value = '无法核对回访，请检查两期授权、发布时间和观察时长。'
   } finally { busy.value = false }

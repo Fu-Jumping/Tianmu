@@ -31,7 +31,12 @@ public final class MysqlCompanionFollowup {
     public record Result(String state,String video,Source source,long effectiveMs,int hours,long dueMs,long deadlineMs,long offsetMs,
                          Counts before,Counts after,String trend) {}
     private record Job(long historyVersion,Goal goal,UUID finding,long revision,Goal next,Source source,long originalMs,long nextMs,long effectiveMs,
-                       int hours,long due,long deadline,String state,String hash,String mask,String title,String version) {
+                       int hours,long due,long deadline,String state,String hash,String mask,String title,String version,boolean started) {
+        boolean replaceable(Goal current,long targetVersion) {
+            return !started && (state.equals("FAILED") ||
+                    ((state.equals("WAITING") || state.equals("EXPIRED")) &&
+                    (goal.version()<current.version() || next.version()<targetVersion)));
+        }
         long offset() { return Math.max(0,effectiveMs-nextMs); }
         Result status(String state) {
             return new Result(state,Long.toString(next.video()),source,effectiveMs,hours,due,deadline,offset(),null,null,null);
@@ -72,7 +77,7 @@ public final class MysqlCompanionFollowup {
                 new Goal(UUID.fromString(r.getString("next_goal")),r.getLong("next_version"),r.getLong("next_video"),tenant,user),
                 Source.valueOf(r.getString("source")),r.getLong("original_ms"),r.getLong("next_ms"),r.getLong("effective_ms"),
                 r.getInt("hours_count"),r.getLong("due_ms"),r.getLong("deadline_ms"),r.getString("state"),
-                r.getString("sample_hash"),r.getString("matches_mask"),r.getString("title"),r.getString("prompt_version"));
+                r.getString("sample_hash"),r.getString("matches_mask"),r.getString("title"),r.getString("prompt_version"),r.getObject("started_ms")!=null);
     }
 
     public void schedule(Goal g,UUID finding,Goal next,Source source,long effective,int hours,long now) {
@@ -88,17 +93,29 @@ public final class MysqlCompanionFollowup {
         long deadline = Math.min(Math.min(a.expiresMs(),b.expiresMs()),Math.max(due,now)+Duration.ofDays(1).toMillis());
         if (deadline<=Math.max(due,now)) throw invalid();
         long history = MysqlCompanionInbox.historyVersion(db,g);
-        db.update("""
-                INSERT INTO agent_companion_followup(tenant_id,owner_user_id,goal_id,goal_version,finding_id,change_no,execution_version,video_id,
-                    next_goal,next_version,next_video,source,original_ms,next_ms,effective_ms,hours_count,due_ms,deadline_ms,state)
-                SELECT tenant_id,owner_user_id,goal_id,goal_version,finding_id,change_no,?,?,?,?,?,?,?,?,?,?,?,?,'WAITING'
-                FROM agent_companion_todo
-                """+KEY+" AND response='DONE' AND change_note IS NOT NULL ON DUPLICATE KEY UPDATE state=state",
-                g.version(),g.video(),next.id().toString(),next.version(),next.video(),source.name(),a.publishedMs(),b.publishedMs(),
-                effective,hours,due,deadline,g.tenant(),g.user(),g.id().toString(),history,finding.toString());
-        var saved = db.query(SELECT+KEY,this::job,g.tenant(),g.user(),g.id().toString(),history,finding.toString());
-        if (saved.isEmpty() || !saved.get(0).next.equals(next) || saved.get(0).hours!=hours
-                || saved.get(0).effectiveMs!=effective || saved.get(0).source!=source) throw invalid();
+        tx.executeWithoutResult(status -> {
+            var old = locked(g,history,finding);
+            if (old.isPresent() && old.get().replaceable(g,old.get().next.id().equals(next.id()) ? next.version() : 0)) {
+                db.update("DELETE FROM agent_companion_followup"+KEY+"AND change_no=?",
+                        g.tenant(),g.user(),g.id().toString(),history,finding.toString(),old.get().revision);
+            }
+            db.update("""
+                    INSERT INTO agent_companion_followup(tenant_id,owner_user_id,goal_id,goal_version,finding_id,change_no,execution_version,video_id,
+                        next_goal,next_version,next_video,source,original_ms,next_ms,effective_ms,hours_count,due_ms,deadline_ms,state)
+                    SELECT tenant_id,owner_user_id,goal_id,goal_version,finding_id,change_no,?,?,?,?,?,?,?,?,?,?,?,?,'WAITING'
+                    FROM agent_companion_todo
+                    """+KEY+" AND response='DONE' AND change_note IS NOT NULL ON DUPLICATE KEY UPDATE state=state",
+                    g.version(),g.video(),next.id().toString(),next.version(),next.video(),source.name(),a.publishedMs(),b.publishedMs(),
+                    effective,hours,due,deadline,g.tenant(),g.user(),g.id().toString(),history,finding.toString());
+            var saved = db.query(SELECT+KEY,this::job,g.tenant(),g.user(),g.id().toString(),history,finding.toString());
+            if (saved.isEmpty() || !saved.get(0).goal.equals(g) || !saved.get(0).next.equals(next) || saved.get(0).hours!=hours
+                    || saved.get(0).effectiveMs!=effective || saved.get(0).source!=source) throw invalid();
+        });
+    }
+
+    private Optional<Job> locked(Goal g,long history,UUID finding) {
+        return db.query(SELECT+KEY+" FOR UPDATE",this::job,g.tenant(),g.user(),g.id().toString(),
+                history,finding.toString()).stream().findFirst();
     }
 
     private record Pair(Sample a,Sample b) {
@@ -145,12 +162,14 @@ public final class MysqlCompanionFollowup {
         Goal g = j.goal;
         if (!MysqlCompanionChecks.scanAvailable(db,g.tenant(),g.user(),g.id().toString())
                 || MysqlCompanionChecks.callsToday(db,g.tenant(),g.user(),g.id().toString())>=6) return false;
+        if (locked(g,j.historyVersion,j.finding).filter(j::equals).isEmpty()) return false;
         return db.update("UPDATE agent_companion_followup SET state='RUNNING',started_ms=?,model_name=?,prompt_version=?"+
                 KEY+"AND change_no=? AND state='WAITING' AND deadline_ms>?",now,model,VERSION,g.tenant(),g.user(),g.id().toString(),
                 j.historyVersion,j.finding.toString(),j.revision,now)==1;
     }
 
     private void run(Job j,CompanionClassifier.Model model,CallControl control) {
+        boolean attempted = false;
         try {
             var pair = live(j);
             if (pair.a.rows().size()>200 || pair.b.rows().size()>200) { finish(j,"LIMIT",null,null); return; }
@@ -168,6 +187,7 @@ public final class MysqlCompanionFollowup {
             input.put("title",j.title);
             input.put("source",j.source);
             input.put("rows",rows);
+            attempted = true;
             var answer = model.infer(PROMPT,input,control);
             String mask = matchMask(answer,rows.size());
             control.checkpoint();
@@ -175,7 +195,10 @@ public final class MysqlCompanionFollowup {
             if (!hash.equals(live(j).digest())) { finish(j,"CHANGED",null,null); return; }
             finish(j,"READY",hash,mask);
         } catch (RuntimeException ex) {
-            finish(j,"FAILED",null,null);
+            if (attempted) finish(j,"FAILED",null,null);
+            else db.update("UPDATE agent_companion_followup SET state='FAILED',started_ms=NULL"+KEY+
+                    "AND change_no=? AND state='RUNNING'",j.goal.tenant(),j.goal.user(),j.goal.id().toString(),
+                    j.historyVersion,j.finding.toString(),j.revision);
             throw ex;
         }
     }
@@ -200,16 +223,14 @@ public final class MysqlCompanionFollowup {
                 state,hash,mask,g.tenant(),g.user(),g.id().toString(),j.historyVersion,j.finding.toString(),j.revision);
     }
 
-    public Map<UUID,String> states(Goal g) {
+    public Map<UUID,String> states(Goal g) { return states(g,Map.of()); }
+
+    public Map<UUID,String> states(Goal g,Map<UUID,Long> versions) {
         long history = MysqlCompanionInbox.historyVersion(db,g);
         Map<UUID,String> states = new HashMap<>();
-        db.query("""
-                SELECT finding_id,state FROM agent_companion_followup
-                JOIN agent_companion_todo USING(tenant_id,owner_user_id,goal_id,goal_version,finding_id,change_no)
-                WHERE tenant_id=? AND owner_user_id=? AND goal_id=? AND goal_version=?
-                """,
-                r -> { states.put(UUID.fromString(r.getString(1)),r.getString(2)); },
-                g.tenant(),g.user(),g.id().toString(),history);
+        for (Job job : db.query(SELECT+" WHERE tenant_id=? AND owner_user_id=? AND goal_id=? AND goal_version=?",
+                this::job,g.tenant(),g.user(),g.id().toString(),history))
+            states.put(job.finding,job.replaceable(g,versions.getOrDefault(job.next.id(),0L)) ? "PREVIOUS" : job.state);
         if (history>1) db.query("""
                 SELECT DISTINCT finding_id FROM agent_companion_followup
                 WHERE tenant_id=? AND owner_user_id=? AND goal_id=? AND goal_version<? AND video_id=?
@@ -218,11 +239,14 @@ public final class MysqlCompanionFollowup {
         return states;
     }
 
-    public Optional<Result> result(Goal g,UUID finding) {
+    public Optional<Result> result(Goal g,UUID finding) { return result(g,finding,Map.of()); }
+
+    public Optional<Result> result(Goal g,UUID finding,Map<UUID,Long> versions) {
         long history = MysqlCompanionInbox.historyVersion(db,g);
         var jobs = db.query(SELECT+KEY,this::job,g.tenant(),g.user(),g.id().toString(),history,finding.toString());
         if (jobs.isEmpty()) return Optional.empty();
         Job j = jobs.get(0);
+        if (j.replaceable(g,versions.getOrDefault(j.next.id(),0L))) return Optional.of(j.status("PREVIOUS"));
         if (!j.state.equals("READY")) return Optional.of(j.status(j.state));
         // Legacy masks are safe only if filtering preserves the exact sample digest.
         if (!VERSION.equals(j.version) && !"followup-v2".equals(j.version)) return Optional.of(j.status("CHANGED"));
