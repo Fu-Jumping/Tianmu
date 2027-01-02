@@ -85,6 +85,9 @@ const queueBtnRefs = ref([]);
 let clearChatTriggerEl = null;
 let stopModalTriggerEl = null;
 let retractModalTriggerEl = null;
+let consecutivePollFailures = 0;
+let pollStoppedForAuth = false;
+let pollSkipRemaining = 0;
 
 const topActionsRef = ref(null);
 let bodyScrollLocked = false;
@@ -649,10 +652,25 @@ async function load(targetSession = session, quiet = false, notifyOnPollChange =
       }
     }
     loadError.value = "";
+    consecutivePollFailures = 0;
+    pollStoppedForAuth = false;
+    pollSkipRemaining = 0;
   } catch (failure) {
     if (isAbortError(failure) || session !== targetSession || seq !== loadSeq) return;
     if (!effectiveQuiet) {
       loadError.value = extractRequestError(failure, "加载失败，请重试");
+    } else {
+      const status = Number(failure?.response?.status ?? failure?.status);
+      if (status === 403 || status === 404) {
+        pollStoppedForAuth = true;
+        loadError.value = extractRequestError(failure, "同步失败，请刷新重试");
+      } else {
+        consecutivePollFailures += 1;
+        pollSkipRemaining = Math.min(4, consecutivePollFailures);
+        if (consecutivePollFailures >= 2) {
+          reportActionError(extractRequestError(failure, "自动同步异常，稍后将重试"));
+        }
+      }
     }
   } finally {
     if (session === targetSession && seq === loadSeq) {
@@ -670,6 +688,9 @@ function switchQueueTab(tabId) {
   requestedTab.value = tabId;
   activeQueue.value = tabId;
   page.value = 1;
+  consecutivePollFailures = 0;
+  pollStoppedForAuth = false;
+  pollSkipRemaining = 0;
   clearPageSelections();
   load(session);
 }
@@ -1683,6 +1704,9 @@ watch(
     tuningDrawerRef.value?.resetForSwitch?.();
     hadActiveServerBatches = false;
     pendingDeliveryPollUntil = 0;
+    consecutivePollFailures = 0;
+    pollStoppedForAuth = false;
+    pollSkipRemaining = 0;
     clearPageSelections();
     expandedReplyIds.clear();
     closedBatchKeys.clear();
@@ -1808,6 +1832,11 @@ onMounted(() => {
     }
   }, 1000);
   pollTimer = setInterval(() => {
+    if (pollStoppedForAuth) return;
+    if (pollSkipRemaining > 0) {
+      pollSkipRemaining -= 1;
+      return;
+    }
     if (
       session &&
       !saving.value &&

@@ -390,7 +390,7 @@ test('single reply receipts follow the server result and never retract a pending
     })
     const user = Vue.reactive({ isLogin: true, user: { userId: '1' } })
     const page = loadVueSfc('../src/views/platform/children/CommentWatchPage.vue', {
-      vue: Vue, 'vue-router': { useRouter: () => ({}) },
+      vue: Vue, 'vue-router': { useRouter: () => ({ replace: () => Promise.resolve() }) },
       '@/store/user': { useUserStore: () => user }, '@/api/commentWatch': api,
     })
     app = Vue.createApp({ render: () => Vue.h(page, { videoId: video.value }) })
@@ -2116,7 +2116,7 @@ test('CommentWatchPage highlights selected manual review rows', async () => {
     const wbUser = Vue.reactive({ isLogin: true, user: { userId: '1' } })
     const CommentWatchPage = loadVueSfc('../src/views/platform/children/CommentWatchPage.vue', {
       vue: Vue,
-      'vue-router': { useRouter: () => ({ push() {} }) },
+      'vue-router': { useRouter: () => ({ push() {}, replace: () => Promise.resolve() }) },
       '@/store/user': { useUserStore: () => wbUser },
       '@/api/commentWatch': pageApi,
     })
@@ -2188,7 +2188,7 @@ test('CommentWatchPage reports ALREADY_SENT, PLAYER_REPLIED, DELETED receipts an
     const wbUser = Vue.reactive({ isLogin: true, user: { userId: '1' } })
     const CommentWatchPage = loadVueSfc('../src/views/platform/children/CommentWatchPage.vue', {
       vue: Vue,
-      'vue-router': { useRouter: () => ({ push() {} }) },
+      'vue-router': { useRouter: () => ({ push() {}, replace: () => Promise.resolve() }) },
       '@/store/user': { useUserStore: () => wbUser },
       '@/api/commentWatch': api,
     })
@@ -3758,7 +3758,7 @@ test('CommentManagePortal degrades gracefully when overview fails, closes video 
       vue: Vue,
       'vue-router': {
         useRoute: () => Vue.reactive({ query: {} }),
-        useRouter: () => ({ push: (r) => pushedRoutes.push(r) }),
+        useRouter: () => ({ push: (r) => pushedRoutes.push(r), replace: () => Promise.resolve() }),
       },
       'element-plus': { ElMessage: { success() {}, error() {}, warning() {} } },
       '@/lib/media': { mediaUrl: (u) => u || '' },
@@ -3844,7 +3844,7 @@ test('CommentManagePortal renders 待发送 badge for APPROVED rows without 去�
     })
     const Portal = loadVueSfc('../src/views/platform/children/CommentManagePortal.vue', {
       vue: Vue,
-      'vue-router': { useRoute: () => Vue.reactive({ query: {} }), useRouter: () => ({ push: (r) => portalPushed.push(r) }) },
+      'vue-router': { useRoute: () => Vue.reactive({ query: {} }), useRouter: () => ({ push: (r) => portalPushed.push(r), replace: () => Promise.resolve() }) },
       'element-plus': { ElMessage: { success() {}, error() {}, warning() {} } },
       '@/lib/media': { mediaUrl: (u) => u || '' },
       '@/store/user': { useUserStore: () => Vue.reactive({ isLogin: true, user: { userId: '1' } }) },

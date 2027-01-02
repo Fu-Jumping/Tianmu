@@ -999,6 +999,8 @@ public class CommentWatch {
         request.setUserId(actor);
         request.setContent(trimmed);
         CommentResponse resp = comments.createAuthorComment(request, replyId);
+        db.update("UPDATE comment_watch_item SET state='INVALID',send_after=NULL WHERE video_id=? AND comment_id=? AND state='APPROVED'",
+                videoId, commentId);
         String createdAt = (resp != null && resp.getCreateTime() != null)
             ? resp.getCreateTime().toInstant().toString()
             : formatUtc(now());
@@ -1513,9 +1515,11 @@ public class CommentWatch {
         };
 
         StringBuilder sql = new StringBuilder("""
-            SELECT i.state,
-                   """ + CommentWatchMonitor.DIRECT_MATCH_SQL + """
-                    AS direct_match
+            SELECT COALESCE(SUM(CASE WHEN i.state IN ('SENT','APPROVED') AND (""" + CommentWatchMonitor.DIRECT_MATCH_SQL + """
+                    ) <> 0 THEN 1 ELSE 0 END), 0) AS direct_cnt,
+                   COALESCE(SUM(CASE WHEN i.state IN ('SENT','APPROVED') AND (""" + CommentWatchMonitor.DIRECT_MATCH_SQL + """
+                    ) = 0 THEN 1 ELSE 0 END), 0) AS edited_cnt,
+                   COALESCE(SUM(CASE WHEN i.state='DISMISSED' THEN 1 ELSE 0 END), 0) AS dismissed_cnt
             FROM comment_watch_item i
             JOIN comment_watch_plan p ON p.video_id=i.video_id
             LEFT JOIN comment c ON c.comment_id=i.comment_id AND c.video_id=i.video_id
@@ -1532,17 +1536,9 @@ public class CommentWatch {
             args.add(cutoff);
         }
 
-        int[] counters = new int[3]; // 0=direct, 1=edited, 2=dismissed
-        db.query(sql.toString(), rs -> {
-            String state = rs.getString("state");
-            if ("DISMISSED".equals(state)) {
-                counters[2]++;
-            } else if (rs.getInt("direct_match") != 0) {
-                counters[0]++;
-            } else {
-                counters[1]++;
-            }
-        }, args.toArray());
+        int[] counters = db.query(sql.toString(), (rs, n) -> new int[]{
+            rs.getInt("direct_cnt"), rs.getInt("edited_cnt"), rs.getInt("dismissed_cnt")
+        }, args.toArray()).stream().findFirst().orElse(new int[3]);
 
         int direct = counters[0];
         int edited = counters[1];
@@ -1624,7 +1620,7 @@ public class CommentWatch {
         if (!state.enabled() || state.since() == null) {
             return false;
         }
-        LocalDateTime threshold = offsetSeconds == 0 ? state.since() : state.since().plusSeconds(offsetSeconds);
+        LocalDateTime threshold = utcToStorage(state.since());
         Integer matched = db.queryForObject("""
             SELECT COUNT(*) FROM video
             WHERE video_id=? AND user_id=? AND status=2 AND is_delete=0 AND create_time >= ?
@@ -2699,17 +2695,16 @@ public class CommentWatch {
     }
 
     private Approval approval(long videoId, long commentId) {
-        Long ownerVideoId = db.queryForList(
-            "SELECT video_id FROM comment_watch_item WHERE comment_id=?",
-            Long.class, commentId).stream().findFirst().orElse(null);
-        if (ownerVideoId == null || ownerVideoId != videoId) {
-            return null;
-        }
+        record ApprovalRow(long videoId, Approval approval) {}
         return db.query("""
-            SELECT state,category,approved_text,reply_id,send_attempts,send_after FROM comment_watch_item WHERE video_id=? AND comment_id=? FOR UPDATE
-            """, (r, n) -> new Approval(r.getString(1), r.getString(2), r.getString(3), r.getObject(4, Long.class),
-                r.getInt(5), r.getObject(6, LocalDateTime.class)),
-            videoId, commentId).stream().findFirst().orElse(null);
+            SELECT video_id,state,category,approved_text,reply_id,send_attempts,send_after FROM comment_watch_item WHERE comment_id=? FOR UPDATE
+            """, (r, n) -> new ApprovalRow(r.getLong(1),
+                new Approval(r.getString(2), r.getString(3), r.getString(4), r.getObject(5, Long.class),
+                    r.getInt(6), r.getObject(7, LocalDateTime.class))),
+            commentId).stream()
+            .filter(row -> row.videoId() == videoId)
+            .map(ApprovalRow::approval)
+            .findFirst().orElse(null);
     }
 
     private LocalDateTime allocateUniqueGraceEnd(long videoId, LocalDateTime baseNow) {

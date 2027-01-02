@@ -34,7 +34,12 @@ export function notifyCommentWatchUpdated(topic = "queue") {
     if (!broadcastSent && typeof localStorage !== "undefined") {
       localStorage.setItem(
         WATCH_UPDATED_STORAGE_KEY,
-        `${Date.now()}-${++storageNotifySeq}-${TAB_INSTANCE_ID}-${normalizedTopic}`
+        JSON.stringify({
+          ts: Date.now(),
+          seq: ++storageNotifySeq,
+          senderId: TAB_INSTANCE_ID,
+          topic: normalizedTopic,
+        })
       );
     }
   } catch {
@@ -72,6 +77,16 @@ export function subscribeCommentWatchUpdates(handler, options = {}) {
     if (event && event.key === WATCH_UPDATED_STORAGE_KEY) {
       const raw = typeof event.newValue === "string" ? event.newValue : "";
       if (!raw) return;
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && typeof parsed.topic === "string") {
+          if (parsed.senderId === TAB_INSTANCE_ID) return;
+          dispatch(parsed.topic);
+          return;
+        }
+      } catch {
+        // fallback for legacy dash-delimited payloads
+      }
       const parts = raw.split("-");
       const maybeTopic = parts.length >= 4 ? parts[parts.length - 1] : "queue";
       dispatch(maybeTopic);
@@ -647,6 +662,9 @@ export function formatGuardBlockerLabel(blockedBy) {
   if (raw === "MODEL_FALLBACK" || raw === "INVALID_DRAFT") return "系统安全保守转人工";
   if (raw === "QUESTION_SAFETY_LOCK_OVERRIDE") {
     return "模型试图代答提问，已被安全守门程序强制拦截";
+  }
+  if (raw === "QUESTION_SAFETY_LOCK") {
+    return "含提问，已按安全锁转交人工";
   }
   if (raw === "FALLBACK_SAFETY_LOCK") {
     return "模型响应异常，已按安全锁转交人工";
