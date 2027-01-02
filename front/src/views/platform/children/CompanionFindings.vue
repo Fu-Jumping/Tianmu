@@ -334,4 +334,11 @@ summary {cursor:pointer;padding:6px 0;}
 .options div {position:absolute;right:0;top:100%;z-index:2;display:grid;background:var(--workbench-raised);box-shadow:var(--workbench-whisper);padding:6px;border:1px solid var(--workbench-border);border-radius:14px;width:128px;}
 textarea,form select {display:block;padding:8px;border:1px solid var(--workbench-border);background:var(--workbench-raised);border-radius:8px;margin:12px 0;width:100%;box-sizing:border-box;}
 @media(max-width:520px){article{padding:12px 15px;}.lead .finding{font-size:17px;}}
+@media (min-width:960px) {
+  .bar,article {max-width:640px;}
+  article {padding:20px 22px;margin:10px 0;}
+  .lead .finding {font-size:19px;padding-block:10px;}
+  .actions button {flex:none;padding-inline:22px;}
+  .actions {gap:10px;margin-top:18px;}
+}
 </style>

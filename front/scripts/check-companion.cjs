@@ -9,9 +9,10 @@ async function run() {
     for (const { width, previous, followupEnabled } of [
       { width: 390, previous: true, followupEnabled: true },
       { width: 390, previous: true, followupEnabled: false },
-      { width: 1280, previous: false, followupEnabled: true }
+      { width: 1280, previous: false, followupEnabled: true },
+      { width: 1440, previous: false, followupEnabled: true }
     ]) {
-      const page = await browser.newPage({ viewport: { width, height: 900 } })
+      const page = await browser.newPage({ viewport: { width, height: width === 1280 ? 720 : 900 } })
       page.setDefaultTimeout(6000)
       await page.addInitScript(() => localStorage.setItem('TIANMU_USER', JSON.stringify({ userId: '9', token: 'fixture', nickname: '测试创作者' })))
       const goals = []
@@ -184,6 +185,25 @@ async function run() {
       expect((await page.locator('.portrait').boundingBox()).y).toBeGreaterThanOrEqual(0)
       await expect(page.locator('.head-tools a')).toHaveCount(0)
       await expect(page.locator('.dock button')).toHaveCount(3)
+      if (width >= 960) {
+        await expect(page.locator('.workspace-sidebar .dock')).toBeVisible()
+        await expect(button('打开会话历史')).toHaveCount(0)
+        await expect(button('新对话')).toBeEnabled()
+        await expect(page.locator('.workspace-sidebar')).not.toHaveAttribute('inert', '')
+        const input = page.locator('#assistant-message')
+        const viewport = page.viewportSize()
+        await input.fill('先看这里')
+        await page.setViewportSize({ width: 850, height: viewport.height })
+        await expect(button('打开会话历史')).toBeVisible()
+        await button('打开会话历史').click()
+        await expect(page.locator('.history-scrim')).toBeVisible()
+        await page.setViewportSize(viewport)
+        await expect(page.locator('.history-scrim')).toHaveCount(0)
+        await expect(page.locator('.workspace-sidebar .dock')).toBeVisible()
+        await expect(input).toHaveValue('先看这里')
+        await input.fill('')
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+      }
       await button('常用提问').click()
       await expect(page.locator('.ideas button').first()).toBeVisible()
       await button('常用提问').click()

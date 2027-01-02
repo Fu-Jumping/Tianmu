@@ -1,12 +1,12 @@
 <template>
-  <AgentWorkspace companion creator :class="{ panel: settings || editing || tab === 'activity' }">
+  <AgentWorkspace companion creator @show-chat="openTab('feed')" :class="{ panel: settings || editing || tab === 'activity' }">
     <template #controls="{ newChat, busy: running }">
       <button class="portrait" aria-label="Echo 工作动态" :aria-expanded="tab === 'activity'" @click="openTab(tab === 'activity' ? 'feed' : 'activity')">
         <span class="face"><img src="@/assets/companion.jpg" alt="" width="78" height="78"></span>
         <strong>Echo<small v-if="running">正在处理…</small><small v-else-if="tab === 'activity'">返回发现</small></strong>
       </button>
       <div class="head-tools">
-        <button aria-label="新对话" title="新对话" :disabled="running" @click="newChat(); openTab('feed')"><EditPen /></button>
+        <button aria-label="新对话" title="新对话" :disabled="running" @click="newChat"><EditPen /></button>
       </div>
     </template>
     <template #prefix>
@@ -17,6 +17,8 @@
         <button :disabled="busy || !!error" @click="start">添加关注视频</button>
         <button v-for="item in suggestions" :key="item.text" :disabled="occupied" @click="pick(item); openTab('chat',focusChat)">{{ item.title }}</button>
       </div>
+    </template>
+    <template #navigation="{ focusChat }">
       <nav class="dock" aria-label="搭档工具">
         <button aria-label="对话" title="对话" :aria-pressed="tab === 'chat' || tab === 'feed'" @click="openTab('chat',focusChat)">
           <svg viewBox="0 0 24 24"><path d="M21.3 11.6c0 4.8-4.1 8.5-9.3 8.5-1.5 0-3-.3-4.2-.9L3 20.7l1.6-4.1a7.8 7.8 0 0 1-1.9-5C2.7 6.9 6.9 3.3 12 3.3s9.3 3.6 9.3 8.3Z"/></svg>对话
@@ -232,4 +234,14 @@ select, input[type=search] { width: 100%; background: white; color: inherit; bor
 .companion :deep(.el-button--primary) {background:#0765d5;border-color:#0765d5;}
 .empty {width:fit-content;border-radius:19px 19px 19px 5px;padding:11px 15px;background:#ebebee;color:inherit;font-size:16px;}
 form {background:white;border:1px solid var(--workbench-border);border-radius:22px;}
+@media (min-width:960px) {
+  .head-tools {display:none;}
+  .portrait {flex-direction:row;gap:12px;}
+  .face {width:52px;height:52px;}
+  .portrait strong {font-size:20px;background:none;border:0;box-shadow:none;margin:0;padding:0;align-items:start;}
+  .dock {flex-direction:column;border:0;box-shadow:none;background:none;border-radius:0;margin:0 0 30px;padding:0;gap:4px;}
+  .dock button {flex:none;width:100%;justify-content:flex-start;gap:12px;border-radius:12px;padding-inline:14px;}
+  .dock button[aria-pressed=true] {background:#e5e8ec;font-weight:600;}
+  .panel :deep(.composer-wrap) {display:none;}
+}
 </style>

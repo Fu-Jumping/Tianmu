@@ -1,13 +1,14 @@
 <template>
   <div class="agent-workspace" :class="{ embedded: embedded || companion, companion, 'history-open': navigationOpen, 'is-empty': !conversationTurns.length }" @keydown.esc="closeNavigation" @keydown.tab="cycleNavigation">
-    <aside ref="historyNavigation" id="assistant-conversations" class="workspace-sidebar" aria-label="会话导航" :inert="(embedded || companion) && !navigationOpen || undefined">
+    <aside ref="historyNavigation" id="assistant-conversations" class="workspace-sidebar" aria-label="会话导航" :inert="!desktop && (embedded || companion) && !navigationOpen || undefined">
       <button class="history-close" type="button" aria-label="关闭会话历史" @click="hideNavigation">×</button>
       <router-link class="workspace-brand" to="/">EchoFrame</router-link>
       <button class="new-analysis" :disabled="busy" @click="newAnalysis"><TraceIcon name="plus" :size="16" />新对话</button>
-      <div class="history-heading">
+      <slot v-if="desktop" name="navigation" :focus-chat="focusChat" />
+      <div v-if="!desktop || history.length" class="history-heading">
         最近对话 <span>{{ history.length }}</span>
       </div>
-      <p v-if="!history.length" class="history-empty">聊过的内容会留在这里，随时回来继续。</p>
+      <p v-if="!desktop && !history.length" class="history-empty">聊过的内容会留在这里，随时回来继续。</p>
       <nav aria-label="最近对话" class="history-list">
         <button
           v-for="item in history"
@@ -277,6 +278,7 @@
           <p v-if="modelError" class="model-error" role="alert">{{ modelError }} <button type="button" class="text-button" :disabled="modelsLoading" @click="refreshModels">重试加载</button></p>
         </form>
         <slot name="dock" :focus-chat="focusChat" :suggestions="quickSuggestions" :pick="useSuggestion" :occupied="busy || !!focus.trim()" />
+        <slot v-if="companion && !desktop" name="navigation" :focus-chat="focusChat" />
       </div>
     </main>
   </div>
@@ -341,7 +343,7 @@ const props = defineProps({
   videoId: { type: String, default: '' },
   videoTitle: { type: String, default: '' },
 });
-const emit = defineEmits(['close', 'expand']);
+const emit = defineEmits(['close', 'expand', 'show-chat']);
 const compositionGuard = createCompositionGuard();
 const navigationOpen = ref(false), historyToggle = ref(null), historyNavigation = ref(null);
 function toggleNavigation() { navigationOpen.value = !navigationOpen.value; if (navigationOpen.value) nextTick(() => historyNavigation.value?.querySelector('button')?.focus()); }
@@ -367,9 +369,14 @@ function resizeComposer() {
   input.style.height = Math.min(max, Math.max(min, input.scrollHeight)) + 'px';
 }
 let composerObserver, navigationMedia;
-function resetWideNavigation(event) { if (!event.matches) navigationOpen.value = false; }
+const desktop = ref(false);
+function resetWideNavigation(event) {
+  desktop.value = props.companion && !event.matches;
+  if (!event.matches) navigationOpen.value = false;
+}
 onMounted(() => {
-  navigationMedia = window.matchMedia('(max-width: 760px)');
+  navigationMedia = window.matchMedia(props.companion ? '(max-width: 959px)' : '(max-width: 760px)');
+  resetWideNavigation(navigationMedia);
   navigationMedia.addEventListener('change', resetWideNavigation);
   resizeComposer();
   if (composerInput.value && !CSS.supports('field-sizing', 'content')) {
@@ -797,10 +804,12 @@ async function restoreRun(id) {
   }
 }
 function selectHistory(item) {
-  hideNavigation();
+  if (props.companion) emit('show-chat');
+  if (!desktop.value) hideNavigation();
   replaceRun(item.runId, item.videoId || '');
 }
 function newAnalysis() {
+  if (props.companion) emit('show-chat');
   navigationOpen.value = false;
   historyController?.abort(); loadingHistory.value = false;
   historyMessages.value = []; historyCursor.value = ''; historySession.value = '';
@@ -2001,5 +2010,17 @@ onBeforeUnmount(() => {
   .companion .composer-wrap {padding-inline:14px;}
   .companion .composer-status {font-size:12px;}
   .companion .workspace-header {box-sizing:border-box;}
+}
+@media (min-width:960px) {
+  .companion .workspace-sidebar {display:flex;width:clamp(224px,19vw,276px);box-sizing:border-box;padding:28px 16px;background:#f3f4f6;border-right:1px solid #e7e8ea;}
+  .companion .workspace-brand {font-family:inherit;font-weight:650;font-size:20px;letter-spacing:-.5px;color:var(--workbench-ink);}
+  .companion .new-analysis {margin:26px 0 12px;border-radius:12px;padding:12px;gap:10px;}
+  .companion .history-toggle,.companion .history-close,.companion .history-heading span {display:none;}
+  .companion .workspace-header,.companion .workspace-content,.companion .composer-wrap {max-width:816px;padding-inline:32px;box-sizing:border-box;}
+  .companion .workspace-header {padding-block:24px 18px;}
+  .companion .assistant-navigation {display:flex;}
+  .companion .composer-wrap {padding-bottom:28px;}
+  .companion .chat-composer {padding:10px 12px;border-radius:20px;background:white;box-shadow:0 4px 20px #171c2708;}
+  .companion .chat-composer textarea {line-height:26px;}
 }
 </style>
