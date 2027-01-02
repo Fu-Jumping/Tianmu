@@ -43,7 +43,15 @@ async function run() {
           checked = true
           return route.fulfill({ status: 200, body: '' })
         }
-        if (pathname === '/api/agent/companion/next') return route.fulfill({ json: { findings: {}, activity: [] } })
+        if (pathname === '/api/agent/companion/next') return route.fulfill({ json: {
+          findings: {}, activity: [], inboxEnabled: true
+        } })
+        if (pathname === '/api/agent/companion/next/inbox') return route.fulfill({ json: checked ? {
+          bug: { title: '示例代码可能有误', response: 'OPEN', verifyOnly: true, unread: 0 }
+        } : {} })
+        if (pathname === '/api/agent/companion/next/evidence/bug') return route.fulfill({ json: {
+          quotes: [{ source: 'COMMENT', text: '示例报错了' }], comments: 1, danmaku: 0
+        } })
         if (pathname === '/api/agent/companion/goal') return route.fulfill({ json: checked ? {
           inboxEnabled: true, followupEnabled, followups: review ? { first: review.state } : previous && note ? { first: 'PREVIOUS' } : {},
           findings: { first: '环境变量的配置步骤不清楚' },
@@ -55,8 +63,7 @@ async function run() {
             failOnce = false
             return route.fulfill({ status: 503, json: { code: 'BUSINESS_UNAVAILABLE' } })
           }
-          return route.fulfill({ json: { first: { title: '环境变量的配置步骤不清楚', comments: 3, danmaku: 1, response, unread, note },
-            bug: { title: '示例代码可能有误', response: 'OPEN', verifyOnly: true, unread: 0 } } })
+          return route.fulfill({ json: { first: { title: '环境变量的配置步骤不清楚', comments: 3, danmaku: 1, response, unread, note } } })
         }
         if (pathname.endsWith('/inbox/first/followup')) {
           expect(request.method()).toBe('POST')
@@ -157,7 +164,9 @@ async function run() {
       page.on('pageerror', error => console.error(error.message))
       await page.goto('http://localhost/platform')
       const button = name => page.getByRole('button', { name, exact: true })
-      await button('新建目标').click({ timeout: 8000 })
+      await expect(button('新建目标')).toBeVisible({ timeout: 8000 })
+      if (process.env.COMPANION_SHOTS) await page.screenshot({ path: path.join(process.env.COMPANION_SHOTS, 'empty-' + width + '.png') })
+      await button('新建目标').click()
       await page.getByLabel('授权视频').selectOption('123', { timeout: 6000 })
       await expect(button('授权并创建')).toBeDisabled()
       await page.getByRole('checkbox').check()
@@ -187,6 +196,7 @@ async function run() {
       if (process.env.COMPANION_SHOTS) await page.screenshot({ path: path.join(process.env.COMPANION_SHOTS, 'chat-' + width + '.png') })
       await button('还有 1 条待处理').click()
       await expect(page.getByText('待核实')).toBeVisible()
+      await expect(page.locator('.feed article').last()).toContainText('Java 入门 04')
       const audio = page.locator('.finding').filter({ hasText: '环境变量' })
       await audio.press('Enter')
       await expect(page.getByText('新提醒')).toHaveCount(0)
@@ -200,6 +210,7 @@ async function run() {
         await button(name).click()
         await expect(page.getByText('有 1 个问题值得看看。')).toBeVisible()
         expect(response).toBe(state)
+        await expect(button('撤销')).toBeVisible()
         await button('其他发现 1').click()
         await audio.click()
         await audio.locator('..').locator('summary').first().click()
@@ -237,6 +248,12 @@ async function run() {
       await expect(result).toContainText('环境变量还是不会配')
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
       if (process.env.COMPANION_SHOTS) await result.screenshot({ path: path.join(process.env.COMPANION_SHOTS, 'review-' + width + '.png') })
+      await button('收起其他发现').click()
+      await page.locator('.review.card .summary').click()
+      await expect(page.locator('.review.card')).toContainText('25%')
+      await button('知道了').click()
+      await expect(page.locator('.review.card')).toHaveCount(0)
+      await button('其他发现 1').click()
       await audio.locator('..').locator('summary').first().click()
       await button('恢复待办').click()
       await audio.click()

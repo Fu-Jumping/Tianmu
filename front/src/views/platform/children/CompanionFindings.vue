@@ -9,6 +9,9 @@
       </button>
     </div>
 
+    <p v-if="undo" class="outcome" role="status">{{ responses[undo.response] }} · {{ undo.title }}
+      <button @click="respond(undo.goal,undo.id,'OPEN')">撤销</button>
+    </p>
     <article v-for="{ id, item, goal, data, key } in visible" :key="key" :class="{ lead: key === first?.key }">
       <div class="line">
         <span class="meta"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 13a4 4 0 0 1-4 4h-6l-6 4V7a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4zM8 8h8m-8 4h5"/></svg><b v-if="item.unread">新提醒</b><b v-else-if="item.verifyOnly && item.response === 'OPEN'">待核实</b>
@@ -17,9 +20,9 @@
           <summary :aria-label="item.title + ' 的更多操作'">•••</summary>
           <div>
             <template v-if="item.response === 'OPEN'">
-              <button @click="respond(goal,id,'DONE')">已处理</button>
-              <button @click="respond(goal,id,'INACCURATE')">不准确</button>
-              <button @click="respond(goal,id,'MUTED')">别再提醒</button>
+              <button @click="respond(goal,id,'DONE',item.title)">已处理</button>
+              <button @click="respond(goal,id,'INACCURATE',item.title)">不准确</button>
+              <button @click="respond(goal,id,'MUTED',item.title)">别再提醒</button>
             </template>
             <button v-else @click="respond(goal,id,'OPEN')">恢复待办</button>
           </div>
@@ -87,8 +90,8 @@
       {{ showAll ? '收起' : '还有 ' + (pending.length - 1) + ' 条待处理' }}
     </button>
     <template v-if="!showOthers">
-      <CompanionFollowup v-for="entry in ready" :key="entry.key" :goal="entry.goal" :goals="goals" :finding="entry.id"
-        :title="entry.item.title" state="READY" />
+      <CompanionFollowup v-for="entry in ready.slice(0,1)" :key="entry.key" :goal="entry.goal" :goals="goals" :finding="entry.id"
+        :title="entry.item.title" state="READY" @dismiss="dismissed.add(entry.key)" />
     </template>
     </template>
     <div v-if="activity || !last || error || message" class="tools">
@@ -123,7 +126,8 @@ const selected = ref(props.goals[0].id)
 const goal = computed(() => props.goals.find(g => g.id === selected.value) || props.goals[0])
 const summaries = ref(new Map())
 const data = computed(() => summaries.value.get(goal.value.id))
-const preview = ref(null)
+const preview = ref(null), undo = ref(null)
+const dismissed = ref(new Set())
 const previewQuote = quotes => quotes.find(q => q.playbackMs != null) || quotes[0]
 const detail = ref(null), opened = ref(''), detailError = ref(false)
 const busy = ref(false), retry = new Map(), error = ref('')
@@ -144,7 +148,7 @@ const entries = computed(() => props.goals.flatMap(goal => {
 const pending = computed(() => entries.value.filter(e => e.item.response === 'OPEN' || !e.data.inbox)
   .sort((a,b) => Number(!!b.item.unread) - Number(!!a.item.unread)))
 const others = computed(() => entries.value.filter(e => e.data.inbox && e.item.response !== 'OPEN'))
-const ready = computed(() => others.value.filter(e => e.item.response === 'DONE' && e.data.followups?.[e.id] === 'READY'))
+const ready = computed(() => others.value.filter(e => !dismissed.value.has(e.key) && e.item.response === 'DONE' && e.data.followups?.[e.id] === 'READY'))
 const first = computed(() => pending.value[0])
 const visible = computed(() => [
   ...(showAll.value ? pending.value : pending.value.slice(0,1)),
@@ -169,6 +173,8 @@ async function load(check = false, change) {
   busy.value = true
   lookup?.abort()
   opened.value = ''
+  undo.value = null
+  detail.value = null
   preview.value = null
   error.value = ''
   const {signal} = session
@@ -206,9 +212,10 @@ async function load(check = false, change) {
     error.value = '操作结果未确认，请刷新后核对。'
   } finally { busy.value = false }
 }
-function respond(goal,id,response) {
+async function respond(goal,id,response,title) {
   showOthers.value = false
-  load(false,{goal,id,response})
+  await load(false,{goal,id,response})
+  if (title && summaries.value.get(goal.id)?.inbox?.[id]?.response === response) undo.value = {goal,id,response,title}
 }
 async function checkFinding(goal,id,key,item) {
   if (opened.value !== key || !detail.value?.quotes.length) await expand(goal,id,key,item,true)
@@ -250,6 +257,7 @@ async function expand(goal,id,key,item,force = false) {
   detail.value = null
   detailError.value = false
   if (!opened.value) return
+  if (key === first.value?.key) preview.value = null
   lookup = new AbortController()
   const { signal } = lookup
   try {
@@ -280,6 +288,9 @@ button:hover {background:var(--workbench-soft);}
 button:disabled {opacity:.55;cursor:default;}
 .bar,.line,.tools,.actions {display:flex;align-items:center;justify-content:space-between;gap:8px;}
 .bar {margin:0 0 5px;}
+.outcome {font-size:14px;margin:6px 0;}
+.outcome button {color:var(--workbench-accent);}
+@media(min-width:840px){.bar {max-width:468px;}}
 h2 {font-weight:400;margin:0;font-size:16px;border-radius:20px 20px 20px 5px;background:#ebebee;padding:10px 15px;line-height:1.45;}
 article {background:var(--workbench-raised);border:1px solid #f0f0f1;border-radius:22px;padding:14px 16px;margin:4px 0 9px;max-width:468px;box-shadow:0 3px 18px #171c2709;}
 .meta {display:flex;align-items:center;gap:6px;}

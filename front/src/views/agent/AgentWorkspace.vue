@@ -1972,10 +1972,10 @@ onBeforeUnmount(() => {
   --workbench-paper:#fbfbfc; --workbench-raised:white; --workbench-border:#e3e4e7;
   --workbench-soft:#f2f3f5; --workbench-ink:#161719; --workbench-muted:#62656b;
   --workbench-accent:#0064d5; --workbench-focus:#0064d5; --workbench-sidebar:#eceef1;
-  height:100dvh;position:fixed;inset:0;overflow:hidden;font-family:system-ui,"Microsoft YaHei",sans-serif;
+  height:100dvh;min-height:0;position:fixed;inset:0;overflow:hidden;font-family:system-ui,"Microsoft YaHei",sans-serif;
 }
 .companion .workspace-content {justify-content:flex-start;max-width:704px;padding:8px 20px;}
-.companion .workspace-header {height:auto;min-height:0;padding:16px 20px 6px;border:none;}
+.companion .workspace-header {width:100%;max-width:760px;margin:0 auto;height:auto;min-height:0;padding:16px 20px 6px;border:none;}
 .companion .workspace-header-leading,.companion .assistant-navigation {width:100%;flex:1;gap:0;}
 .companion .assistant-navigation {display:grid;grid-template-columns:1fr auto 1fr;align-items:start;}
 .companion .history-toggle {background:linear-gradient(#f6f6f7,#fff);border:1px solid #dedfe1;border-radius:50%;width:42px;height:42px;justify-self:start;box-shadow:0 2px 8px #15182909;}
@@ -1999,5 +1999,7 @@ onBeforeUnmount(() => {
   .companion .workspace-header {padding:14px 17px 4px;}
   .companion .workspace-content {padding:10px 14px;}
   .companion .composer-wrap {padding-inline:14px;}
+  .companion .composer-status {font-size:12px;}
+  .companion .workspace-header {box-sizing:border-box;}
 }
 </style>

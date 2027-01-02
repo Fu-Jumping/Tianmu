@@ -6,7 +6,7 @@
         <strong>Echo<small v-if="running">正在处理…</small><small v-else-if="settings || editing">返回发现</small></strong>
       </button>
       <div class="head-tools">
-        <button aria-label="新对话" title="新对话" :disabled="running" @click="newChat"><EditPen /></button>
+        <button aria-label="新对话" title="新对话" :disabled="running" @click="newChat(); openTab('feed')"><EditPen /></button>
         <router-link to="/platform/manuscripts" title="创作中心" aria-label="创作中心"><VideoCamera /></router-link>
       </div>
     </template>
