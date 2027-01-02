@@ -500,6 +500,64 @@ class MysqlStorageIntegrationTest {
         assertEquals("DONE",checks.activity().get(0).outcome());
     }
 
+    @Test void companionDuplicateRequestReconcilesExpiredRunWithoutReplayingIt() {
+        var goal = UUID.randomUUID();
+        var request = UUID.randomUUID();
+        var reader = mock(MysqlCompanionChecks.Reader.class);
+        var model = mock(CompanionClassifier.Model.class);
+        var checks = new MysqlCompanionChecks(source,owner,goal,1001,reader);
+        var control = new CallControl(Instant.now().plusSeconds(60),new CancellationToken());
+        var db = new JdbcTemplate(source);
+        checks.run(request,1,model,control);
+        db.update("UPDATE agent_companion_scan SET running=?,deadline=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE goal_id=?",
+                request.toString(),goal.toString());
+        db.update("UPDATE agent_companion_check SET outcome='RUNNING' WHERE goal_id=?",goal.toString());
+        checks.run(request,1,model,control);
+        assertEquals("FAILED",checks.activity().get(0).outcome());
+        assertEquals(1,checks.activity().size());
+        verify(reader,times(2)).page(any(),anyLong());
+        verifyNoInteractions(model);
+    }
+
+    @Test void companionSweepResumesAndRepairsLateOrDeletedFeedback() throws Exception {
+        var goal = UUID.randomUUID();
+        var reader = mock(MysqlCompanionChecks.Reader.class);
+        var model = mock(CompanionClassifier.Model.class);
+        var checks = new MysqlCompanionChecks(source,owner,goal,1001,reader);
+        var control = new CallControl(Instant.now().plusSeconds(60),new CancellationToken());
+        var comment = FeedbackAnalysis.Source.COMMENT;
+        var bullet = FeedbackAnalysis.Source.DANMAKU;
+        var page = java.util.stream.LongStream.rangeClosed(2,101)
+                .mapToObj(n -> new MysqlCompanionChecks.Row(n," ",null,null,"a".repeat(64))).toList();
+        var late = new MysqlCompanionChecks.Row(1,"quiet",null,null,"b".repeat(64));
+        when(reader.page(comment,0)).thenReturn(page).thenReturn(List.of(late));
+        when(reader.page(bullet,0)).thenThrow(new IllegalStateException()).thenReturn(List.of());
+        assertThrows(IllegalStateException.class,()->checks.run(UUID.randomUUID(),1,model,control));
+        var partial = checks.activity().get(0);
+        assertEquals("FAILED",partial.outcome());
+        assertEquals("101",partial.commentThrough());
+        assertNull(partial.danmakuThrough());
+        when(reader.page(comment,101)).thenReturn(List.of(late));
+        assertThrows(IllegalArgumentException.class,()->checks.run(UUID.randomUUID(),1,model,control));
+        assertNull(checks.activity().get(0).commentThrough());
+        when(reader.page(comment,101)).thenReturn(List.of());
+        checks.run(UUID.randomUUID(),1,model,control);
+        verify(reader,times(2)).page(comment,101);
+        assertEquals("0",checks.activity().get(0).commentThrough());
+        verifyNoInteractions(model);
+        when(model.name()).thenReturn("fixture");
+        when(model.infer(anyString(),anyMap(),any())).thenReturn(mapper.readTree("""
+                {"groups":[{"title":"audio","signal":"NORMAL","prior":null,"ids":[1]}],"skip":[]}
+                """));
+        checks.run(UUID.randomUUID(),1,model,control);
+        assertEquals(1,checks.findings().size());
+        checks.run(UUID.randomUUID(),1,model,control);
+        when(reader.page(comment,0)).thenReturn(List.of());
+        checks.run(UUID.randomUUID(),1,model,control);
+        assertTrue(checks.findings().isEmpty());
+        verify(model,times(1)).infer(anyString(),anyMap(),any());
+    }
+
     @Test void companionClassificationIsAtomicAndReversible() throws Exception {
         var goal = UUID.randomUUID();
         var ledger = new MysqlCompanionLedger(source, owner, goal);

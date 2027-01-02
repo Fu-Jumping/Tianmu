@@ -25,11 +25,18 @@
 
 登录用户通过 GET /creator/companion 查看自己的目标，POST 同一路径提交 video 与 consent，POST /creator/companion/{id} 提交 version 和 state。状态变更递增版本，撤销不可逆。业务服务持有权威记录，Agent 仅应保存引用和版本。
 
-后台仅 POST /internal/agent/companion/page，使用 X-Companion-Token，请求体含 id、version、source（COMMENT 或 DANMAKU）和 after（初始 0，后续传末条编号）。每页最多 100 条，排除作者与无有效身份的记录。返回文本最多 300 个 UTF-16 代码单元，过滤电话号码和邮箱。观众摘要按目标和来源隔离。没有可靠变更序号，不能仅凭最大编号推断删除或修改，检查流程需定期从头核对。
+后台通过 POST /internal/agent/companion/snapshot 核对目标和授权，通过 POST /internal/agent/companion/page 分页读取，使用 X-Companion-Token，请求体含 id、version、source（COMMENT 或 DANMAKU）和 after（初始 0，后续传末条编号）。每页最多 100 条，排除作者与无有效身份的记录。返回文本最多 300 个 UTF-16 代码单元，过滤电话号码和邮箱。观众摘要按目标和来源隔离。没有可靠变更序号，不能仅凭最大编号推断删除或修改，检查流程需定期从头核对。
 
 业务库对每页读取与状态变更加锁排序。暂停或撤销后旧版本不能再取页，已取得的内容和已发送给模型的数据无法收回。Agent 在调用前、提交前和展示时复核目标，提交前还会重读本批证据。最后一次复核到本地提交之间仍有时间窗口，没有跨库原子撤销保证。
 
 ## 手动检查
+
+### 分页覆盖与恢复（#120，跟踪于 #182）
+
+- Agent 升级至 V52。每个来源的本页入账、续查游标和活动水位同事务提交。活动字段 commentThrough、danmakuThrough 为十进制字符串，正数表示读到的最后一个编号，“0”表示读到当时末页，空值表示本次没有已提交的页或属于升级前记录。前端仅展示进度，不展示内部编号。回退时保留两个可空列。
+- 读取覆盖和归类进度分开。满 100 条须再查一页才能确认末尾。有待处理项时续查游标留在页首，避免原文未持久化造成丢失。到末尾且本页无积压后游标归零，下次从头补扫较小编号、编辑和删除。两类来源独立推进，不能保证同一时刻的全量快照或固定补偿时限。
+- FeedbackSnapshotController 使用登录身份导出临时 NDJSON 文件，无法提供关注范围内逐页授权和断点。保留业务端专用只读分页接口，手动和后台共用 MysqlCompanionChecks，不持久化反馈原文。
+- MysqlStorageIntegrationTest 中 companionSweepResumesAndRepairsLateOrDeletedFeedback 覆盖跨来源中断、乱序回滚、低编号补扫、删除和无新增零调用。companionManualChecksRecoverAndRespectRevocation 覆盖同编号幂等、撤权与恢复。companionDuplicateRequestReconcilesExpiredRunWithoutReplayingIt 覆盖同编号超时核对。companionBackgroundReservesLastDailyCallAndSharesManualAdmission 覆盖配额。前端 check-companion.cjs 核对部分失败、末页及旧记录。
 
 Agent 端使用 business 和 deepseek 配置、MySQL 存储和 Flyway V40。设置相同的 COMPANION_ENABLED 和 COMPANION_READ_TOKEN。模型服务限 DeepSeek 官方地址，复用 analysisModel。业务地址须包含业务服务上下文路径。新开关默认关闭，重启生效。关闭后保留台账，旧授权仍按业务库时间过期。
 
