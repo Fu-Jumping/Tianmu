@@ -353,6 +353,36 @@ class MysqlStorageIntegrationTest {
         }
     }
 
+    @Test void companionWeakVotesCannotTriggerOrSuppressIndependentEvidence() throws Exception {
+        var id = UUID.randomUUID();
+        var goal = new MysqlCompanionSchedule.Goal(id,1,1001,owner.tenantId(),owner.userId());
+        var reader = mock(MysqlCompanionChecks.Reader.class);
+        var model = mock(CompanionClassifier.Model.class);
+        var checks = new MysqlCompanionChecks(source,owner,id,1001,reader);
+        var control = new CallControl(Instant.now().plusSeconds(60),new CancellationToken());
+        var comment = FeedbackAnalysis.Source.COMMENT;
+        var rows = java.util.stream.LongStream.rangeClosed(1,11)
+                .mapToObj(n -> new MysqlCompanionChecks.Row(n,"feedback"+n,null,null,"%064x".formatted(n))).toList();
+        when(reader.page(comment,0)).thenReturn(rows);
+        when(model.name()).thenReturn("fixture");
+        when(model.infer(anyString(),anyMap(),any())).thenReturn(mapper.readTree("""
+                {"groups":[{"title":"audio","prior":null,"signal":"VETO","ids":[1,2,3,4,5,6,7,8,9,10,11]}],"skip":[]}
+                """));
+        checks.run(UUID.randomUUID(),1,model,control);
+        var finding = checks.findings().keySet().iterator().next();
+        var clock = Clock.fixed(Instant.parse("2027-01-02T01:00:00Z"),ZoneOffset.UTC);
+        var inbox = new MysqlCompanionInbox(source,goal,reader,clock);
+        assertEquals(0,inbox.refresh().get(finding).unread());
+        db.update("UPDATE agent_companion_evidence SET signal_kind='NORMAL' WHERE goal_id=? AND feedback_id>1",id.toString());
+        assertTrue(inbox.refresh().get(finding).unread()>0);
+        assertEquals(1,inbox.refresh().get(finding).unread());
+        assertEquals(10,db.queryForObject("SELECT comments FROM agent_companion_delivery WHERE goal_id=?",Integer.class,id.toString()));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_companion_todo WHERE goal_id=?",Integer.class,id.toString()));
+        when(reader.page(comment,0)).thenReturn(rows.subList(0,3));
+        assertEquals(0,inbox.refresh().get(finding).unread());
+        assertTrue(inbox.deliveries("").deliveries().isEmpty());
+    }
+
     @Test void companionInboxRechecksLiveEvidenceAndDeduplicatesDeliveries() throws Exception {
         var id = UUID.randomUUID();
         var goal = new MysqlCompanionSchedule.Goal(id,1,1001,owner.tenantId(),owner.userId());

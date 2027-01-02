@@ -16,6 +16,16 @@ class ShadowTest(unittest.TestCase):
         self.assertEqual({1: "verify_only"}, todos)
         self.assertEqual(["silent"] * 3, actions)
 
+    def test_todo_and_delivery_use_separate_evidence(self):
+        todos, actions = replay([
+            sample(comment=[8, 300]), sample(comment=[3, 100]),
+            sample(comment=[11, 30, 0]), sample(comment=[11, 30, 10]),
+            sample(2, comment=[15, 30, 11]), sample(2, comment=[15, 30, 12])])
+        self.assertEqual({1: "candidate"}, todos)
+        self.assertEqual(["silent"] * 3 + ["would_notify", "silent", "would_notify"], actions)
+        with self.assertRaises(ValueError):
+            replay([sample(comment=[3, 10, 4])])
+
     def test_retry_and_cooldown_update_one_todo(self):
         first = sample()
         todos, actions = replay([first, first, sample(comment=[4, 30]), sample(comment=[5, 30]),

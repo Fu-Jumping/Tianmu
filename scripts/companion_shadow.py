@@ -12,15 +12,18 @@ def require(condition):
         raise ValueError("invalid snapshot")
 
 
-def eligible(pair):
-    require(isinstance(pair, list) and len(pair) == 2)
-    people, total = pair
-    require(type(people) is int and type(total) is int and 0 <= people <= total)
-    return people if people >= 3 and people * 10 >= total else 0
+def eligibility(pair, existing):
+    require(isinstance(pair, list) and len(pair) in (2, 3))
+    people, total = pair[:2]
+    strong = pair[2] if len(pair) == 3 else people
+    require(all(type(n) is int for n in pair) and 0 <= strong <= people <= total)
+    todo = people >= 3 and (existing or people >= 5 or people * 10 >= total)
+    return todo, strong if strong >= 3 and strong * 10 >= total else 0, strong
 
 
 def replay(rows):
     todos, pending, previous = {}, set(), {}
+    admitted = set()
     decisions = []
     last = None
     for line, row in enumerate(rows, 1):
@@ -35,21 +38,24 @@ def replay(rows):
             at = datetime.fromisoformat(row["at"])
             require(at.tzinfo is not None and (last is None or at >= last))
             last = at = at.astimezone(LOCAL)
-            counts = (eligible(row["comment"]), eligible(row["danmaku"]))
+            entries, counts, strong = zip(*(eligibility(row[source], key in admitted)
+                                            for source in ("comment", "danmaku")))
         except (TypeError, ValueError, OverflowError):
             raise ValueError(f"invalid snapshot at line {line}") from None
 
         # Viewer pseudonyms are source-specific. Never add the two populations.
         valid = row["authorized"] and row["verified"]
-        if valid and any(counts):
+        if valid and any(entries):
             todos[key] = "candidate"
         elif valid and row["code_error"] and (row["comment"][0] or row["danmaku"][0]):
             todos[key] = "verify_only"
         else:
             todos.pop(key, None)
 
+        if key in todos:
+            admitted.add(key)
         prior = previous.get(key)
-        changed = not prior or any(n >= old + 2 for n, old in zip(counts, prior[1]))
+        changed = any(counts) if not prior else any(n >= old + 2 for n, old in zip(counts, prior[1]))
         if todos.get(key) != "candidate" or row["muted"] or row["veto"] or not changed:
             action = "cancel" if key in pending else "silent"
             pending.discard(key)
@@ -59,7 +65,7 @@ def replay(rows):
         else:
             action = "would_notify"
             pending.discard(key)
-            previous[key] = (at, (row["comment"][0], row["danmaku"][0]))
+            previous[key] = (at, strong)
         decisions.append(action)
     return todos, decisions
 
