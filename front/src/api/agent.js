@@ -242,6 +242,12 @@ export async function getMyVideos(params = {}, signal) {
 }
 
 export async function companionGoals(body, id, signal) {
+  if (body?.consent) {
+    const { request: key, ...goal } = body
+    return request('/api/agent/companion/' + encodeURIComponent(key) + '/create', {
+      signal, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(goal),
+    })
+  }
   const response = await request('/api/creator/companion' + (id ? '/' + encodeURIComponent(id) : ''), {
     signal,
     ...(body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),

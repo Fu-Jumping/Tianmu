@@ -24,7 +24,7 @@ async function run() {
       const sessionId = '32345678-1234-4234-8234-123456789123'
       const replyRun = '42345678-1234-4234-8234-123456789123'
       const mainId = '52345678-1234-4234-8234-123456789123'
-      let showMain = false, expired = false
+      let showMain = false, expired = false, goalRequest
       const draft = { runId, videoId: '123', kind: 'COMMENT', version: 2, state: 'DRAFT',
         items: [{ id: '42', text: '设置环境变量后请重新打开终端。', playbackMs: null }] }
       let automatic = false
@@ -165,12 +165,18 @@ async function run() {
             { source: 'COMMENT', text: '找不到 Path 的位置', playbackMs: null },
             { source: 'DANMAKU', text: '这一步怎么设置？', playbackMs: 125000 }], comments: 3, danmaku: 1
         } })
-        if (pathname.startsWith('/api/creator/companion')) {
+        if (pathname.startsWith('/api/creator/companion') || pathname.endsWith('/create')) {
           if (request.method() === 'GET') return route.fulfill({ json: goals.length && !checked
             ? [...goals, { id: 'next', video: '456', title: 'Java 入门 04', version: 1, state: 'ACTIVE' }] : goals })
           const data = request.postDataJSON()
-          if (!goals.length) {
-            expect(data).toEqual({ consent: true, video: '123' })
+          if (data.consent) {
+            expect(data).toEqual({ consent: true, video: '123', sessionId: mainId })
+            expect(pathname).toMatch(/^\/api\/agent\/companion\/[a-f0-9-]{36}\/create$/)
+            if (!goalRequest) {
+              goalRequest = pathname
+              return route.abort()
+            }
+            expect(pathname).toBe(goalRequest)
             goals.push({ id: 'goal', video: data.video, title: 'Java 入门 · 环境安装', expiresUtc: '2027-02-01 12:00', version: 1, state: 'ACTIVE' })
           } else {
             expect(data.version).toBe(goals[0].version)
@@ -197,6 +203,8 @@ async function run() {
       await expect(page.locator('section.companion')).toContainText('DeepSeek')
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
       if (process.env.COMPANION_SHOTS) await page.screenshot({ path: path.join(process.env.COMPANION_SHOTS, 'grant-' + width + '.png') })
+      await button('授权并关注').click()
+      await expect(page.getByText(/暂时无法确认是否已关注/)).toBeVisible()
       await button('授权并关注').click()
       await button('立即检查').click()
       await expect(page.getByText(/检查状态未确认/)).toBeVisible()
