@@ -165,6 +165,7 @@ const visible = computed(() => [
 ])
 const timeline = computed(() => props.activity ? [] : entries.value.flatMap(({ goal, data, id, item, key }) =>
   (data.deliveries || []).filter(d => d.finding === id).map(d => ({
+    goal, id, sequence: d.sequence, sessionId: data.sessionId, canReply: item.response === 'OPEN',
     delivery: true, key: [key, goal.version, d.sequence].join(':'), finding: key, at: d.at,
     title: item.title, video: goal.title, unread: item.unread === d.sequence
   }))))

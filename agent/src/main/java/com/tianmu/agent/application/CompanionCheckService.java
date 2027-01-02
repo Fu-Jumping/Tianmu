@@ -229,11 +229,14 @@ public final class CompanionCheckService {
         }
     }
 
-    public UUID handle(UUID id,long version,String auth,UUID finding,Action action,UUID request) {
+    public record Reply(UUID sessionId,long sequence,String message) {}
+
+    public UUID handle(UUID id,long version,String auth,UUID finding,Action action,UUID request,Reply reply) {
         if (!inboxEnabled) throw unavailable();
         var goal = authorize(id,version,auth);
         var reader = reader(goal,auth);
-        var item = new MysqlCompanionInbox(db,goal,reader,Clock.systemUTC()).refresh().get(finding);
+        var inbox = new MysqlCompanionInbox(db,goal,reader,Clock.systemUTC());
+        var item = inbox.refresh().get(finding);
         if (item==null || item.response()!=MysqlCompanionInbox.Response.OPEN) throw unavailable();
         var detail = open(goal,auth).detail(finding);
         var quotes = detail.quotes().stream().limit(3).map(q -> (q.source()==Source.COMMENT ? "评论" :
@@ -243,6 +246,16 @@ public final class CompanionCheckService {
                 new RequestContext.ViewerInput(item.title(),quotes));
         String message = action.message(goal.video());
         var session = sourceSession(goal);
+        if (reply!=null) {
+            if (action!=Action.CHECK || !session.equals(reply.sessionId()) || !inbox.delivered(finding,reply.sequence()))
+                throw unavailable();
+            String question = reply.message();
+            if (question==null || question.isBlank() || question.length()>2000 ||
+                    com.tianmu.agent.core.DanmakuTarget.matcher(question).results()
+                        .anyMatch(m -> !page.videoId().equals(m.group(1))))
+                throw new AgentException("INVALID_REQUEST","请针对这条提醒的视频提问");
+            message += "\n创作者追问："+question.strip();
+        }
         var scope = identity.forCreate(auth.substring(7),message,null,page,session);
         if (!scope.covers(goal.owner())) throw unavailable();
         reader.verify();

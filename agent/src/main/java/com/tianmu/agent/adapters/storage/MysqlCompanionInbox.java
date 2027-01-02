@@ -18,6 +18,12 @@ public final class MysqlCompanionInbox {
     }
     public record Page(List<Delivery> deliveries, String before) {}
 
+    public boolean delivered(UUID finding,long sequence) {
+        return db.queryForObject("SELECT COUNT(*) FROM agent_companion_delivery"+SCOPE+
+                "AND finding_id=? AND sequence_no=? AND state IN ('READ','UNREAD') AND sent_at IS NOT NULL",
+                Integer.class,scope[0],scope[1],scope[2],scope[3],finding.toString(),sequence)>0;
+    }
+
     public Page deliveries(String before) {
         var args = new ArrayList<>(Arrays.asList(scope));
         String filter = "";
