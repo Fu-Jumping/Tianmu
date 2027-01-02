@@ -38,6 +38,8 @@ class CreatorInteractionTest {
         when(video.analyze(anyLong(),any(),any(),anyString(),any(),any())).thenReturn(new VideoContent.Facts("video-content-v1",1001,"fixture",0,10000,"鸭子在水边",List.of(),"","SAMPLED_FRAMES",List.of(1000L),"fixture",Instant.now()));
         when(model.decide(any(),any())).thenAnswer(invocation -> {
             ModelContext context = invocation.getArgument(0);
+            if ("conversation".equals(context.task().specification().type()))
+                return Decision.answer("画面中有鸭子。",List.of());
             if (context.message().contains("附带的原话"))
                 assertEquals("volume",context.memory().environment().viewerInput().title());
             if (context.task().specification().type().equals("video.content")) {
@@ -92,6 +94,79 @@ class CreatorInteractionTest {
         }
         verify(video,times(2)).analyze(anyLong(),any(),any(),anyString(),any(),any());
         verifyNoInteractions(publications);
+    }
+
+    private RunState videoTurn(UUID session, String message) throws Exception {
+        var run = runs.create(message,owner,session,UUID.randomUUID().toString(),null,new RequestContext("1001"));
+        long until = System.nanoTime()+5_000_000_000L;
+        while (!AgentTypes.terminal(run.snapshot().status()) && System.nanoTime()<until) Thread.sleep(10);
+        assertTrue(AgentTypes.terminal(run.snapshot().status()));
+        return run;
+    }
+
+    private RunState firstVideoTurn() throws Exception {
+        var first = videoTurn(null,"请分析视频1001的画面，讲了什么？");
+        assertEquals(Status.SUCCEEDED,first.snapshot().status(),first.snapshot().errorCode());
+        return first;
+    }
+
+    @Test void rewriteNeedsNoVideoReadButExplicitRecheckDoes() throws Exception {
+        var first = firstVideoTurn();
+        var rewrite = videoTurn(first.sessionId,"把刚才的回答改写得更通俗，只写一句。");
+        assertEquals(Status.SUCCEEDED,rewrite.snapshot().status(),rewrite.snapshot().errorCode());
+        assertEquals("conversation",rewrite.snapshot().task().specification().type());
+        assertTrue(rewrite.execution().exchanges().isEmpty());
+        var fresh = videoTurn(first.sessionId,"重新查证视频1001的画面，有鸭子吗？");
+        assertEquals(Status.SUCCEEDED,fresh.snapshot().status(),fresh.snapshot().errorCode());
+        assertNotEquals(first.snapshot().answer().evidenceIds(),fresh.snapshot().answer().evidenceIds());
+        verify(video,times(2)).analyze(anyLong(),any(),any(),anyString(),any(),any());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"VIDEO_SOURCE_UNAVAILABLE","FORBIDDEN"})
+    void unavailableOrRevokedVideoNeverFallsBackToHistory(String code) throws Exception {
+        var first = firstVideoTurn();
+        doThrow(new AgentException(code,"unavailable")).when(video).analyze(anyLong(),any(),any(),anyString(),any(),any());
+        var next = videoTurn(first.sessionId,"重新查证视频1001的画面，有鸭子吗？");
+        if (code.equals("FORBIDDEN")) {
+            assertEquals(Status.FAILED,next.snapshot().status());
+            assertEquals(code,next.snapshot().errorCode());
+            assertEquals(FeedbackRequestRecovery.clarification(code),next.snapshot().answer().text());
+            assertTrue(next.snapshot().answer().evidenceIds().isEmpty());
+        } else {
+            assertEquals(Status.NEEDS_INPUT,next.snapshot().status());
+            assertNull(next.snapshot().answer());
+        }
+    }
+
+    @Test void anotherViewerCannotContinueTheSessionEvenWithVideoAccess() throws Exception {
+        var first = firstVideoTurn();
+        var other = new AccessScope("demo","bob",Set.of(1001L));
+        var failure = assertThrows(AgentException.class, () -> runs.create("改写刚才的回答",other,first.sessionId,
+                UUID.randomUUID().toString(),null,new RequestContext("1001")));
+        assertEquals("SESSION_NOT_FOUND",failure.code());
+    }
+
+    @Test void missingEvidenceAsksForInputAndPreviousIdsAreRejected() throws Exception {
+        var first = firstVideoTurn();
+        reset(model);
+        when(model.decide(any(),any())).thenReturn(Decision.answer("旧结论",first.snapshot().answer().evidenceIds()),
+                Decision.answer("无依据",List.of()));
+        var stale = videoTurn(first.sessionId,"重新查证视频1001的画面，有鸭子吗？");
+        assertEquals("INVALID_EVIDENCE",stale.snapshot().errorCode());
+        var missing = videoTurn(first.sessionId,"重新查证视频1001的画面，有鸭子吗？");
+        assertEquals(Status.NEEDS_INPUT,missing.snapshot().status(),missing.snapshot().errorCode());
+        assertNull(missing.snapshot().answer());
+    }
+
+    @Test void invalidVideoDecisionRetriesOnlyOnce() throws Exception {
+        var first = firstVideoTurn();
+        reset(model);
+        when(model.decide(any(),any())).thenThrow(new AgentException("INVALID_DECISION","bad format"));
+        var next = videoTurn(first.sessionId,"重新查证视频1001的画面，有鸭子吗？");
+        assertEquals("INVALID_DECISION",next.snapshot().errorCode());
+        assertEquals(2,next.snapshot().modelCalls());
+        verify(model,times(2)).decide(any(),any());
     }
 
     @Test void bothKindsRunInsideHarnessAndNeverPublishUntilHumanConfirmation() throws Exception {

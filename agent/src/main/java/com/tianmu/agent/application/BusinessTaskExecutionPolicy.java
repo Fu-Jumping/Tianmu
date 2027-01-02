@@ -206,6 +206,8 @@ public final class BusinessTaskExecutionPolicy implements TaskExecutionPolicy {
 
     @Override
     public Optional<String> invalidDecisionHint(ModelContext context) {
+        if (context.task() != null && "video.content".equals(context.task().specification().type()))
+            return Optional.of("上次决策格式无效。请调用可用工具核实本轮视频材料，无法确定目标时请请求澄清。");
         if (context.task() == null || !"creator.draft".equals(context.task().specification().type()))
             return Optional.empty();
         return Optional.of("上次决策格式无效。只调用当前工具列表中的一个工具，参数必须是符合其定义的 JSON 对象。已加载的技能不用再读，已有的视频证据可直接使用。");
