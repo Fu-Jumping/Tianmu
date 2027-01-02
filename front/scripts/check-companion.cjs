@@ -70,6 +70,16 @@ async function run() {
             failOnce = false
             return route.fulfill({ status: 503, json: { code: 'BUSINESS_UNAVAILABLE' } })
           }
+          if (showMain) {
+            const params = new URL(request.url()).searchParams
+            expect(params.get('timeline')).toBe('true')
+            const older = !!params.get('before')
+            return route.fulfill({ json: {
+              items: { first: { title: '环境变量的配置步骤不清楚', comments: 3, response, unread } },
+              sessionId: mainId, before: older ? '' : 'cursor',
+              deliveries: [{ finding: 'first', sequence: older ? 0 : 1, at: older ? '2026-12-31T10:00:00Z' : '2027-01-02T02:00:00Z' }]
+            } })
+          }
           return route.fulfill({ json: { first: { title: '环境变量的配置步骤不清楚', comments: 3, danmaku: 1, response, unread, note } } })
         }
         if (pathname.endsWith('/inbox/first/followup')) {
@@ -295,29 +305,7 @@ async function run() {
       await expect(page.getByText('修改项 · 补充环境变量配置步骤')).toBeVisible()
       if (!followupEnabled) {
         await expect(page.getByRole('button', { name: /回访/ })).toHaveCount(0)
-        if (width === 1440) {
-        showMain = true
-        await page.goto('http://localhost/platform/companion')
-        const prior = page.getByText('主会话的第一条消息', { exact: true })
-        await expect(prior).toBeVisible()
-        await page.reload()
-        await expect(prior).toBeVisible()
-        await button('新对话').click()
-        await expect(prior).toHaveCount(0)
-        const input = page.locator('#assistant-message')
-        await input.fill('新的专题')
-        await input.press('Enter')
-        await expect(page).toHaveURL(new RegExp(replyRun))
-        await button('对话').click()
-        await expect(prior).toBeVisible()
-        await input.fill('继续主会话')
-        await input.press('Enter')
-        await expect(page.getByText(/原对话已失效/)).toBeVisible()
-        await expect(input).toHaveValue('继续主会话')
-        await input.press('Enter')
-        await expect(page).toHaveURL(new RegExp(replyRun))
-      }
-      await page.close()
+        await page.close()
         continue
       }
       await button(previous ? '重新安排回访' : '安排回访').click()
@@ -385,6 +373,52 @@ async function run() {
       page.once('dialog', dialog => dialog.accept())
       await button('撤销授权').click()
       await expect(page.locator('article')).toContainText('已撤销')
+      if (width === 1440) {
+        showMain = true
+        Object.assign(goals[0], { state: 'ACTIVE', version: 1 })
+        response = 'OPEN'
+        unread = 1
+        await page.goto('http://localhost/platform/companion')
+        const prior = page.getByText('主会话的第一条消息', { exact: true })
+        await expect(prior).toBeVisible()
+        await page.reload()
+        await expect(prior).toBeVisible()
+        const delivery = page.locator('.delivery')
+        await expect(delivery).toHaveCount(1)
+        await expect(delivery).toContainText('新提醒')
+        if (process.env.COMPANION_SHOTS) await page.screenshot({ path: path.join(process.env.COMPANION_SHOTS, 'timeline-1440.png') })
+        await expect(page.locator('.results > :last-child')).toHaveClass(/delivery/)
+        expect(unread).toBe(1)
+        await button('加载更早的消息').click()
+        await expect(delivery).toHaveCount(2)
+        await delivery.last().click()
+        await expect(page.getByText('JAVA_HOME 应该填什么？', { exact: false }).first()).toBeVisible()
+        await expect(delivery.last()).not.toContainText('新提醒')
+        const composer = page.locator('#assistant-message')
+        await composer.fill('保留这行草稿')
+        goals[0].state = 'REVOKED'
+        await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+        await expect(delivery).toHaveCount(0)
+        await expect(page.locator('.quotes')).toHaveCount(0)
+        await expect(composer).toBeFocused()
+        await expect(composer).toHaveValue('保留这行草稿')
+        goals[0].state = 'ACTIVE'
+        await button('新对话').click()
+        await expect(delivery).toHaveCount(0)
+        await expect(prior).toHaveCount(0)
+        const input = page.locator('#assistant-message')
+        await input.fill('新的专题')
+        await input.press('Enter')
+        await expect(page).toHaveURL(new RegExp(replyRun))
+        await button('对话').click()
+        await expect(prior).toBeVisible()
+        await input.fill('继续主会话')
+        await input.press('Enter')
+        await expect(page.getByText(/原对话已失效/)).toBeVisible()
+        await expect(input).toHaveValue('继续主会话')
+        await input.press('Enter')
+        await expect(page).toHaveURL(new RegExp(replyRun))
+      }
       await page.close()
     }
   } finally { await browser.close() }

@@ -120,13 +120,13 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import CompanionFollowup from './CompanionFollowup.vue'
 import { useRoute, useRouter } from 'vue-router'
-import { companionCheck, companionInbox, handleFinding } from '@/api/agent'
+import { companionCheck, companionGoals, companionInbox, handleFinding } from '@/api/agent'
 
 const labels = { AUTO_LIMIT: '自动检查额度已用完，仍可手动检查', FAILED: '检查失败，请重试', RUNNING: '正在检查', MORE: '还有反馈待核对', DEFERRED: '今天的检查次数已用完，明天继续', DONE: '检查完成' }
-const props = defineProps({ goals: { type: Array, required: true }, chatting: Boolean, activity: Boolean })
+const props = defineProps({ goals: { type: Array, required: true }, chatting: Boolean, activity: Boolean, sessionId: String })
 const selected = ref(props.goals[0].id)
 const goal = computed(() => props.goals.find(g => g.id === selected.value) || props.goals[0])
 const summaries = ref(new Map())
@@ -147,7 +147,7 @@ const responses = { DONE: '已处理', INACCURATE: '不准确', MUTED: '已静�
 const showOthers = ref(false), showAll = ref(false)
 const entries = computed(() => props.goals.flatMap(goal => {
   const data = summaries.value.get(goal.id)
-  if (!data) return []
+  if (!data || (data.sessionId && data.sessionId !== props.sessionId)) return []
   const findings = Object.fromEntries(Object.entries(data.findings).map(([id,title]) => [id,{ title }]))
   return Object.entries({ ...findings, ...data.inbox }).map(([id,item]) => ({
     goal, data, id, item, key: goal.id + ':' + id
@@ -157,11 +157,57 @@ const pending = computed(() => entries.value.filter(e => e.item.response === 'OP
   .sort((a,b) => Number(!!b.item.unread) - Number(!!a.item.unread)))
 const others = computed(() => entries.value.filter(e => e.data.inbox && e.item.response !== 'OPEN'))
 const ready = computed(() => others.value.filter(e => !dismissed.value.has(e.key) && e.item.response === 'DONE' && e.data.followups?.[e.id] === 'READY'))
-const first = computed(() => pending.value[0])
+const highlighted = ref('')
+const first = computed(() => pending.value.find(e => e.key === highlighted.value) || pending.value[0])
 const visible = computed(() => [
-  ...(showAll.value ? pending.value : pending.value.slice(0,1)),
+  ...(showAll.value ? pending.value : first.value ? [first.value] : []),
   ...(showOthers.value ? others.value : [])
 ])
+const timeline = computed(() => props.activity ? [] : entries.value.flatMap(({ goal, data, id, item, key }) =>
+  (data.deliveries || []).filter(d => d.finding === id).map(d => ({
+    delivery: true, key: [key, goal.version, d.sequence].join(':'), finding: key, at: d.at,
+    title: item.title, video: goal.title, unread: item.unread === d.sequence
+  }))))
+const hasOlder = computed(() => !props.activity && props.goals.some(g => {
+  const result = summaries.value.get(g.id)
+  return result?.sessionId === props.sessionId && !!result?.before
+}))
+async function loadEarlier() {
+  if (busy.value || working.value) return
+  busy.value = true
+  try {
+    for (const g of props.goals) {
+      const result = summaries.value.get(g.id)
+      if (!result?.before || result.sessionId !== props.sessionId) continue
+      const page = await companionInbox(g,session.signal,null,{timeline:true,before:result.before})
+      if (page.sessionId !== result.sessionId) throw new Error()
+      result.deliveries.push(...page.deliveries)
+      result.before = page.before
+      result.inbox = page.items
+    }
+  } catch {
+    summaries.value.clear()
+    detail.value = preview.value = null
+    error.value = '暂时无法读取更早的提醒，请刷新。'
+  } finally { busy.value = false }
+}
+async function openDelivery(row) {
+  const entry = entries.value.find(e => e.key === row.finding)
+  if (!entry || busy.value || working.value) return
+  highlighted.value = entry.key
+  collapsed.value = false
+  showOthers.value = entry.item.response !== 'OPEN'
+  await nextTick()
+  await expand(entry.goal,entry.id,entry.key,entry.item,true)
+  document.querySelector('.feed .finding[aria-expanded="true"]')?.scrollIntoView({ block: 'center' })
+}
+defineExpose({ timeline, hasOlder, loadEarlier, openDelivery })
+watch(() => props.sessionId, () => {
+  lookup?.abort()
+  opened.value = highlighted.value = ''
+  detail.value = preview.value = undo.value = null
+  if (timeline.value.length) collapsed.value = true
+})
 const headline = computed(() => busy.value ? '正在核对反馈…' : pending.value.length ? '有 ' + pending.value.length + ' 个问题值得看看。'
   : error.value ? '部分视频尚未核对' : ready.value.length ? '你上次的修改有回访结果了。' : '暂时没有需要处理的问题。')
 const last = computed(() => data.value?.activity[0])
@@ -204,7 +250,15 @@ async function load(check = false, change) {
       if (signal.aborted) return
       try {
         const result = await companionCheck(g,signal)
-        if (result.inboxEnabled) result.inbox = await companionInbox(g,signal)
+        if (result.inboxEnabled) {
+          const page = await companionInbox(g,signal,null,{timeline:true})
+          if (page.sessionId) {
+            result.inbox = page.items
+            result.sessionId = page.sessionId
+            result.deliveries = page.deliveries
+            result.before = page.before
+          } else result.inbox = page
+        }
         if (!result.findings || !Array.isArray(result.activity)) throw new Error('反馈格式错误')
         next.set(g.id,result)
       } catch {
@@ -212,8 +266,9 @@ async function load(check = false, change) {
       }
     }
     summaries.value = next
+    if (timeline.value.length) collapsed.value = true
     const lead = first.value
-    if (lead && !signal.aborted) {
+    if (lead && !collapsed.value && !signal.aborted) {
       try {
         const evidence = await companionCheck(lead.goal,signal,{finding:lead.id})
         preview.value = previewQuote(evidence.quotes)
@@ -275,21 +330,45 @@ async function expand(goal,id,key,item,force = false) {
   try {
     const result = await companionCheck(goal, signal, { finding: id })
     if (signal.aborted) return
-    if (key === first.value?.key) preview.value = previewQuote(result.quotes)
     if (item?.unread && result.quotes.length) {
       await companionInbox(goal, signal, id, { seen: item.unread })
       if (!signal.aborted) item.unread = 0
     }
-    if (!signal.aborted) detail.value = result
+    if (!signal.aborted) {
+      detail.value = result
+      if (key === first.value?.key) preview.value = previewQuote(result.quotes)
+    }
   } catch { if (!signal.aborted) detailError.value = true }
+}
+async function checkAccess() {
+  if (document.hidden || busy.value) return
+  let current = []
+  try { current = await companionGoals(null,null,session.signal) } catch { /* Hide quotes until access is confirmed. */ }
+  if (session.signal.aborted) return
+  for (const g of props.goals) {
+    if (current.some(item => item.id === g.id && item.version === g.version && item.state === 'ACTIVE')) continue
+    summaries.value.delete(g.id)
+    lookup?.abort()
+    detail.value = preview.value = undo.value = null
+    opened.value = ''
+    error.value = '暂时无法确认授权，请刷新后查看。'
+  }
 }
 onMounted(() => {
   load()
+  window.addEventListener('focus',checkAccess)
   timer = setInterval(() => {
-    if (!document.hidden && !props.chatting && !opened.value && !showOthers.value && !showAll.value && !working.value) load()
+    if (document.hidden) return
+    if (props.chatting || opened.value || showOthers.value || showAll.value || working.value) checkAccess()
+    else load()
   }, 15 * 60 * 1000)
 })
-onBeforeUnmount(() => { clearInterval(timer); session.abort(); lookup?.abort() })
+onBeforeUnmount(() => {
+  window.removeEventListener('focus',checkAccess)
+  clearInterval(timer)
+  session.abort()
+  lookup?.abort()
+})
 </script>
 
 <style scoped>

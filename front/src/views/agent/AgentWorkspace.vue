@@ -1,5 +1,5 @@
 <template>
-  <div class="agent-workspace" :class="{ embedded: embedded || companion, companion, 'history-open': navigationOpen, 'is-empty': !conversationTurns.length }" @keydown.esc="closeNavigation" @keydown.tab="cycleNavigation">
+  <div class="agent-workspace" :class="{ embedded: embedded || companion, companion, 'history-open': navigationOpen, 'is-empty': !timeline.length }" @keydown.esc="closeNavigation" @keydown.tab="cycleNavigation">
     <aside ref="historyNavigation" id="assistant-conversations" class="workspace-sidebar" aria-label="会话导航" :inert="!desktop && (embedded || companion) && !navigationOpen || undefined">
       <button class="history-close" type="button" aria-label="关闭会话历史" @click="hideNavigation">×</button>
       <router-link class="workspace-brand" to="/">EchoFrame</router-link>
@@ -51,7 +51,7 @@
         <div ref="conversationContent" class="workspace-content">
           <slot name="opening" :busy="busy || !!focus.trim()" :session-id="activeTurn?.snapshot?.sessionId || historySession"
             :session-pending="loadingRun || (!!currentQueryRun && !activeTurn?.snapshot?.sessionId)" />
-          <button v-if="historyCursor" class="text-button" :disabled="loadingHistory" @click="loadOlderMessages">{{ loadingHistory ? '正在读取…' : '加载更早的消息' }}</button>
+          <button v-if="historyCursor || olderDeliveries" class="text-button earlier" :disabled="loadingHistory" @click="loadPreviousPage">{{ loadingHistory ? '正在读取…' : '加载更早的消息' }}</button>
           <section v-if="!companion && !conversationTurns.length" class="workspace-intro" :class="{ 'general-intro': !form.videoId && !contextPending }">
             <div class="welcome-symbol" aria-hidden="true"><EchoMark /></div>
             <h1>{{ contextPending ? '正在确认视频访问权限' : form.videoId ? '了解这条视频' : '今天想聊什么？' }}</h1>
@@ -84,13 +84,18 @@
           </div>
 
           <section
-            v-if="conversationTurns.length"
+            v-if="timeline.length"
             ref="resultsElement"
             class="results"
             aria-label="个人助手对话"
           >
-            <article v-for="(turn, index) in conversationTurns" :key="turn.localId || turn.runId" class="analysis-turn" :data-stream-run="turn.runId" :class="{ 'fresh-turn': turn === freshTurn }" @animationend.self="finishEntrance(turn)">
-              <time v-if="desktop && startsGroup(turn, conversationTurns[index - 1])" class="message-time" :datetime="turn.snapshot.createdAt">
+            <template v-for="(turn, index) in timeline" :key="turn.delivery ? turn.key : turn.localId || turn.runId">
+            <button v-if="turn.delivery" type="button" class="delivery" @click="emit('open-delivery', turn)">
+              <span><b v-if="turn.unread">新提醒</b>{{ turn.video }} · {{ messageTime.format(new Date(turn.at)) }}</span>
+              {{ turn.title }}
+            </button>
+            <article v-else class="analysis-turn" :data-stream-run="turn.runId" :class="{ 'fresh-turn': turn === freshTurn }" @animationend.self="finishEntrance(turn)">
+              <time v-if="desktop && startsGroup(turn, timeline[index - 1]?.delivery ? undefined : timeline[index - 1])" class="message-time" :datetime="turn.snapshot.createdAt">
                 {{ messageTime.format(new Date(turn.snapshot.createdAt)) }}
               </time>
               <div class="user-question">
@@ -233,6 +238,7 @@
                 </div>
               </section>
             </article>
+            </template>
           </section>
         </div>
       </div>
@@ -289,6 +295,7 @@
 </template>
 <script setup>
 /* global defineProps, defineEmits */
+import { mergeTimeline } from '@/agent/delivery-timeline.mjs';
 import { mergeMessages, historicalTurns, foldConversationTurns } from '@/agent/session-history.mjs';
 import { extractVideoPicker } from '@/agent/video-picker.mjs';
 import VideoPickerCard from '@/components/agent/VideoPickerCard.vue';
@@ -340,6 +347,8 @@ const recordings = process.env.VUE_APP_PAGES === 'true' ? require('@/pages/cases
 const replay = process.env.VUE_APP_PAGES === 'true' ? require('@/pages/replay.mjs') : null;
 const props = defineProps({
   companion: Boolean,
+  deliveries: Array,
+  olderDeliveries: Boolean,
   managed: { type: Boolean, default: false },
   creator: { type: Boolean, default: false },
   contextPending: { type: Boolean, default: false },
@@ -348,7 +357,7 @@ const props = defineProps({
   videoId: { type: String, default: '' },
   videoTitle: { type: String, default: '' },
 });
-const emit = defineEmits(['close', 'expand', 'show-chat']);
+const emit = defineEmits(['close', 'expand', 'show-chat', 'open-delivery', 'older-deliveries']);
 const compositionGuard = createCompositionGuard();
 const navigationOpen = ref(false), historyToggle = ref(null), historyNavigation = ref(null);
 function toggleNavigation() { navigationOpen.value = !navigationOpen.value; if (navigationOpen.value) nextTick(() => historyNavigation.value?.querySelector('button')?.focus()); }
@@ -461,6 +470,7 @@ const conversationTurns = computed(() => foldConversationTurns([
   ...commandReplies.value.filter(reply => !reply.afterRunId),
   ...turns.value.flatMap(turn => [turn, ...commandReplies.value.filter(reply => reply.afterRunId === turn.runId)]),
 ], historyMessages.value, selectedVideoMap.value));
+const timeline = computed(() => mergeTimeline(conversationTurns.value, props.deliveries));
 const activeRunId = computed(() => activeTurn.value?.runId);
 const isPaused = turn => turn?.snapshot?.status === 'WAITING_OPERATION' && turn.events?.some(event => event.waitingAuth);
 const paused = computed(() => isPaused(activeTurn.value));
@@ -751,6 +761,10 @@ async function pickVideo(turn, item) {
   }
 }
 
+function loadPreviousPage() {
+  if (props.olderDeliveries) emit('older-deliveries');
+  if (historyCursor.value) loadOlderMessages();
+}
 async function loadOlderMessages(reset = false) {
   const session = activeTurn.value?.snapshot?.sessionId || historySession.value;
   if (!session || loadingHistory.value) return;
@@ -990,6 +1004,11 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.companion .earlier {display:block;margin:12px auto;font-size:15px;color:var(--workbench-muted);}
+.delivery {display:grid;gap:8px;align-self:flex-start;max-width:88%;padding:16px 20px;border:none;border-radius:20px;background:var(--workbench-soft,#f3f4f6);color:inherit;text-align:left;font:inherit;font-size:17px;font-weight:550;line-height:1.55;cursor:pointer;overflow-wrap:anywhere;}
+.delivery span {font-size:15px;font-weight:400;color:var(--workbench-muted);}
+.delivery b {color:#126ac4;margin-right:12px;}
+.delivery:hover {background:#edf4fc;}
 .trace-shortcut {margin-right:16px;white-space:nowrap;}
 .replay-link {display:inline-flex;align-items:center;gap:6px;color:var(--workbench-muted)!important;font-size:13px;margin-top:12px;transition:color .18s ease;}
 .replay-link:hover {color:var(--workbench-accent)!important;}
