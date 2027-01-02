@@ -5,7 +5,7 @@
     <template v-else>
       <p v-if="capabilityError" class="assistant-access-note" role="alert">{{ capabilityError }} <button @click="refreshCapabilities">重试</button></p>
       <p v-else-if="!pages && pageVideo && !readable && !checking" class="assistant-access-note">当前视频不可供助手读取，可继续通用对话。</p>
-      <AgentWorkspace v-if="mounted" :key="ownerKey" managed :embedded="!fullPage" :creator="creator" :context-pending="checking || !!capabilityError" :video-title="pageMetadata.title || ''" :playback-ms="pageMetadata.playbackMs" :video-id="readable ? pageVideo : ''" @close="assistant.open = false" @expand="router.push({ path: '/agent', query: pageVideo ? { videoId: pageVideo } : {} })" />
+      <AgentWorkspace v-if="mounted && route.name !== 'Companion'" :key="ownerKey" managed :embedded="!fullPage" :creator="creator" :context-pending="checking || !!capabilityError" :video-title="pageMetadata.title || ''" :playback-ms="pageMetadata.playbackMs" :video-id="readable ? pageVideo : ''" @close="assistant.open = false" @expand="router.push({ path: '/agent', query: pageVideo ? { videoId: pageVideo } : {} })" />
     </template>
   </section></Transition>
 </template>
@@ -29,7 +29,7 @@ const fullPage = computed(() => route.name === 'AgentWorkspace')
 const isHome = computed(() => route.name === 'Index')
 const pageScrolled = ref(window.scrollY > 360)
 function measureScroll() { pageScrolled.value = window.scrollY > 360 }
-const allowedPage = computed(() => route.name !== 'TraceWorkspace')
+const allowedPage = computed(() => route.name !== 'TraceWorkspace' && route.name !== 'Companion')
 const visible = computed(() => allowedPage.value && (fullPage.value || assistant.open))
 const ownerKey = computed(() => principalKey(users.user))
 const accountKey = computed(() => JSON.stringify([principalKey(users.user), users.user.token || '']))

@@ -1,38 +1,55 @@
 <template>
-  <section :aria-busy="busy">
+  <section class="feed" :aria-busy="busy || working" :inert="busy || working || undefined">
+    <p v-if="error" role="alert">{{ error }} <button @click="load()" :disabled="busy">刷新</button></p>
+    <template v-if="!activity">
     <div class="bar">
-      <h2 v-if="showTitle">{{ goal.title }}</h2>
-      <el-button type="primary" :loading="busy" :disabled="last?.outcome === 'DEFERRED' && sameDay" @click="load(true)">
-        {{ retry ? '核对检查结果' : last?.outcome === 'MORE' ? '继续检查' : '立即检查' }}
-      </el-button>
+      <h2 aria-live="polite">{{ headline }}</h2>
+      <button v-if="others.length" class="quiet" :aria-expanded="showOthers" @click="showOthers = !showOthers">
+        {{ showOthers ? '收起其他发现' : '其他发现 ' + others.length }}
+      </button>
     </div>
-    <p v-if="error" role="alert">{{ error }} <button @click="load(false)">刷新</button></p>
-    <p v-else-if="busy" role="status">正在读取反馈…</p>
-    <template v-if="data">
-      <p v-if="message" role="status">{{ message }}</p>
-      <div v-if="data.inbox" class="bar">
-        <h2 aria-live="polite">{{ pending.length ? '待处理 ' + pending.length : '暂无待处理' }}</h2>
-        <el-button v-if="others.length" text :aria-expanded="showOthers" @click="showOthers = !showOthers">
-          <span v-if="!showOthers && ready">回访结果 {{ ready }} · </span>
-          {{ showOthers ? '收起其他发现' : '其他发现 ' + others.length }}
-        </el-button>
+
+    <p v-if="undo" class="outcome" role="status">{{ responses[undo.response] }} · {{ undo.title }}
+      <button @click="respond(undo.goal,undo.id,'OPEN')">撤销</button>
+    </p>
+    <article v-for="{ id, item, goal, data, key } in visible" :key="key" :class="{ lead: key === first?.key }">
+      <div class="line">
+        <span class="meta"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 13a4 4 0 0 1-4 4h-6l-6 4V7a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4zM8 8h8m-8 4h5"/></svg><b v-if="item.unread">新提醒</b><b v-else-if="item.verifyOnly && item.response === 'OPEN'">待核实</b>
+          <b v-else-if="item.response !== 'OPEN'">{{ responses[item.response] }}</b>{{ goal.title }}</span>
+        <details v-if="item.response && !busy" class="options">
+          <summary :aria-label="item.title + ' 的更多操作'">•••</summary>
+          <div>
+            <template v-if="item.response === 'OPEN'">
+              <button @click="respond(goal,id,'DONE',item.title)">已处理</button>
+              <button @click="respond(goal,id,'INACCURATE',item.title)">不准确</button>
+              <button @click="respond(goal,id,'MUTED',item.title)">别再提醒</button>
+            </template>
+            <button v-else @click="respond(goal,id,'OPEN')">恢复待办</button>
+          </div>
+        </details>
       </div>
-      <article v-for="[id, item] in visible" :key="id">
-        <button class="finding" :aria-expanded="opened === id" @click="expand(id)">
-          <strong>
-            <small v-if="item.unread">新提醒</small>
-            {{ item.title }}
-            <small v-if="data.followups?.[id] === 'READY'">可查看回访</small>
-            <small v-else-if="item.response && item.response !== 'OPEN'">{{ responses[item.response] }}</small>
-            <small v-else-if="item.verifyOnly">待核实</small>
-          </strong>
-          <span>{{ opened === id ? '收起' : '查看依据' }}</span>
-        </button>
-        <div v-if="opened === id" class="quotes" aria-live="polite">
-          <p v-if="item.note">修改项 · {{ item.note }}</p>
-          <CompanionFollowup v-if="item.note && item.response === 'DONE' && (data.followupEnabled || (data.followups?.[id] && data.followups[id] !== 'PREVIOUS'))"
-            :goal="goal" :goals="goals" :finding="id" :state="data.followups?.[id]"
-            @updated="data.followups[id] = $event" />
+      <button class="finding" :aria-expanded="opened === key" @click="expand(goal,id,key,item)">{{ item.title }}</button>
+      <p v-if="key === first?.key && (item.comments || item.danmaku)" class="counts">
+        <span v-if="item.comments">{{ item.comments }} 位评论观众</span>
+        <span v-if="item.danmaku">{{ item.danmaku }} 位弹幕观众</span>
+      </p>
+      <template v-if="!opened && key === first?.key && preview">
+        <blockquote>
+          <router-link v-if="preview.playbackMs != null" :to="'/video/' + goal.video + '?t=' + Math.floor(preview.playbackMs/1000)">{{ timestamp(preview.playbackMs) }} 附近</router-link>
+          “{{ preview.text }}”
+        </blockquote>
+      </template>
+      <div v-if="item.response === 'OPEN' && (key === first?.key || opened === key)" class="actions">
+        <button class="primary" :disabled="chatting || working || busy || (opened === key && action === 'NOTE' && !!note)" @click="checkFinding(goal,id,key,item)">帮我查一下</button>
+        <button v-if="opened !== key" @click="expand(goal,id,key,item)">看原话</button>
+        <button v-else @click="expand(goal,id,key,item)">收起</button>
+      </div>
+      <small v-if="(key === first?.key || opened === key) && item.response === 'OPEN'">查证时，模型会在新对话中读取问题和最多 3 条原话。</small>
+      <div v-if="opened === key" class="quotes" aria-live="polite">
+        <p v-if="item.note">修改项 · {{ item.note }}</p>
+        <CompanionFollowup v-if="item.note && item.response === 'DONE' && (data.followupEnabled || (data.followups?.[id] && data.followups[id] !== 'PREVIOUS'))"
+          :goal="goal" :goals="goals" :finding="id" :state="data.followups?.[id]"
+          @updated="data.followups[id] = $event" />
           <p v-if="detailError" role="alert">原话暂时无法核对，请重新展开。</p>
           <p v-else-if="!detail">正在核对原话…</p>
           <template v-else>
@@ -48,16 +65,10 @@
                 {{ quote.text }}
               </blockquote>
               <router-link :to="'/video/' + goal.video">回看视频</router-link>
-              <div v-if="item.response && !working" class="actions">
-                <template v-if="item.response === 'OPEN'">
+              <div v-if="item.response === 'OPEN' && !working" class="actions">
                   <el-button size="small" type="primary" :aria-expanded="handling" @click="handling = !handling">处理</el-button>
-                  <el-button size="small" @click="respond(id, 'DONE')">已处理</el-button>
-                  <el-button size="small" @click="respond(id, 'INACCURATE')">不准确</el-button>
-                  <el-button size="small" @click="respond(id, 'MUTED')">别再提醒</el-button>
-                </template>
-                <el-button v-else size="small" @click="respond(id, 'OPEN')">恢复待办</el-button>
               </div>
-              <form v-if="handling && item.response === 'OPEN'" @submit.prevent="handle(id)">
+              <form v-if="handling && item.response === 'OPEN'" @submit.prevent="handle(goal,id)">
                 <select v-model="action" :disabled="working" aria-label="处理方式" @change="requestId = ''">
                   <option value="CHECK">查证原因</option>
                   <option value="NOTE">只记修改项</option>
@@ -66,7 +77,7 @@
                 </select>
                 <textarea v-if="action === 'NOTE'" v-model.trim="note" rows="2" maxlength="500" required aria-label="修改项" placeholder="下次要改什么？" />
                 <p v-else>将问题和最多 3 条原话存入独立对话并交给模型核对。不会自动发布。</p>
-                <el-button native-type="submit" type="primary" size="small" :loading="working" :disabled="action === 'NOTE' && !note">
+                <el-button native-type="submit" type="primary" size="small" :loading="working" :disabled="action === 'NOTE' ? !note : chatting">
                   {{ action === 'NOTE' ? '保存修改项' : '进入助手' }}
                 </el-button>
                 <p v-if="actionError" role="alert">{{ actionError }}</p>
@@ -75,14 +86,31 @@
           </template>
         </div>
       </article>
-      <details v-if="last">
+    <button v-if="pending.length > 1" class="quiet" :aria-expanded="showAll" @click="showAll = !showAll">
+      {{ showAll ? '收起' : '还有 ' + (pending.length - 1) + ' 条待处理' }}
+    </button>
+    <template v-if="!showOthers">
+      <CompanionFollowup v-for="entry in ready.slice(0,1)" :key="entry.key" :goal="entry.goal" :goals="goals" :finding="entry.id"
+        :title="entry.item.title" state="READY" @dismiss="dismissed.add(entry.key)" />
+    </template>
+    </template>
+    <div v-if="activity || !last || error || message" class="tools">
+      <select v-if="goals.length > 1" v-model="selected" aria-label="查看哪个目标" :disabled="busy">
+        <option v-for="g in goals" :key="g.id" :value="g.id">{{ g.title }} · {{ g.video }}</option>
+      </select>
+      <span v-else>{{ goal.title }}</span>
+      <button :disabled="busy || working || (last?.outcome === 'DEFERRED' && sameDay)" @click="load(true)">
+        {{ retry.has(goal.id) ? '核对检查结果' : last?.outcome === 'MORE' ? '继续检查' : '立即检查' }}
+      </button>
+    </div>
+    <p v-if="data && message" role="status">{{ message }}</p>
+      <details v-if="activity && last" open>
         <summary>上次检查 · {{ last.started.slice(0,16) }} UTC</summary>
         <p v-for="item in data.activity" :key="item.started">
           {{ item.started.slice(0,16) }} · {{ labels[item.outcome] }}
           <template v-if="!['FAILED','RUNNING'].includes(item.outcome)"> · 本页读取 {{ item.scanned }} 条，待归类 {{ item.pending }} 条</template>
         </p>
       </details>
-    </template>
   </section>
 </template>
 
@@ -92,28 +120,42 @@ import CompanionFollowup from './CompanionFollowup.vue'
 import { useRouter } from 'vue-router'
 import { companionCheck, companionInbox, handleFinding } from '@/api/agent'
 
-const props = defineProps({ goal: { type: Object, required: true }, goals: Array, showTitle: Boolean })
 const labels = { AUTO_LIMIT: '自动检查额度已用完，仍可手动检查', FAILED: '检查失败，请重试', RUNNING: '检查尚未确认完成', MORE: '还有反馈待核对', DEFERRED: '今日模型额度已用完，次日可继续', DONE: '本轮已完成' }
-const data = ref(null), detail = ref(null), opened = ref(''), detailError = ref(false)
-const busy = ref(false), retry = ref(''), error = ref('')
+const props = defineProps({ goals: { type: Array, required: true }, chatting: Boolean, activity: Boolean })
+const selected = ref(props.goals[0].id)
+const goal = computed(() => props.goals.find(g => g.id === selected.value) || props.goals[0])
+const summaries = ref(new Map())
+const data = computed(() => summaries.value.get(goal.value.id))
+const preview = ref(null), undo = ref(null)
+const dismissed = ref(new Set())
+const previewQuote = quotes => quotes.find(q => q.playbackMs != null) || quotes[0]
+const detail = ref(null), opened = ref(''), detailError = ref(false)
+const busy = ref(false), retry = new Map(), error = ref('')
 const router = useRouter()
 const handling = ref(false), action = ref('CHECK'), requestId = ref(''), note = ref(''), actionError = ref(''), working = ref(false)
 const session = new AbortController()
-let lookup
+let lookup, timer
 const responses = { DONE: '已处理', INACCURATE: '不准确', MUTED: '已静音' }
-const showOthers = ref(false)
-const ready = computed(() => others.value.filter(([id, item]) => item.response === 'DONE' && data.value.followups?.[id] === 'READY').length)
-const pending = computed(() => Object.entries(data.value?.inbox || {})
-  .filter(([, item]) => item.response === 'OPEN')
-  .sort((a, b) => Number(!!b[1].unread) - Number(!!a[1].unread)))
-const others = computed(() => {
-  const { findings, inbox } = data.value
-  const entries = Object.entries(findings).map(([id, title]) => [id, { title }])
-  if (!inbox) return entries
-  return [...Object.entries(inbox).filter(([, item]) => item.response !== 'OPEN'),
-    ...entries.filter(([id]) => !inbox[id])]
-})
-const visible = computed(() => data.value.inbox && !showOthers.value ? pending.value : [...pending.value, ...others.value])
+const showOthers = ref(false), showAll = ref(false)
+const entries = computed(() => props.goals.flatMap(goal => {
+  const data = summaries.value.get(goal.id)
+  if (!data) return []
+  const findings = Object.fromEntries(Object.entries(data.findings).map(([id,title]) => [id,{ title }]))
+  return Object.entries({ ...findings, ...data.inbox }).map(([id,item]) => ({
+    goal, data, id, item, key: goal.id + ':' + id
+  }))
+}))
+const pending = computed(() => entries.value.filter(e => e.item.response === 'OPEN' || !e.data.inbox)
+  .sort((a,b) => Number(!!b.item.unread) - Number(!!a.item.unread)))
+const others = computed(() => entries.value.filter(e => e.data.inbox && e.item.response !== 'OPEN'))
+const ready = computed(() => others.value.filter(e => !dismissed.value.has(e.key) && e.item.response === 'DONE' && e.data.followups?.[e.id] === 'READY'))
+const first = computed(() => pending.value[0])
+const visible = computed(() => [
+  ...(showAll.value ? pending.value : pending.value.slice(0,1)),
+  ...(showOthers.value ? others.value : [])
+])
+const headline = computed(() => busy.value ? '正在核对反馈…' : pending.value.length ? '有 ' + pending.value.length + ' 个问题值得看看。'
+  : error.value ? '部分视频尚未核对' : ready.value.length ? '你上次的修改有回访结果了。' : '暂时没有需要处理的问题。')
 const last = computed(() => data.value?.activity[0])
 const sameDay = computed(() => last.value?.started.slice(0,10) === new Date().toISOString().slice(0,10))
 const message = computed(() => {
@@ -126,42 +168,78 @@ const message = computed(() => {
 function timestamp(ms) {
   return [Math.floor(ms/60000), Math.floor(ms/1000)%60].map(n => String(n).padStart(2,'0')).join(':')
 }
-async function load(check, id, response) {
+async function load(check = false, change) {
   if (busy.value) return
   busy.value = true
   lookup?.abort()
   opened.value = ''
+  undo.value = null
+  detail.value = null
+  preview.value = null
   error.value = ''
-  data.value = null
+  const {signal} = session
+  const target = goal.value
+  const next = new Map()
   try {
-    if (id) await companionInbox(props.goal, session.signal, id, { response })
+    if (change) await companionInbox(change.goal, signal, change.id, { response: change.response })
     if (check) {
-      retry.value ||= crypto.randomUUID()
-      await companionCheck(props.goal, session.signal, { requestId: retry.value })
+      if (!retry.has(target.id)) retry.set(target.id,crypto.randomUUID())
+      await companionCheck(target, signal, { requestId: retry.get(target.id) })
+      retry.delete(target.id)
     }
-    const result = await companionCheck(props.goal, session.signal)
-    if (result.inboxEnabled) result.inbox = await companionInbox(props.goal, session.signal)
-    data.value = result
-    retry.value = ''
+    // Refresh one video at a time. Only an explicit check may request inference.
+    for (const g of props.goals) {
+      if (signal.aborted) return
+      try {
+        const result = await companionCheck(g,signal)
+        if (result.inboxEnabled) result.inbox = await companionInbox(g,signal)
+        if (!result.findings || !Array.isArray(result.activity)) throw new Error('反馈格式错误')
+        next.set(g.id,result)
+      } catch {
+        error.value = '检查状态未确认，请刷新或在设置中核对授权。'
+      }
+    }
+    summaries.value = next
+    const lead = first.value
+    if (lead && !signal.aborted) {
+      try {
+        const evidence = await companionCheck(lead.goal,signal,{finding:lead.id})
+        preview.value = previewQuote(evidence.quotes)
+      } catch { /* Explicit expansion offers retry without marking a preview as read. */ }
+    }
   } catch {
-    error.value = '检查状态未确认，请刷新或在设置中核对授权。'
+    summaries.value = new Map()
+    error.value = '操作结果未确认，请刷新后核对。'
   } finally { busy.value = false }
 }
-function respond(id, response) {
+async function respond(goal,id,response,title) {
   showOthers.value = false
-  load(false, id, response)
+  await load(false,{goal,id,response})
+  if (title && summaries.value.get(goal.id)?.inbox?.[id]?.response === response) undo.value = {goal,id,response,title}
 }
-async function handle(id) {
-  if (working.value) return
+async function checkFinding(goal,id,key,item) {
+  if (opened.value !== key || !detail.value?.quotes.length) await expand(goal,id,key,item,true)
+  if (opened.value !== key || !detail.value?.quotes.length || props.chatting) return
+  if (action.value !== 'CHECK') requestId.value = ''
+  action.value = 'CHECK'
+  handling.value = true
+  await handle(goal,id)
+}
+async function handle(goal,id) {
+  if (working.value || (action.value !== 'NOTE' && props.chatting)) return
   working.value = true
   actionError.value = ''
   const { signal } = lookup
   try {
     requestId.value ||= crypto.randomUUID()
-    const runId = await handleFinding(props.goal, id, action.value, requestId.value, note.value, signal)
+    const runId = await handleFinding(goal, id, action.value, requestId.value, note.value, signal)
     if (signal.aborted) return
-    if (runId) await router.push({ name: 'AgentWorkspace', query: { runId } })
-    else {
+    if (runId) {
+      await router.push({ name: 'Companion', query: { runId, videoId: goal.video } })
+      handling.value = false
+      opened.value = ''
+      requestId.value = ''
+    } else {
       showOthers.value = true
       await load(false)
     }
@@ -169,48 +247,71 @@ async function handle(id) {
     if (!signal.aborted) actionError.value = '处理结果未确认，请重试或刷新核对依据。'
   } finally { working.value = false }
 }
-async function expand(id) {
+async function expand(goal,id,key,item,force = false) {
   handling.value = false
   action.value = 'CHECK'
   requestId.value = actionError.value = ''
-  note.value = data.value.inbox?.[id]?.note || ''
+  note.value = item.note || ''
   lookup?.abort()
-  opened.value = opened.value === id ? '' : id
+  opened.value = opened.value === key && !force ? '' : key
   detail.value = null
   detailError.value = false
   if (!opened.value) return
+  if (key === first.value?.key) preview.value = null
   lookup = new AbortController()
   const { signal } = lookup
   try {
-    const result = await companionCheck(props.goal, signal, { finding: id })
+    const result = await companionCheck(goal, signal, { finding: id })
     if (signal.aborted) return
-    const item = data.value.inbox?.[id]
+    if (key === first.value?.key) preview.value = previewQuote(result.quotes)
     if (item?.unread && result.quotes.length) {
-      await companionInbox(props.goal, signal, id, { seen: item.unread })
+      await companionInbox(goal, signal, id, { seen: item.unread })
       if (!signal.aborted) item.unread = 0
     }
     if (!signal.aborted) detail.value = result
   } catch { if (!signal.aborted) detailError.value = true }
 }
-onMounted(() => load(false))
-onBeforeUnmount(() => { session.abort(); lookup?.abort() })
+onMounted(() => {
+  load()
+  timer = setInterval(() => {
+    if (!document.hidden && !props.chatting && !opened.value && !showOthers.value && !showAll.value && !working.value) load()
+  }, 15 * 60 * 1000)
+})
+onBeforeUnmount(() => { clearInterval(timer); session.abort(); lookup?.abort() })
 </script>
 
 <style scoped>
-.bar,.finding { display:flex; align-items:center; justify-content:space-between; gap:12px; }
-form { margin-top:14px; }
-select,textarea { display:block; width:100%; box-sizing:border-box; padding:8px; margin-bottom:12px; color:inherit; border:1px solid #ccd5df; border-radius:6px; }
-.actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:16px; }
-.actions .el-button { margin:0; }
-small { color:#255e95; font-size:13px; font-weight:500; }
-.bar { flex-wrap:wrap; margin:16px 0; }
-h2 { font-size:16px; margin:0; }
-.finding { text-align:left; width:100%; padding:20px 0; color:inherit; background:none; border:0; border-top:1px solid #e0e5eb; cursor:pointer; font-size:16px; }
-.finding span,a { color:#255e95; flex-shrink:0; font-size:14px; }
-p,details,blockquote span { color:#52627a; font-size:14px; }
-.quotes { margin-bottom:18px; padding:16px; background:#f6f8fb; border-radius:10px; }
-blockquote { margin:12px 0; line-height:1.7; white-space:pre-wrap; }
-details { margin-top:20px; }
-summary { cursor:pointer; }
-[role=alert] { color:#a12b2b; }
+.feed {font-size:14px;color:var(--workbench-ink);}
+button,select,textarea {font:inherit;color:inherit;}
+button {background:none;border:0;cursor:pointer;border-radius:9px;padding:8px 12px;}
+button:hover {background:var(--workbench-soft);}
+button:disabled {opacity:.55;cursor:default;}
+.bar,.line,.tools,.actions {display:flex;align-items:center;justify-content:space-between;gap:8px;}
+.bar {margin:0 0 5px;}
+.outcome {font-size:14px;margin:6px 0;}
+.outcome button {color:var(--workbench-accent);}
+@media(min-width:840px){.bar {max-width:468px;}}
+h2 {font-weight:400;margin:0;font-size:16px;border-radius:20px 20px 20px 5px;background:#ebebee;padding:10px 15px;line-height:1.45;}
+article {background:var(--workbench-raised);border:1px solid #f0f0f1;border-radius:22px;padding:14px 16px;margin:4px 0 9px;max-width:468px;box-shadow:0 3px 18px #171c2709;}
+.meta {display:flex;align-items:center;gap:6px;}
+.meta svg {width:22px;height:22px;stroke:#191a1d;stroke-width:1.7;fill:none;stroke-linejoin:round;stroke-linecap:round;flex:none;}
+.counts {display:flex;gap:10px;margin:0 0 4px;}
+.meta,small,.quiet,.tools,details,p {color:var(--workbench-muted);font-size:13px;}
+small {display:block;font-size:12px;margin-top:9px;line-height:1.5;}
+b,a,[role=alert] {color:#075fc0;margin-right:9px;}
+.finding {display:block;text-align:left;font-size:16px;font-weight:600;padding:5px 0;overflow-wrap:anywhere;max-width:100%;}
+.lead .finding {font-size:17px;}
+blockquote {background:var(--workbench-soft);border-radius:15px;padding:13px 15px;margin:10px 0;white-space:pre-wrap;font-size:15px;}
+.actions {flex-wrap:wrap;justify-content:flex-start;margin-top:13px;}
+.actions button {background:var(--workbench-soft);border-radius:22px;flex:1;font-size:15px;font-weight:500;padding:7px;}
+.actions .primary {order:1;background:linear-gradient(110deg,#0065d6,#4252e8);color:white;}
+.actions button:focus-visible,.options summary:focus-visible {outline:2px solid #0065d6;outline-offset:2px;}
+.tools {margin:16px 0 4px;flex-wrap:wrap;}
+.tools select {border:0;background:transparent;width:auto;max-width:65%;padding:5px;}
+summary {cursor:pointer;padding:6px 0;}
+.options {position:relative;}
+.options summary {list-style:none;padding:6px 9px;}
+.options div {position:absolute;right:0;top:100%;z-index:2;display:grid;background:var(--workbench-raised);box-shadow:var(--workbench-whisper);padding:6px;border:1px solid var(--workbench-border);border-radius:14px;width:128px;}
+textarea,form select {display:block;padding:8px;border:1px solid var(--workbench-border);background:var(--workbench-raised);border-radius:8px;margin:12px 0;width:100%;box-sizing:border-box;}
+@media(max-width:520px){article{padding:12px 15px;}.lead .finding{font-size:17px;}}
 </style>

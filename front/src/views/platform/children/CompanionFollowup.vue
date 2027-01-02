@@ -1,7 +1,12 @@
 <template>
-  <div class="review">
-    <button v-if="!open" type="button" @click="start">{{ state === 'PREVIOUS' ? '重新安排回访' : state ? '查看回访' : '安排回访' }}</button>
-    <template v-else>
+  <div class="review" :class="{ card: title }">
+    <button v-if="title" class="summary" type="button" :aria-expanded="open" @click="open ? open = false : start()">
+      <span>回访 · {{ title }}</span>
+      <strong v-if="result?.state === 'READY' && result.trend !== 'SMALL'">{{ percent(result.before) }} → {{ percent(result.after) }}</strong>
+      <span v-else>{{ open ? '收起' : '查看结果' }}</span>
+    </button>
+    <button v-else-if="!open" type="button" @click="start">{{ state === 'PREVIOUS' ? '重新安排回访' : state ? '查看回访' : '安排回访' }}</button>
+    <template v-if="open">
       <strong>改动回访</strong>
       <p v-if="error" role="alert">{{ error }}</p>
       <template v-if="result">
@@ -61,17 +66,18 @@
         </form>
       </template>
       <button v-if="waiting || (state && state !== 'PREVIOUS' && error)" type="button" :disabled="busy" @click="load()">刷新回访</button>
+      <button v-if="title && result" class="ack" type="button" @click="emit('dismiss')">知道了</button>
       <span v-if="busy" role="status">正在核对…</span>
     </template>
   </div>
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { companionFollowup } from '@/api/agent'
 
-const props = defineProps({ goal: Object, goals: Array, finding: String, state: String })
-const emit = defineEmits(['updated'])
+const props = defineProps({ goal: Object, goals: Array, finding: String, state: String, title: String })
+const emit = defineEmits(['updated','dismiss'])
 const options = computed(() => props.goals.filter(g => g.video !== props.goal.video))
 const open = ref(false), target = ref(''), effective = ref(''), source = ref('COMMENT'), hours = ref(24)
 const busy = ref(false), error = ref(''), result = ref(null)
@@ -90,6 +96,7 @@ const offset = computed(() => {
 })
 const date = ms => new Date(ms).toLocaleString()
 const percent = side => Number((100 * side.people / side.total).toFixed(2)) + '%'
+onMounted(() => { if (props.title) load() })
 function start() {
   open.value = true
   if (props.state && props.state !== 'PREVIOUS') load()
@@ -125,4 +132,9 @@ select,input { display:block; margin-top:5px; padding:7px; width:100%; min-width
 p,blockquote { margin:8px 0; line-height:1.6; color:#52627a; }
 button,summary { background:none; border:none; padding:0; cursor:pointer; color:#255e95; }
 [role=alert] { color:#a12b2b; }
+.review.card {max-width:468px;box-sizing:border-box;background:var(--workbench-soft);padding:12px 16px;border-radius:13px;border:0;}
+.card .summary {display:flex;gap:10px;justify-content:space-between;text-align:left;background:none;color:var(--workbench-ink);border:0;width:100%;padding:0;}
+.summary span:last-child,.summary strong {white-space:nowrap;color:var(--workbench-muted);}
+.summary span:first-child {min-width:0;overflow-wrap:anywhere;}
+.card .ack {margin-top:12px;padding:8px 15px;border-radius:22px;color:white;background:#0064d5;}
 </style>
