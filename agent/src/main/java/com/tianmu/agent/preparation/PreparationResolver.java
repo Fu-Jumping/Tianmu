@@ -5,6 +5,7 @@ import com.tianmu.agent.core.PreparationTypes.*;
 import com.tianmu.agent.core.TaskTypes.Specification;
 import java.time.*;
 import java.util.*;
+import java.util.regex.Pattern;
 
 /** Reconcile untrusted proposals against the original task without issuing tools or mutating a run. */
 final class PreparationResolver {
@@ -66,7 +67,7 @@ final class PreparationResolver {
         String candidate=result.rewrittenQuery(),rewritten=query;
         if(candidate!=null && !candidate.equals(query)) {
             boolean accepted=false;
-            if(PreparationService.safeRewrite(query,candidate) && !resourceLookup && !effective.type().equals("unclassified"))try{
+            if(safeRewrite(query,candidate) && !resourceLookup && !effective.type().equals("unclassified"))try{
                 var rewrittenInput=new Input(candidate,contextInput.businessDate(),contextInput.scope(),contextInput.memory(),contextInput.requestedAt(),contextInput.intentCandidates());
                 var proposed=meaning.resolve(candidate,contextInput.businessDate(),contextInput.requestedAt(),contextInput.memory(),durationMs);
                 if(proposed.type().equals("unclassified"))proposed=meaning.reportCandidate(rewrittenInput,recognition).orElse(proposed);
@@ -77,7 +78,18 @@ final class PreparationResolver {
         }
         return new Resolved(effective,recognized,recognition,resolution,rewritten,null);
     }
-    private boolean validIntent(String type, Intent intent) {
+    /** Cheap guard only; semantic preservation still requires adapter evaluation. Never changes authorization. */
+    static boolean safeRewrite(String original, String rewrite) {
+        if (rewrite == null || rewrite.isBlank() || rewrite.length() > 2000) return false;
+        if (!numbers(original).equals(numbers(rewrite))) return false;
+        for (String anchor : List.of("昨天", "今天", "前天", "上周", "本周", "上月", "本月", "弹幕", "播放", "点赞", "评论", "不", "只", "仅", "排除", "全部", "所有", "发布", "发送", "删除", "授权", "观众", "反馈", "画面", "字幕", "音轨", "语音"))
+            if (original.contains(anchor) != rewrite.contains(anchor)) return false;
+        return true;
+    }
+    private static List<String> numbers(String text) {
+        return Pattern.compile("\\d+").matcher(text).results().map(m -> m.group()).toList();
+    }
+    static boolean validIntent(String type, Intent intent) {
         if(intent==Intent.UNKNOWN)return false;
         return switch (type) {
             case "danmaku.report", "audience.report", "comments.analysis", "danmaku.overview" -> intent == Intent.DANMAKU_REPORT;
@@ -91,7 +103,7 @@ final class PreparationResolver {
         if(!owner.readableVideoIds().contains(video.longValue()))throw new AgentException("FORBIDDEN","Video is outside the authenticated scope");
         if(spec.reading()!=null && !spec.reading().textSources().isEmpty() && !owner.videoIds().contains(video.longValue()))throw new AgentException("FORBIDDEN","Feedback access requires author permission for the selected video");
     }
-    private boolean missingSatisfied(Understanding proposal,com.tianmu.agent.core.TaskTypes.Specification spec){
+    static boolean missingSatisfied(Understanding proposal,com.tianmu.agent.core.TaskTypes.Specification spec){
         return proposal.missingFields().stream().allMatch(field->switch(field){
             case "report_type"->spec.reading()!=null && spec.reading().reportRequired();
             case "sources"->spec.reading()!=null;
@@ -101,15 +113,15 @@ final class PreparationResolver {
             default->spec.conditions().containsKey(field);
         });
     }
-    private boolean sameTask(com.tianmu.agent.core.TaskTypes.Specification a,com.tianmu.agent.core.TaskTypes.Specification b){
+    static boolean sameTask(com.tianmu.agent.core.TaskTypes.Specification a,com.tianmu.agent.core.TaskTypes.Specification b){
         return a.type().equals(b.type()) && a.conditions().equals(b.conditions()) && Objects.equals(a.reading(),b.reading());
     }
-    private Intent intentFor(String type){return switch(type){
+    static Intent intentFor(String type){return switch(type){
         case "video.metric"->Intent.VIDEO_METRIC;
         case "audience.report","danmaku.report","comments.analysis","danmaku.overview"->Intent.DANMAKU_REPORT;
         default->Intent.OTHER;
     };}
-    private IntentRecognition hostSelection(IntentRecognition original,String type,Intent intent){
+    static IntentRecognition hostSelection(IntentRecognition original,String type,Intent intent){
         String primary=switch(type){case "video.metric"->"video-metrics";case "audience.report"->"audience-report";case "danmaku.report","danmaku.overview"->"danmaku-analysis";case "comments.analysis"->"comment-analysis";case "video.content"->"video-content";default->null;};
         if(primary==null || original.candidates().stream().noneMatch(c->c.id().equals(primary)))return new IntentRecognition(intent,null,List.of(),original.candidates());
         return new IntentRecognition(intent,primary,List.of(),original.candidates());
@@ -123,7 +135,7 @@ final class PreparationResolver {
         return List.copyOf(fields);
     }
     /** Model candidates never grant scope or supply missing server-side task conditions. */
-    private boolean validConditions(Map<String, Object> expected, Map<String, Object> proposed) {
+    static boolean validConditions(Map<String, Object> expected, Map<String, Object> proposed) {
         if (!expected.keySet().containsAll(proposed.keySet())) return false;
         return proposed.entrySet().stream().allMatch(proposal -> {
             var e=Map.entry(proposal.getKey(),expected.get(proposal.getKey()));
