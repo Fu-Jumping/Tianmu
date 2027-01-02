@@ -239,7 +239,9 @@ public final class MysqlRunRepository implements RunRepository, ReportStore, Con
                         generation, turn + 1, id.toString(), stamp(now), stamp(expiry), owner.tenantId(), sid.toString());
                 db.update("INSERT INTO agent_message(tenant_id,owner_user_id,session_id,run_id,message_id,message_seq,role,kind,content,content_sha256,expires_at) VALUES(?,?,?,?,?,?,'USER','QUERY',?,?,?)",
                         owner.tenantId(), owner.userId(), sid.toString(), id.toString(), UUID.randomUUID().toString(), turn * 2 - 1, message, hash(message), stamp(expiry));
-                if(memoryBackground!=null)memoryBackground.observe(db,owner,sid,id);
+                // A finding can quote viewers in both the request context and the assistant reply.
+                if (memoryBackground!=null && (executionContext==null || executionContext.viewerInput()==null))
+                    memoryBackground.observe(db,owner,sid,id);
                 insertEvent(m, 1, "PROGRESS", Map.of("stage", "queued", "run_id", id.toString()), false, now.plus(Duration.ofDays(governance.eventRetentionDays())));
                 if (reply != null) db.update("UPDATE agent_clarification SET status='RESUMED',resumed_by_run_id=?,resumed_at=UTC_TIMESTAMP(6),version=version+1 WHERE tenant_id=? AND run_id=? AND status='OPEN'", id.toString(), owner.tenantId(), reply.toString());
                 audit(m, "RUN_CREATED", "QUEUED");
