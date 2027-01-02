@@ -69,8 +69,10 @@
       <p v-else-if="picker.errorMessage" role="alert">{{ picker.errorMessage }}</p>
       <p v-else-if="!picker.items.length">没有找到视频，请更换关键词。</p>
       <el-button v-if="picker.hasMore" :disabled="picker.loading" @click="videos.fetchPage(query,true)">加载更多</el-button>
+      <label for="goal-objective">希望重点关注什么？（可选）</label>
+      <input id="goal-objective" maxlength="500" v-model="objective" placeholder="例如，新手在哪一步卡住了" @input="consent = false" />
       <p>授权期为 30 天。搭档会读取该视频的评论、父评论和弹幕，归纳观众遇到的问题。默认手动检查，在任务中开启自动检查后，退出登录也会继续。</p>
-      <p>反馈原文片段及弹幕播放位置将发送给 DeepSeek 模型服务。暂停或撤销可阻止后续读取，已发送的数据无法收回。搭档无权回复或发布。</p>
+      <p>关注重点、反馈原文片段及弹幕播放位置将发送给 DeepSeek 模型服务。暂停或撤销可阻止后续读取，已发送的数据无法收回。搭档无权回复或发布。</p>
       <label v-if="draftRun"><input type="checkbox" v-model="automatic" @change="consent = false" /> 同时开启自动检查，每 15 分钟检查一次</label>
       <label><input type="checkbox" v-model="consent" required /> 我同意以上用途和范围</label>
       <div class="actions">
@@ -83,10 +85,20 @@
       <div class="task-body">
         <h2>{{ g.title || '视频已不可用' }}</h2>
         <p>{{ g.state === 'ACTIVE' ? '关注至 ' + expiry(g.expiresUtc) : labels[g.state] }}</p>
+        <form v-if="editingId === g.id" @submit.prevent="update({ version: g.version, objective: objective.trim() }, g.id)">
+          <label for="edit-objective">关注重点</label>
+          <input id="edit-objective" maxlength="500" v-model="objective" placeholder="留空则关注全部问题" />
+          <p>关注重点会发送给 DeepSeek，保存后需重新开启自动检查。</p>
+          <button type="submit" :disabled="busy">保存重点</button>
+          <button type="button" @click="editingId = ''">取消</button>
+        </form>
+        <p v-else-if="g.objective" style="overflow-wrap:anywhere">{{ g.objective }}</p>
         <CompanionSchedule v-if="g.state === 'ACTIVE'" :key="g.version" :goal="g" />
         <p v-if="g.state === 'PAUSED'">恢复后如需自动检查，请重新开启。</p>
       </div>
       <div class="actions">
+        <el-button v-if="['ACTIVE','PAUSED'].includes(g.state) && editingId !== g.id" :disabled="busy"
+          @click="editingId = g.id; objective = g.objective || ''">修改重点</el-button>
         <el-button v-if="g.state === 'ACTIVE'" :disabled="busy" @click="change(g,'PAUSED')">暂停</el-button>
         <el-button v-if="g.state === 'PAUSED'" :disabled="busy" @click="change(g,'ACTIVE')">恢复</el-button>
         <el-button v-if="g.state !== 'REVOKED'" type="danger" plain :disabled="busy" @click="change(g,'REVOKED')">撤销授权</el-button>
@@ -169,6 +181,7 @@ async function confirmTask(goal, action, runId) {
       receipt.value = { runId, text: '《' + goal.title + '》' + (labels[action] || '已恢复') + '。' }
   }
 }
+const objective = ref(''), editingId = ref('')
 const query = ref(''), video = ref(''), consent = ref(false)
 const picker = reactive({ items: [] })
 const videos = createVideoPickerSearch(picker, getMyVideos)
@@ -182,6 +195,8 @@ function search() {
   timer = setTimeout(() => videos.fetchPage(query.value), 250)
 }
 function start(target, runId) {
+  editingId.value = ''
+  objective.value = ''
   draftRun.value = runId || ''
   automatic.value = false
   ideas.value = false
@@ -197,6 +212,7 @@ function start(target, runId) {
   })
 }
 function close() {
+  editingId.value = ''
   ideas.value = false
   clearTimeout(timer)
   videos.cancel()
@@ -254,8 +270,8 @@ async function update(body, id) {
 function create(sessionId) {
   if (!consent.value || !video.value || busy.value) return
   const source = sessionId || null
-  if (pendingGoal?.video !== video.value || pendingGoal.sessionId !== source || (draftRun.value && pendingGoal.request !== draftRun.value))
-    pendingGoal = { video: video.value, consent: true, sessionId: source, request: draftRun.value || crypto.randomUUID() }
+  if (pendingGoal?.video !== video.value || pendingGoal.sessionId !== source || pendingGoal.objective !== (objective.value.trim() || undefined) || (draftRun.value && pendingGoal.request !== draftRun.value))
+    pendingGoal = { video: video.value, objective: objective.value.trim() || undefined, consent: true, sessionId: source, request: draftRun.value || crypto.randomUUID() }
   update(pendingGoal)
 }
 function change(goal, state) {

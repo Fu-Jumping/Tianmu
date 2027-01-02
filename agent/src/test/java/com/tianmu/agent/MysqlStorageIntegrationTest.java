@@ -203,12 +203,19 @@ class MysqlStorageIntegrationTest {
         server.createContext("/api/", exchange -> {
             boolean page = exchange.getRequestURI().getPath().equals("/api/internal/agent/companion/page");
             var headers = exchange.getRequestHeaders();
-            boolean ok = page ? service.equals(headers.getFirst("X-Companion-Token")) && headers.getFirst("Authorization")==null
+            boolean snapshot = exchange.getRequestURI().getPath().equals("/api/internal/agent/companion/snapshot");
+            boolean ok = page || snapshot ? service.equals(headers.getFirst("X-Companion-Token")) && headers.getFirst("Authorization")==null
                     : "Bearer creator".equals(headers.getFirst("Authorization")) && headers.getFirst("X-Companion-Token")==null;
             if (exchange.getRequestURI().getPath().equals("/api/creator/companion/"+goal+"/create")) {
                 var grant = mapper.readTree(exchange.getRequestBody());
-                ok &= grant.path("video").asLong()==1001 && grant.path("consent").asBoolean() && grant.size()==2;
+                ok &= grant.path("video").asLong()==1001 && grant.path("consent").asBoolean() && "audio".equals(grant.path("objective").asText());
                 var body = mapper.writeValueAsBytes(goal);
+                exchange.sendResponseHeaders(ok ? 200 : 403,body.length);
+                try (var out = exchange.getResponseBody()) { out.write(body); }
+                return;
+            }
+            if (snapshot) {
+                var body = mapper.writeValueAsBytes(Map.of("objective","audio","objectiveId",goal,"grantId",key,"grantVersion",1));
                 exchange.sendResponseHeaders(ok ? 200 : 403,body.length);
                 try (var out = exchange.getResponseBody()) { out.write(body); }
                 return;
@@ -242,7 +249,7 @@ class MysqlStorageIntegrationTest {
             var runs = mock(RunService.class);
             var app = new com.tianmu.agent.application.CompanionCheckService(identity,source,business,provider,client,mapper,service,runs);
             var api = new com.tianmu.agent.api.CompanionCheckController(app);
-            var input = new com.tianmu.agent.application.CompanionCheckService.Create(1001,true,topic);
+            var input = new com.tianmu.agent.application.CompanionCheckService.Create(1001,true,topic,"audio");
             assertEquals(goal,api.create(key,input,"Bearer creator"));
             assertEquals(goal,api.create(key,input,"Bearer creator"));
             assertThrows(AgentException.class,()->api.check(UUID.randomUUID(),1,UUID.randomUUID(),"Bearer creator"));
@@ -270,6 +277,12 @@ class MysqlStorageIntegrationTest {
                     """);
             when(client.completeStructuredOnce(anyString(),anyList(),anyInt(),anyInt(),any()))
                     .thenAnswer(c -> { queue.set(scheduled,false); return answer; }).thenReturn(answer);
+            when(client.messages(anyString(),anyMap(),any())).thenAnswer(c -> {
+                Map<String,?> payload = c.getArgument(1);
+                assertEquals("audio",payload.get("objective"));
+                assertFalse(payload.containsKey("grantId"));
+                return List.of();
+            });
             offline.set(true);
             clearInvocations(identity);
             assertThrows(ConcurrentModificationException.class,()->app.poll(new CancellationToken()));
