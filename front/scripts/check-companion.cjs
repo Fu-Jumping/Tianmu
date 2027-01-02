@@ -212,6 +212,11 @@ async function run() {
           if (request.method() === 'GET') return route.fulfill({ json: goals.length && !checked
             ? [...goals, { id: 'next', video: '456', title: 'Java 入门 04', version: 1, state: 'ACTIVE' }] : goals })
           const data = request.postDataJSON()
+          if (pathname.endsWith('/renew')) {
+            expect(data).toEqual({ version: goals[0].version, renewConsent: true })
+            Object.assign(goals[0], { state: 'ACTIVE', version: data.version + 1 })
+            return route.fulfill({ json: {} })
+          }
           if (pathname.endsWith('/objective')) {
             expect(data).toEqual({ version: goals[0].version, objective: '安装步骤' })
             Object.assign(goals[0], { objective: data.objective, version: data.version + 1 })
@@ -427,6 +432,15 @@ async function run() {
       await expect(page.getByText('安装步骤', {exact:true})).toBeVisible()
       await button('暂停').click()
       await button('恢复').click()
+      await expect(button('暂停')).toBeVisible()
+      await expect(auto).not.toBeChecked()
+      goals[0].state = 'EXPIRED'
+      await page.reload()
+      await button('任务').click()
+      await button('重新授权').click()
+      expect(goals[0].state).toBe('EXPIRED')
+      await page.locator('article input[required]').check()
+      await button('重新授权').click()
       await expect(button('暂停')).toBeVisible()
       await expect(auto).not.toBeChecked()
       page.once('dialog', dialog => dialog.accept())

@@ -249,7 +249,7 @@ export async function companionGoals(body, id, signal) {
     })
   }
   const response = await request('/api/creator/companion' + (id ? '/' + encodeURIComponent(id) : '') +
-    (body?.objective !== undefined ? '/objective' : ''), {
+    (body?.renewConsent ? '/renew' : body?.objective !== undefined ? '/objective' : ''), {
     signal,
     ...(body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
   })
