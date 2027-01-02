@@ -11,6 +11,12 @@ import java.util.*;
 @ConditionalOnProperty(name="companion.enabled",havingValue="true")
 @RequestMapping("/api/agent/companion/{id}")
 public record CompanionCheckController(CompanionCheckService service) {
+    @PostMapping("/create")
+    public UUID create(@PathVariable UUID id, @RequestBody CompanionCheckService.Create input,
+                       @RequestHeader("Authorization") String auth) {
+        return service.create(id,input,auth);
+    }
+
     @GetMapping("/schedule")
     public Map<String,String> schedule(@PathVariable UUID id,@RequestParam long version,
                                        @RequestHeader("Authorization") String auth) {
@@ -21,6 +27,12 @@ public record CompanionCheckController(CompanionCheckService service) {
     public Map<String,String> schedule(@PathVariable UUID id,@RequestParam long version,
                                        @RequestParam boolean enabled,@RequestHeader("Authorization") String auth) {
         return Map.of("state",service.automatic(id,version,auth,enabled));
+    }
+
+    @PostMapping(value="/inbox",params="timeline")
+    public Object timeline(@PathVariable UUID id,@RequestParam long version,
+                           @RequestParam(defaultValue="") String before,@RequestHeader("Authorization") String auth) {
+        return service.timeline(id,version,auth,before);
     }
 
     @PostMapping("/inbox")
@@ -38,8 +50,9 @@ public record CompanionCheckController(CompanionCheckService service) {
     @PostMapping("/inbox/{finding}/runs")
     public Map<String,UUID> handle(@PathVariable UUID id,@PathVariable UUID finding,@RequestParam long version,
                                   @RequestParam CompanionCheckService.Action action,@RequestParam UUID request,
+                                  @RequestBody(required=false) CompanionCheckService.Reply reply,
                                   @RequestHeader("Authorization") String auth) {
-        return Map.of("runId",service.handle(id,version,auth,finding,action,request));
+        return Map.of("runId",service.handle(id,version,auth,finding,action,request,reply));
     }
 
     @PostMapping("/inbox/{finding}/followup")

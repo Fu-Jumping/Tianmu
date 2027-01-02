@@ -49,7 +49,7 @@ public final class VideoContentTask {
         return text.matches("(?s).*(?:(?:评论区|观众|大家|大伙儿?|网友|粉丝|底下).{0,26}(?:讨论|吐槽|吵|骂|夸|批评|评价|看法|反响|争议|反馈|怎么看|杠)"
                 + "|(?:评论|弹幕|留言|反馈).{0,16}(?:观众|大家|网友|粉丝|底下)).*");
     }
-    private static boolean pureVideoInstruction(String text) {
+    static boolean pureVideoInstruction(String text) {
         return text.matches("(?s).*(?:只看|只分析|仅看|单看|纯看|专门看).{0,8}(?:视频|画面|镜头|原片|内容).*");
     }
     public static Specification parse(String text) {

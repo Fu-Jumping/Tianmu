@@ -12,6 +12,8 @@ public final class CommentAnalysisReadiness implements QueryReadinessPolicy {
         try {
             DanmakuReportTask.parse(input.targetedQuery(), input.businessDate(), input.requestedAt().atZone(ZoneId.of("Asia/Shanghai"))).checkTime(input.requestedAt());
             return Optional.empty();
-        } catch (RuntimeException e) { return Optional.of(new Clarification(true, "请明确一个视频及有效起止时间；未指定时默认全量弹幕和评论。")); }
+        } catch (RuntimeException e) {
+            return Optional.of(new Clarification(true, "想分析哪一期的评论？请提供一个视频编号，指定时间范围时请写明起止时间。"));
+        }
     }
 }

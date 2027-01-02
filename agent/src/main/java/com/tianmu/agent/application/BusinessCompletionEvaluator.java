@@ -58,6 +58,9 @@ public final class BusinessCompletionEvaluator implements CompletionEvaluator {
         var selection=ResourceSelection.question(input.task()==null?null:input.task().specification(),input.exchanges().stream().map(ToolExchange::result).toList());
         if(selection.isPresent() && input.answerProposal()!=null)return new Clarify(selection.get());
         String type=input.task()==null?"*":input.task().specification().type();
+        if ("video.content".equals(type) && input.answerProposal()!=null && input.answerProposal().evidenceIds().isEmpty()
+                && !input.task().specification().reading().reportRequired())
+            return new Clarify("这次没有取得可核实的视频依据。请指定想查看的片段，或告诉我只改写上一条回答。");
         return verify(input, MetricFollowUp.completion(input).orElseGet(()->owners.getOrDefault(type,owners.get("*")).evaluate(input)));
     }
 

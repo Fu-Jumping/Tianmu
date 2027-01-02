@@ -83,7 +83,7 @@ export async function getAssistantModels() { return [] }
 export async function getAssistantCapabilities() { return { videoContext: false, creatorTools: false } }
 const unavailable = async () => { throw new Error('体验版仅支持本地回放') }
 export {
-  unavailable as getMyVideos, unavailable as getAgentReport, unavailable as resumeAgentAnalysis, unavailable as getAgentTrace,
+  unavailable as ensureMainSession, unavailable as getMyVideos, unavailable as getAgentReport, unavailable as resumeAgentAnalysis, unavailable as getAgentTrace,
   unavailable as getTracePayload, unavailable as getTraceRecords, unavailable as getAgentModelMetadata,
   unavailable as memoryRequest, unavailable as getCreatorDraft, unavailable as confirmCreatorDraft,
   unavailable as videoNotes, unavailable as videoContentIndex,

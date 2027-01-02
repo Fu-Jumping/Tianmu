@@ -221,6 +221,12 @@ export async function getAssistantCapabilities(videoId, signal) {
   return (await request(`/api/agent/capabilities${query}`, { signal })).json()
 }
 
+export async function ensureMainSession(signal) {
+  const { sessionId } = await (await request('/api/agent/sessions/main', { method: 'PUT', signal })).json()
+  if (!validRunId(sessionId)) throw new Error('主会话暂时不可用')
+  return sessionId
+}
+
 export async function getSessionMessages(sessionId, before, signal) {
   if (!validRunId(sessionId)) throw new Error('无效的会话 ID')
   const query = before ? `?before=${encodeURIComponent(before)}` : ''
@@ -236,7 +242,14 @@ export async function getMyVideos(params = {}, signal) {
 }
 
 export async function companionGoals(body, id, signal) {
-  const response = await request('/api/creator/companion' + (id ? '/' + encodeURIComponent(id) : ''), {
+  if (body?.consent) {
+    const { request: key, ...goal } = body
+    return request('/api/agent/companion/' + encodeURIComponent(key) + '/create', {
+      signal, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(goal),
+    })
+  }
+  const response = await request('/api/creator/companion' + (id ? '/' + encodeURIComponent(id) : '') +
+    (body?.renewConsent ? '/renew' : body?.objective !== undefined ? '/objective' : ''), {
     signal,
     ...(body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
   })
@@ -265,7 +278,7 @@ export async function companionFollowup(goal, finding, plan, signal) {
   })).json()
 }
 
-export async function handleFinding(goal, finding, action, requestId, text, signal) {
+export async function handleFinding(goal, finding, action, requestId, text, signal, reply) {
   const base = '/api/agent/companion/' + encodeURIComponent(goal.id) + '/inbox/' + encodeURIComponent(finding)
   const query = new URLSearchParams({ version: goal.version })
   if (action === 'NOTE') {
@@ -276,7 +289,10 @@ export async function handleFinding(goal, finding, action, requestId, text, sign
   }
   query.set('action', action)
   query.set('request', requestId)
-  const result = await (await request(base + '/runs?' + query, { method: 'POST', signal })).json()
+  const result = await (await request(base + '/runs?' + query, {
+    method: 'POST', signal,
+    ...(reply && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(reply) })
+  })).json()
   if (!validRunId(result.runId)) throw new Error('任务编号无效')
   return result.runId
 }

@@ -5,7 +5,7 @@
     <p v-if="draft?.kind === 'DANMAKU'" class="draft-hint">时间点由模型建议，请跳转视频核对后再发送。</p>
     <p v-if="loading" role="status">正在读取草稿…</p>
     <template v-if="draft">
-      <div class="draft-meta">视频 {{ draft.videoId }} · 版本 {{ draft.version }} · {{ displayTitle }}<template v-if="displayTitle && authorName"> · </template><template v-if="authorName">作者：{{ authorName }}</template></div>
+      <div class="draft-meta">视频 {{ draft.videoId }}<template v-if="displayTitle"> · {{ displayTitle }}</template><template v-if="authorName"> · 作者：{{ authorName }}</template></div>
       <div class="draft-selection"><span>已选 {{ selected.length }} / {{ items.length }} 条</span><button v-if="!locked" type="button" class="text-button" @click="toggleAll">{{ selected.length === items.length ? '取消全选' : '全选' }}</button></div>
       <div v-for="(item, index) in items" :key="item.id" class="draft-item">
         <label class="draft-item-heading"><input v-model="item.selected" type="checkbox" :disabled="locked" /> 第 {{ index + 1 }} 条 <span>{{ item.text.length }} / {{ draft.kind === 'COMMENT' ? 500 : 80 }}</span></label>
@@ -69,7 +69,7 @@ async function publish() {
   const { videoId, version } = draft.value
   const payload = selected.value
   const preview = payload.map(item => (item.playbackMs == null ? '' : item.playbackMs/1000 + ' 秒 · ') + item.text).join('\n')
-  if (!window.confirm('确认以作者身份公开发送至视频 ' + videoId + '？\n' + kindLabel.value + ' · 版本 ' + version + '\n\n' + preview)) return
+  if (!window.confirm('确认以作者身份公开发送至视频 ' + videoId + '？\n' + kindLabel.value + '\n\n' + preview)) return
   stop(); const current = epoch; controller = new AbortController(); publishing.value = true; error.value = ''
   try { const next = await confirmCreatorDraft(props.runId, payload, controller.signal, videoId, version); if (current === epoch) { apply(next) } }
   catch (e) {

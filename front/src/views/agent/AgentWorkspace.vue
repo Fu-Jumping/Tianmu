@@ -1,13 +1,14 @@
 <template>
-  <div class="agent-workspace" :class="{ embedded: embedded || companion, companion, 'history-open': navigationOpen, 'is-empty': !conversationTurns.length }" @keydown.esc="closeNavigation" @keydown.tab="cycleNavigation">
-    <aside ref="historyNavigation" id="assistant-conversations" class="workspace-sidebar" aria-label="会话导航" :inert="(embedded || companion) && !navigationOpen || undefined">
+  <div class="agent-workspace" :class="{ embedded: embedded || companion, companion, 'history-open': navigationOpen, 'is-empty': !timeline.length }" @keydown.esc="closeNavigation" @keydown.tab="cycleNavigation">
+    <aside ref="historyNavigation" id="assistant-conversations" class="workspace-sidebar" aria-label="会话导航" :inert="!desktop && (embedded || companion) && !navigationOpen || undefined">
       <button class="history-close" type="button" aria-label="关闭会话历史" @click="hideNavigation">×</button>
       <router-link class="workspace-brand" to="/">EchoFrame</router-link>
       <button class="new-analysis" :disabled="busy" @click="newAnalysis"><TraceIcon name="plus" :size="16" />新对话</button>
-      <div class="history-heading">
+      <slot v-if="desktop" name="navigation" :focus-chat="returnToMain" />
+      <div v-if="!desktop || history.length" class="history-heading">
         最近对话 <span>{{ history.length }}</span>
       </div>
-      <p v-if="!history.length" class="history-empty">聊过的内容会留在这里，随时回来继续。</p>
+      <p v-if="!desktop && !history.length" class="history-empty">聊过的内容会留在这里，随时回来继续。</p>
       <nav aria-label="最近对话" class="history-list">
         <button
           v-for="item in history"
@@ -17,7 +18,7 @@
           :disabled="busy"
           @click="selectHistory(item)"
         >
-          <span class="history-title">{{ item.title }}</span>
+          <span class="history-title">{{ companion ? findingQuestion(item.title) : item.title }}</span>
           <span class="history-meta"
             ><time>{{ formatDate(item.createdAt) }}</time><span :class="{ 'sr-only': item.status === 'SUCCEEDED' }">{{ statusLabel(item.status) }}</span></span
           >
@@ -48,8 +49,9 @@
       <VideoNotes v-if="!companion && form.videoId && !contextPending" :key="form.videoId" :video-id="form.videoId" />
       <div ref="conversationElement" class="conversation-scroll" :style="fadeStyle" @scroll.passive="trackConversationScroll" @wheel.passive="markConversationIntent" @touchstart.passive="markConversationIntent" @keydown="markConversationIntent">
         <div ref="conversationContent" class="workspace-content">
-          <slot name="opening" :busy="busy || !!focus.trim()" />
-          <button v-if="historyCursor" class="text-button" :disabled="loadingHistory" @click="loadOlderMessages">{{ loadingHistory ? '正在读取…' : '加载更早的消息' }}</button>
+          <slot name="opening" :busy="busy || !!focus.trim()" :session-id="activeTurn?.snapshot?.sessionId || historySession"
+            :session-pending="loadingRun || (!!currentQueryRun && !activeTurn?.snapshot?.sessionId)" />
+          <button v-if="historyCursor || olderDeliveries" class="text-button earlier" :disabled="loadingHistory" @click="loadPreviousPage">{{ loadingHistory ? '正在读取…' : '加载更早的消息' }}</button>
           <section v-if="!companion && !conversationTurns.length" class="workspace-intro" :class="{ 'general-intro': !form.videoId && !contextPending }">
             <div class="welcome-symbol" aria-hidden="true"><EchoMark /></div>
             <h1>{{ contextPending ? '正在确认视频访问权限' : form.videoId ? '了解这条视频' : '今天想聊什么？' }}</h1>
@@ -82,15 +84,26 @@
           </div>
 
           <section
-            v-if="conversationTurns.length"
+            v-if="timeline.length"
             ref="resultsElement"
             class="results"
             aria-label="个人助手对话"
           >
-            <article v-for="turn in conversationTurns" :key="turn.localId || turn.runId" class="analysis-turn" :data-stream-run="turn.runId" :class="{ 'fresh-turn': turn === freshTurn }" @animationend.self="finishEntrance(turn)">
+            <template v-for="(turn, index) in timeline" :key="turn.delivery ? turn.key : turn.localId || turn.runId">
+            <div v-if="turn.delivery" class="delivery">
+              <button type="button" class="delivery-body" @click="emit('open-delivery', turn)">
+                <span><b v-if="turn.unread">新提醒</b>{{ turn.video }} · {{ messageTime.format(new Date(turn.at)) }}</span>
+                {{ turn.title }}
+              </button>
+              <button v-if="turn.canReply" class="text-button" :disabled="busy || needsInput" @click="quoteDelivery(turn)">回复</button>
+            </div>
+            <article v-else class="analysis-turn" :data-stream-run="turn.runId" :class="{ 'fresh-turn': turn === freshTurn }" @animationend.self="finishEntrance(turn)">
+              <time v-if="desktop && startsGroup(turn, timeline[index - 1]?.delivery ? undefined : timeline[index - 1])" class="message-time" :datetime="turn.snapshot.createdAt">
+                {{ messageTime.format(new Date(turn.snapshot.createdAt)) }}
+              </time>
               <div class="user-question">
                 <span>你</span>
-                <p>{{ turn.message }}<small v-if="turn.videoId && isSegmentQuestion(turn.message)" class="turn-video"> · {{ turn.videoTitle || '当前视频' }}{{ turn.playbackMs != null ? ' · ' + Math.floor(turn.playbackMs / 60000) + ':' + String(Math.floor(turn.playbackMs / 1000) % 60).padStart(2, '0') : '' }}</small></p>
+                <p>{{ companion ? findingQuestion(turn.message) : turn.message }}<small v-if="turn.videoId && isSegmentQuestion(turn.message)" class="turn-video"> · {{ turn.videoTitle || '当前视频' }}{{ turn.playbackMs != null ? ' · ' + Math.floor(turn.playbackMs / 60000) + ':' + String(Math.floor(turn.playbackMs / 1000) % 60).padStart(2, '0') : '' }}</small></p>
               </div>
               <section v-if="turn.command === 'log'" class="assistant-result" aria-label="Trace ID 回复">
                 <div class="result-heading"><span class="assistant-avatar" aria-hidden="true"><EchoMark /></span><strong>EchoFrame</strong></div>
@@ -114,15 +127,11 @@
                 <MemoryUsage v-if="memoryEnabled && validRunId(turn.runId) && isTerminal(turn.snapshot?.status)" :run-id="turn.runId" />
 
                 <div
-                  v-if="!isTerminal(turn.snapshot?.status) && !turn.events.length"
+                  v-if="!isTerminal(turn.snapshot?.status) && (companion || !turn.events.length) && !isPaused(turn) && !turn.streamingText"
                   class="working-message"
                   role="status"
                 >
-                  <span class="working-dot" />{{
-                    turn.events.length
-                      ? turn.events[turn.events.length - 1].label
-                      : '正在准备回复…'
-                  }}
+                  <span class="working-dot" />正在准备回复…
                 </div>
                 <div v-if="isPaused(turn)" class="paused-actions"><button type="button" class="resume-analysis" @click="resumeAnalysis(turns.find(t => t.runId === turn.runId) || turn)">验证登录并继续</button><button v-if="turn.runId === activeRunId" type="button" class="text-button" :disabled="cancelling" @click="cancel">{{ cancelling ? '正在结束…' : '结束任务' }}</button></div>
                 <div v-if="turn.selectedVideo" class="selected-video-summary" data-testid="selected-video-summary">
@@ -138,14 +147,23 @@
                   :disabled="busy"
                   @select="item => pickVideo(turn, item)"
                 />
-                <AnswerContent v-if="turn.snapshot?.answer" class="answer-text" :text="displayReportAnswer(turn.runId, answerPresentation(turn.snapshot.answer).text)" />
+                <AnswerContent v-if="turn.snapshot?.answer" class="answer-text" :text="displayReportAnswer(turn.runId, presentedAnswer(turn).text)" />
+                <slot v-if="companion && turn.runId === activeRunId && turn.snapshot?.status === 'SUCCEEDED'
+                      && turn.snapshot.route === 'DIRECT' && turn.snapshot.preparation?.specification?.type === 'companion.goal'"
+                  name="goal-draft" :proposal="turn.snapshot.preparation.specification.conditions" :run-id="turn.runId" />
                 <router-link v-if="pages && turn.snapshot?.traceId && ['SUCCEEDED','NEEDS_INPUT'].includes(turn.snapshot.status)" class="replay-link" :to="{path:'/trace',query:{traceId:turn.snapshot.traceId}}">
                   <TraceIcon name="route" :size="15" />查看执行过程 ↗
                 </router-link>
-                <details v-if="!turn.reportPath && answerPresentation(turn.snapshot?.answer).notes.length" class="answer-data-notes">
-                  <summary>数据说明</summary>
-                  <div v-for="(note, index) in answerPresentation(turn.snapshot.answer).notes" :key="index">
-                    <span v-if="note.label">{{ note.label }}</span>
+                <details v-if="turn.snapshot?.answer && (presentedAnswer(turn).evidence || presentedAnswer(turn).notes.length)" class="answer-data-notes">
+                  <summary>{{ companion ? '查看依据' : '数据说明' }}</summary>
+                  <AnswerContent v-if="presentedAnswer(turn).evidence" :text="presentedAnswer(turn).evidence" />
+                  <div v-for="(note, index) in presentedAnswer(turn).notes" :key="index">
+                    <span v-if="note.label">{{ companion && sampleSeconds(note).length ? '画面采样位置' : note.label }}</span>
+                    <nav v-if="companion && !pages && sampleSeconds(note).length" class="sample-times" :aria-label="'视频 ' + note.videoId + ' 采样位置'">
+                      <router-link v-for="sec in sampleSeconds(note)" :key="sec" :to="'/video/' + note.videoId + '?t=' + sec">
+                        {{ timestamp(sec * 1000) }}
+                      </router-link>
+                    </nav>
                     <p>{{ note.text }}</p>
                     <time v-if="formatDataUpdatedAt(note.updatedAt)">{{ note.label === '画面分析' ? '画面分析时间' : '数据时间' }}：{{ formatDataUpdatedAt(note.updatedAt) }}</time>
                   </div>
@@ -160,7 +178,7 @@
                       : '这次回复已停止。'
                   }}
                 </p>
-                <div v-if="turn.events.length && !isTerminal(turn.snapshot?.status)" class="execution-details execution-live" role="status">
+                <div v-if="!companion && turn.events.length && !isTerminal(turn.snapshot?.status)" class="execution-details execution-live" role="status">
                   <strong>执行进度</strong>
                   <span class="execution-count">{{ turn.events.length }} 条记录</span>
                   <ol>
@@ -169,7 +187,7 @@
                     </li>
                   </ol>
                 </div>
-                <details v-else-if="turn.events.length" class="execution-details">
+                <details v-else-if="!companion && turn.events.length" class="execution-details">
                   <summary>查看过程 <span>{{ turn.events.length }} 条记录</span></summary>
                 <div v-if="turn.snapshot" class="execution-summary">
                   <span v-if="!isTerminal(turn.snapshot.status)"
@@ -228,11 +246,16 @@
                 </div>
               </section>
             </article>
+            </template>
           </section>
         </div>
       </div>
       <div class="composer-wrap" :class="{ 'is-generating': running && !paused }">
-        <Transition name="workbench-popover"><button v-if="showJump" type="button" class="jump-to-latest" @click="jumpToLatest"><TraceIcon name="down" :size="14" />回到最新</button></Transition>
+        <Transition name="workbench-popover"><button v-if="showJump" type="button" class="jump-to-latest" @click="jumpToLatest"><TraceIcon name="down" :size="desktop ? 20 : 14" /><span :class="{ 'sr-only': desktop }">回到最新</span></button></Transition>
+        <div v-if="quoted" class="quoted-delivery">
+          <span>回复《{{ quoted.video }}》· {{ quoted.title }}</span>
+          <button class="text-button" :disabled="submitting" @click="quoted = null">取消引用</button>
+        </div>
         <p v-if="needsInput && !pages" class="reply-hint">助手需要你补充信息</p>
         <div v-if="!companion && turns.length && !busy && (!needsInput || pages)" class="quick-suggestions" aria-label="常用提问">
           <button v-for="item in quickSuggestions" :key="item.text" type="button" @click="useSuggestion(item)">{{ item.title }}</button>
@@ -276,13 +299,15 @@
           </div>
           <p v-if="modelError" class="model-error" role="alert">{{ modelError }} <button type="button" class="text-button" :disabled="modelsLoading" @click="refreshModels">重试加载</button></p>
         </form>
-        <slot name="dock" :focus-chat="focusChat" :suggestions="quickSuggestions" :pick="useSuggestion" :occupied="busy || !!focus.trim()" />
+        <slot name="dock" :open-memory="memoryEnabled ? openMemory : null" :focus-chat="focusChat" :suggestions="quickSuggestions" :pick="useSuggestion" :occupied="busy || !!focus.trim()" />
+        <slot v-if="companion && !desktop" name="navigation" :focus-chat="focusChat" />
       </div>
     </main>
   </div>
 </template>
 <script setup>
 /* global defineProps, defineEmits */
+import { mergeTimeline, replyCandidates, findingQuestion, findingAnswer, sampleSeconds, timestamp } from '@/agent/delivery-timeline.mjs';
 import { mergeMessages, historicalTurns, foldConversationTurns } from '@/agent/session-history.mjs';
 import { extractVideoPicker } from '@/agent/video-picker.mjs';
 import VideoPickerCard from '@/components/agent/VideoPickerCard.vue';
@@ -296,7 +321,7 @@ import { useConversationViewport } from '@/composables/useConversationViewport';
 import { isolatedReportReader, reportDocumentHtml, reportScriptHash, resizeIsolatedReport } from '@/agent/report-document.mjs';
 import VideoContentIndex from '@/components/agent/VideoContentIndex.vue';
 import VideoNotes from '@/components/agent/VideoNotes.vue';
-import { getAssistantModels } from '@/api/agent';
+import { getAssistantModels, handleFinding } from '@/api/agent';
 import { computed, toRefs, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue';
 import MemoryManager from '@/components/agent/MemoryManager.vue';
 import AnswerContent from '@/components/agent/AnswerContent.vue';
@@ -310,6 +335,7 @@ import { useAgentRunMonitor } from '@/composables/useAgentRunMonitor';
 import { useAgentHistory } from '@/composables/useAgentHistory';
 import { runWaitClock, formatRunWait } from '@/agent/run-clock.mjs';
 import {
+  ensureMainSession,
   getSessionMessages,
   cancelAgentRun,
   createAgentRun,
@@ -333,6 +359,8 @@ const recordings = process.env.VUE_APP_PAGES === 'true' ? require('@/pages/cases
 const replay = process.env.VUE_APP_PAGES === 'true' ? require('@/pages/replay.mjs') : null;
 const props = defineProps({
   companion: Boolean,
+  deliveries: Array,
+  olderDeliveries: Boolean,
   managed: { type: Boolean, default: false },
   creator: { type: Boolean, default: false },
   contextPending: { type: Boolean, default: false },
@@ -341,7 +369,7 @@ const props = defineProps({
   videoId: { type: String, default: '' },
   videoTitle: { type: String, default: '' },
 });
-const emit = defineEmits(['close', 'expand']);
+const emit = defineEmits(['close', 'expand', 'show-chat', 'open-delivery', 'older-deliveries']);
 const compositionGuard = createCompositionGuard();
 const navigationOpen = ref(false), historyToggle = ref(null), historyNavigation = ref(null);
 function toggleNavigation() { navigationOpen.value = !navigationOpen.value; if (navigationOpen.value) nextTick(() => historyNavigation.value?.querySelector('button')?.focus()); }
@@ -367,9 +395,14 @@ function resizeComposer() {
   input.style.height = Math.min(max, Math.max(min, input.scrollHeight)) + 'px';
 }
 let composerObserver, navigationMedia;
-function resetWideNavigation(event) { if (!event.matches) navigationOpen.value = false; }
+const desktop = ref(false);
+function resetWideNavigation(event) {
+  desktop.value = props.companion && !event.matches;
+  if (!event.matches) navigationOpen.value = false;
+}
 onMounted(() => {
-  navigationMedia = window.matchMedia('(max-width: 760px)');
+  navigationMedia = window.matchMedia(props.companion ? '(max-width: 959px)' : '(max-width: 760px)');
+  resetWideNavigation(navigationMedia);
   navigationMedia.addEventListener('change', resetWideNavigation);
   resizeComposer();
   if (composerInput.value && !CSS.supports('field-sizing', 'content')) {
@@ -391,6 +424,10 @@ async function refreshModels() {
 if (!props.companion) refreshModels();
 const memoryEnabled = process.env.VUE_APP_AGENT_MEMORY_ENABLED !== 'false';
 const memoryOpen=ref(false), memoryToggle=ref(null);
+function openMemory(trigger) {
+  memoryToggle.value = trigger;
+  memoryOpen.value = true;
+}
 function closeMemory(){memoryOpen.value=false;nextTick(()=>memoryToggle.value?.focus());}
 
 const router = useRouter(),
@@ -449,6 +486,12 @@ const conversationTurns = computed(() => foldConversationTurns([
   ...commandReplies.value.filter(reply => !reply.afterRunId),
   ...turns.value.flatMap(turn => [turn, ...commandReplies.value.filter(reply => reply.afterRunId === turn.runId)]),
 ], historyMessages.value, selectedVideoMap.value));
+const timeline = computed(() => mergeTimeline(conversationTurns.value, props.deliveries));
+function presentedAnswer(turn) {
+  const { text, notes } = answerPresentation(turn.snapshot.answer);
+  const answer = props.companion ? findingAnswer(turn.message, text, notes.some(note => note.videoId)) : { text };
+  return { ...answer, notes: turn.reportPath ? [] : notes };
+}
 const activeRunId = computed(() => activeTurn.value?.runId);
 const isPaused = turn => turn?.snapshot?.status === 'WAITING_OPERATION' && turn.events?.some(event => event.waitingAuth);
 const paused = computed(() => isPaused(activeTurn.value));
@@ -517,6 +560,13 @@ function failureLabel(code) {
 const isTerminal = terminal;
 function isSegmentQuestion(message = '') {
   return /当前(?:播放|画面|片段|视频位置)|此刻|这一(?:段|帧)|这个片段|某个片段|第\s*\d+\s*(?:秒|分钟)|\d{1,2}:\d{2}|时间点|播放位置|附近的画面/i.test(message);
+}
+const messageTime = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+function startsGroup(turn, previous) {
+  const at = Date.parse(turn.snapshot?.createdAt);
+  const before = Date.parse(previous?.snapshot?.createdAt);
+  return Number.isFinite(at) && (!Number.isFinite(before) || at - before >= 15 * 60000 ||
+    new Date(at).toDateString() !== new Date(before).toDateString());
 }
 function formatDate(value) {
   return value
@@ -595,7 +645,7 @@ function composerEnter(event) {
   event.preventDefault();
   submit();
 }
-function replaceRun(id, videoId = form.videoId) {
+function replaceRun(id, videoId = form.videoId, topic = false) {
   if (props.managed) {
     assistant.runId = id || '';
     try { sessionStorage.setItem(`assistant_run_${ownerId.value}`, id || ''); } catch { /* storage is optional */ }
@@ -605,11 +655,17 @@ function replaceRun(id, videoId = form.videoId) {
     ? router.replace({ query: { ...route.query, assistant: '1', assistantRunId: id || undefined } })
     : router.replace({
         name: props.companion ? 'Companion' : 'AgentWorkspace',
-        query: { runId: id || undefined, videoId: videoId || undefined },
+        query: { runId: id || undefined, videoId: videoId || undefined, topic: topic ? 'new' : undefined },
       });
 }
+const quoted = shallowRef(null);
+function quoteDelivery(row) {
+  quoted.value = row;
+  notice.value = '';
+  composerInput.value?.focus();
+}
 async function submit() {
-  if (isLogCommand(focus.value) && !submitting.value && !loadingRun.value) {
+  if (!quoted.value && isLogCommand(focus.value) && !submitting.value && !loadingRun.value) {
     commandReplies.value.push({ localId: createKey(), afterRunId: activeRunId.value,
       command: 'log', message: '/log', ...logReply(activeTurn.value?.snapshot) });
     focus.value = '';
@@ -621,14 +677,53 @@ async function submit() {
   notice.value = '';
   let body;
   try {
-    body = buildChatRequest(focus.value, form.videoId, contextTitle.value);
+    body = buildChatRequest(focus.value, quoted.value ? '' : form.videoId, contextTitle.value);
     if (body.context && Number.isSafeInteger(props.playbackMs) && props.playbackMs >= 0 && props.playbackMs <= 3600000) body.context.playbackMs = props.playbackMs;
   } catch (error) {
     notice.value = error.message;
     return;
   }
+  let row = quoted.value;
+  if (!row && props.companion && !needsInput.value) {
+    const candidates = replyCandidates(timeline.value,body.message);
+    const differentVideo = form.videoId && candidates.length && String(candidates[0].goal.video) !== form.videoId;
+    if (differentVideo || candidates.length > 1 || (candidates.length && props.olderDeliveries)) {
+      notice.value = '请点对应提醒旁的「回复」，确认要查的问题。';
+      return;
+    }
+    row = candidates[0];
+  }
+  if (row) {
+    if (!props.deliveries?.some(d => d.key === row.key && d.canReply && d.sessionId === row.sessionId)) {
+      notice.value = '这条提醒已失效，请取消引用或重新选择。';
+      return;
+    }
+    const reply = { sessionId: row.sessionId, sequence: row.sequence, message: body.message };
+    const fingerprint = JSON.stringify([row.key,reply]);
+    if (pendingRequest?.fingerprint !== fingerprint) pendingRequest = { fingerprint, key: crypto.randomUUID() };
+    submitting.value = true;
+    submitController = new AbortController();
+    const { signal } = submitController;
+    try {
+      const id = await handleFinding(row.goal,row.id,'CHECK',pendingRequest.key,null,signal,reply);
+      if (signal.aborted) return;
+      pendingRequest = null;
+      quoted.value = null;
+      focus.value = '';
+      await replaceRun(id,row.goal.video);
+    } catch (error) {
+      if (!signal.aborted) notice.value = error.message;
+    } finally { submitting.value = false; }
+    return;
+  }
   if (selectedModel.value) body.modelId = selectedModel.value;
-  if (activeTurn.value?.snapshot?.sessionId) body.sessionId = activeTurn.value.snapshot.sessionId;
+  const session = activeTurn.value?.snapshot?.sessionId || (props.companion && historySession.value);
+  if (session) body.sessionId = session;
+  else if (mainRoute.value) {
+    await openMain();
+    if (!mainRoute.value || !historySession.value) return;
+    body.sessionId = historySession.value;
+  }
   if (needsInput.value) body.replyToRunId = activeRunId.value;
   const fingerprint = JSON.stringify(body);
   if (!pendingRequest || pendingRequest.fingerprint !== fingerprint)
@@ -666,7 +761,12 @@ async function submit() {
     await nextTick();
     jumpToLatest();
   } catch (error) {
-    if (error.name !== 'AbortError') notice.value = error.message;
+    if (mainRoute.value && error.code === 'SESSION_NOT_FOUND') {
+      historySession.value = ''; historyMessages.value = []; historyCursor.value = '';
+      pendingRequest = null;
+      await openMain();
+      if (mainRoute.value && historySession.value) notice.value = '原对话已失效，已重新打开主会话。请确认后再发送。';
+    } else if (error.name !== 'AbortError') notice.value = error.message;
   } finally {
     submitting.value = false;
   }
@@ -721,15 +821,19 @@ async function pickVideo(turn, item) {
   }
 }
 
+function loadPreviousPage() {
+  if (props.olderDeliveries) emit('older-deliveries');
+  if (historyCursor.value) loadOlderMessages();
+}
 async function loadOlderMessages(reset = false) {
-  const session = activeTurn.value?.snapshot?.sessionId;
+  const session = activeTurn.value?.snapshot?.sessionId || historySession.value;
   if (!session || loadingHistory.value) return;
   loadingHistory.value = true;
   historyController = new AbortController();
   const controller = historyController;
   try {
     const messages = await getSessionMessages(session, reset ? '' : historyCursor.value, controller.signal);
-    if (controller.signal.aborted || activeTurn.value?.snapshot?.sessionId !== session) return;
+    if (controller.signal.aborted || (activeTurn.value?.snapshot?.sessionId || historySession.value) !== session) return;
     historyMessages.value = mergeMessages(reset ? [] : historyMessages.value, messages);
     historySession.value = session;
     historyCursor.value = messages.length ? String(Math.min(...messages.map(message => message.sequence))) : '';
@@ -797,10 +901,12 @@ async function restoreRun(id) {
   }
 }
 function selectHistory(item) {
-  hideNavigation();
+  if (props.companion) emit('show-chat');
+  if (!desktop.value) hideNavigation();
   replaceRun(item.runId, item.videoId || '');
 }
 function newAnalysis() {
+  if (props.companion) emit('show-chat');
   navigationOpen.value = false;
   historyController?.abort(); loadingHistory.value = false;
   historyMessages.value = []; historyCursor.value = ''; historySession.value = '';
@@ -811,7 +917,31 @@ function newAnalysis() {
   notice.value = '';
   pendingRequest = null;
   form.videoId = props.managed || props.companion ? props.videoId : props.videoId || form.videoId;
-  replaceRun();
+  replaceRun(undefined, form.videoId, props.companion);
+}
+const mainRoute = computed(() => props.companion && !pages && !currentQueryRun.value && route.query.topic !== 'new');
+async function openMain() {
+  stopMonitoring();
+  const controller = new AbortController();
+  restoreTicket = controller;
+  loadingRun.value = true;
+  try {
+    const session = await ensureMainSession(controller.signal);
+    if (controller.signal.aborted || !mainRoute.value) return;
+    historySession.value = session;
+    await loadOlderMessages(true);
+    if (!controller.signal.aborted) await nextTick(jumpToLatest);
+  } catch (error) {
+    if (!controller.signal.aborted) notice.value = error.message;
+  } finally {
+    if (restoreTicket === controller) loadingRun.value = false;
+  }
+}
+function returnToMain() {
+  if (busy.value) return;
+  if (!mainRoute.value && !pages) replaceRun(undefined, '');
+  else if (!pages && !historySession.value) openMain();
+  focusChat();
 }
 function resume() {
   notice.value = '';
@@ -884,18 +1014,22 @@ if (props.managed) {
 watch(() => props.videoId, id => { if (props.managed) form.videoId = id || ''; }, { immediate: true, flush: 'sync' });
 watch(() => route.query.runId || route.query.assistantRunId, id => { if (props.managed && validRunId(id)) assistant.runId = id; });
 watch(
-  () => [currentQueryRun.value, props.videoId || route.query.videoId],
+  () => [currentQueryRun.value, props.videoId || route.query.videoId, mainRoute.value],
   ([id, videoId]) => {
+    quoted.value = null;
     if (props.companion && !videoId) form.videoId = '';
     if (!props.managed && typeof videoId === 'string' && /^\d{1,19}$/.test(videoId)) form.videoId = videoId;
     if (validRunId(id) && id !== activeRunId.value) restoreRun(id);
     else if (id && !validRunId(id)) notice.value = '任务链接不正确，请从最近任务重新打开。';
-    else if (!id && activeTurn.value) {
+    else if (!id && (activeTurn.value || mainRoute.value || historySession.value)) {
+      historyController?.abort(); loadingHistory.value = false;
+      historyMessages.value = []; historyCursor.value = ''; historySession.value = '';
       commandReplies.value = [];
       stopMonitoring();
       turns.value = [];
       focus.value = '';
       notice.value = '';
+      if (mainRoute.value) openMain();
     }
   },
   { immediate: true }
@@ -931,6 +1065,15 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.companion .earlier {display:block;margin:12px auto;font-size:15px;color:var(--workbench-muted);}
+.delivery {display:grid;gap:8px;align-self:flex-start;max-width:88%;padding:16px 20px;border:none;border-radius:20px;background:var(--workbench-soft,#f3f4f6);color:inherit;text-align:left;font:inherit;font-size:17px;font-weight:550;line-height:1.55;cursor:pointer;overflow-wrap:anywhere;}
+.delivery-body {display:grid;gap:8px;border:0;padding:0;background:none;color:inherit;text-align:left;font:inherit;cursor:pointer;}
+.delivery .text-button {justify-self:start;}
+.quoted-delivery {display:flex;align-items:center;gap:12px;padding:8px 16px;background:white;border-radius:16px;}
+.quoted-delivery span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;flex:1;}
+.delivery span {font-size:15px;font-weight:400;color:var(--workbench-muted);}
+.delivery b {color:#126ac4;margin-right:12px;}
+.delivery:hover {background:#edf4fc;}
 .trace-shortcut {margin-right:16px;white-space:nowrap;}
 .replay-link {display:inline-flex;align-items:center;gap:6px;color:var(--workbench-muted)!important;font-size:13px;margin-top:12px;transition:color .18s ease;}
 .replay-link:hover {color:var(--workbench-accent)!important;}
@@ -1495,6 +1638,11 @@ onBeforeUnmount(() => {
   color: var(--workbench-ink);
 }
 .answer-data-notes { font-size: 11px; color: var(--workbench-muted); margin: 8px 0 14px; }
+.companion .answer-data-notes {font-size:15px!important;max-width:100%;overflow-wrap:anywhere;}
+.companion .answer-data-notes summary {color:#30689a;padding:6px 0;}
+.companion .answer-data-notes div > span, .companion .answer-data-notes time { font-size: 14px; }
+.sample-times { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 4px 0; }
+.sample-times a { color: #30689a; text-decoration: underline; text-underline-offset: 3px; }
 .answer-data-notes summary { cursor: pointer; width: fit-content; }
 .answer-data-notes > div { margin-top: 10px; padding: 10px 12px; background: var(--workbench-raised); border: 1px solid var(--workbench-border); border-radius: 8px; line-height: 1.8; }
 .answer-data-notes div > span { font-size: 10px; color: var(--workbench-muted); }
@@ -2001,5 +2149,32 @@ onBeforeUnmount(() => {
   .companion .composer-wrap {padding-inline:14px;}
   .companion .composer-status {font-size:12px;}
   .companion .workspace-header {box-sizing:border-box;}
+}
+@media (min-width:960px) {
+  .agent-workspace.companion {--workbench-paper:white;--workbench-soft:#f3f3f5;background:#f5f9f8;}
+  .companion .workspace-main {border:1px solid #e5e9e8;border-radius:16px 0 0 16px;overflow:hidden;}
+  .companion .workspace-sidebar {display:flex;width:clamp(220px,16.5vw,290px);box-sizing:border-box;padding:24px 12px;background:transparent;border:0;}
+  .companion .workspace-brand {font-family:inherit;font-weight:650;font-size:20px;letter-spacing:-.5px;color:var(--workbench-ink);}
+  .companion .new-analysis {margin:22px 0 2px;border-radius:12px;padding:12px 14px;gap:12px;background:transparent;border:0;box-shadow:none;font-size:15px;}
+  .companion .history-toggle,.companion .history-close,.companion .history-heading span {display:none;}
+  .companion .workspace-header,.companion .workspace-content,.companion .composer-wrap {max-width:944px;padding-inline:32px;box-sizing:border-box;}
+  .companion .workspace-header {padding-block:20px 8px;}
+  .companion .new-analysis:hover,.companion .history-list button.selected {background:#e8eeec;}
+  .companion .history-list button {border-radius:12px;}
+  .companion .message-time {display:block;text-align:center;font-size:13px;color:#737477;margin:20px 0 16px;}
+  #app .companion .user-question p,.companion .answer-text {max-width:88%;border-radius:26px;padding:10px 19px;line-height:1.48;}
+  .companion .user-question p {background:#00a4f5;color:white;font-weight:500;}
+  .companion .turn-video {color:inherit;}
+  .companion .answer-text {background:#f2f2f4;margin:0;}
+  .companion .analysis-turn {margin:0 0 16px;}
+  .companion .user-question {margin:0 0 16px;}
+  .companion .assistant-result {gap:0;}
+  .companion .jump-to-latest {width:38px;height:38px;border:1px solid #e5e5e5;padding:0;}
+  .companion .assistant-navigation {display:flex;justify-content:center;}
+  .companion .composer-wrap {padding-bottom:28px;}
+  .companion .chat-composer {padding:8px 10px;border-radius:32px;background:white;box-shadow:0 2px 14px #171c270d;}
+  .companion .chat-composer textarea {line-height:26px;}
+  .companion .composer-controls .send-button {background:#00a4f5;}
+  .companion .composer-controls .send-button:disabled {background:#83cffb;color:white;}
 }
 </style>

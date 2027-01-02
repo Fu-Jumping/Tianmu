@@ -4,6 +4,8 @@ package com.tianmu.agent.core;
 public record RequestContext(String videoId, String videoTitle, Long playbackMs, String sourceVersion,
                              @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
                              ViewerInput viewerInput) {
+    public static final String CREATOR_REPLY = "\n创作者追问：";
+
     public record ViewerInput(String title, java.util.List<String> quotes) {
         public ViewerInput {
             if (title==null || title.isBlank() || title.length()>80 || quotes==null || quotes.isEmpty()

@@ -210,6 +210,7 @@ public class RunService {
             catch (RuntimeException error) { org.slf4j.LoggerFactory.getLogger(RunService.class).warn("discard_listener_failed run_id={} type={}", run.id, error.getClass().getSimpleName()); }
         });
     }
+    public UUID mainSession(AccessScope owner) { return repository.mainSession(owner); }
     public java.util.List<com.tianmu.agent.core.MemoryTypes.Message> messages(UUID session, AccessScope owner, long before) { return conversations.messages(session, owner, before); }
     @org.springframework.scheduling.annotation.Scheduled(scheduler="maintenanceScheduler", fixedDelay = 1000)
     public void maintain() {
