@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.*;
 import com.tianmu.agent.access.IdentityPort;
 import com.tianmu.agent.adapters.business.BusinessProperties;
 import com.tianmu.agent.adapters.storage.MysqlCompanionChecks;
+import com.tianmu.agent.adapters.storage.MysqlCompanionOrigins;
 import com.tianmu.agent.adapters.storage.MysqlCompanionInbox;
 import com.tianmu.agent.adapters.storage.MysqlCompanionFollowup;
 import java.time.Clock;
@@ -32,6 +33,7 @@ import java.util.*;
 @ConditionalOnProperty(name="companion.enabled",havingValue="true")
 public final class CompanionCheckService {
     private final IdentityPort identity;
+    private final MysqlCompanionOrigins origins;
     private final RunService runs;
     private final MysqlCompanionSchedule schedule;
     private final MysqlCompanionFollowup reviews;
@@ -55,12 +57,25 @@ public final class CompanionCheckService {
         this.identity = identity;
         this.runs = runs;
         this.db = db;
+        origins = new MysqlCompanionOrigins(db);
         schedule = new MysqlCompanionSchedule(db);
         reviews = new MysqlCompanionFollowup(db,this::window);
         this.business = business;
         this.json = json;
         this.token = token;
         model = new DeepSeekCompanionModel(client,provider.analysisModel());
+    }
+
+    public record Create(long video, boolean consent, UUID sessionId) {}
+
+    public UUID create(UUID request, Create input, String auth) {
+        if (!auth.startsWith("Bearer ")) throw new AgentException("UNAUTHORIZED","Login required");
+        if (!input.consent() || input.video()<=0) throw new AgentException("INVALID_REQUEST","Consent and video required");
+        var owner = identity.authenticate(auth.substring(7));
+        UUID id = origins.reserve(owner,request,input.video(),input.sessionId());
+        var result = call("/creator/companion/"+id+"/create",auth,Map.of("video",input.video(),"consent",true));
+        if (!id.toString().equals(result.asText())) throw unavailable();
+        return id;
     }
 
     public void check(UUID id, long version, UUID request,
@@ -215,10 +230,11 @@ public final class CompanionCheckService {
         var page = new RequestContext(Long.toString(goal.video()),"",null,null,
                 new RequestContext.ViewerInput(item.title(),quotes));
         String message = action.message(goal.video());
-        var scope = identity.forCreate(auth.substring(7),message,null,page,null);
+        var session = origins.source(goal).orElseGet(() -> runs.mainSession(goal.owner()));
+        var scope = identity.forCreate(auth.substring(7),message,null,page,session);
         if (!scope.covers(goal.owner())) throw unavailable();
         reader.verify();
-        return runs.create(message,scope,null,"finding:"+request,null,page,null).id;
+        return runs.create(message,scope,session,"finding:"+request,null,page,null).id;
     }
 
     public void note(UUID id,long version,String auth,UUID finding,String text) {
@@ -264,8 +280,10 @@ public final class CompanionCheckService {
         try {
             var request = HttpRequest.newBuilder(URI.create(business.baseUrl().toString().replaceAll("/+$","")+path))
                     .timeout(Duration.ofMillis(business.timeoutMillis()));
-            if (body==null) request.header("Authorization",auth).GET();
-            else request.header("X-Companion-Token",token).header("Content-Type","application/json")
+            if (auth!=null) request.header("Authorization",auth);
+            else request.header("X-Companion-Token",token);
+            if (body==null) request.GET();
+            else request.header("Content-Type","application/json")
                     .POST(HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(body)));
             var response = http.send(request.build(),HttpResponse.BodyHandlers.ofByteArray());
             if (response.statusCode()!=200) throw unavailable();

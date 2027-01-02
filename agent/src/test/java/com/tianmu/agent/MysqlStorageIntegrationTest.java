@@ -27,6 +27,28 @@ import static org.mockito.Mockito.*;
 /** Opt-in real MySQL/Redis integration. Refuses URLs outside a database ending in _it. */
 @EnabledIfEnvironmentVariable(named="AGENT_STORAGE_IT", matches="true")
 class MysqlStorageIntegrationTest {
+    @Test void companionOriginIsImmutableOwnedAndFallsBackToMain() {
+        var origins = new com.tianmu.agent.adapters.storage.MysqlCompanionOrigins(source);
+        var topic = create("独立专题").sessionId;
+        var main = repository.mainSession(owner);
+        sessions.add(main);
+        var request = UUID.randomUUID();
+        var other = new AccessScope(owner.tenantId(),"bob",Set.of(1001L));
+        assertEquals("SESSION_NOT_FOUND",assertThrows(AgentException.class,
+                () -> origins.reserve(other,request,1001,topic)).code());
+        var id = origins.reserve(owner,request,1001,topic);
+        assertEquals(id,origins.reserve(owner,request,1001,topic));
+        assertEquals("IDEMPOTENCY_CONFLICT",assertThrows(AgentException.class,
+                () -> origins.reserve(owner,request,1001,main)).code());
+        assertThrows(AgentException.class,() -> origins.reserve(owner,request,1002,topic));
+        var goal = new MysqlCompanionSchedule.Goal(id,2,1001,owner.tenantId(),owner.userId());
+        assertEquals(topic,origins.source(goal).orElseThrow());
+        assertTrue(origins.source(new MysqlCompanionSchedule.Goal(id,1,1001,other.tenantId(),other.userId())).isEmpty());
+        assertTrue(origins.source(new MysqlCompanionSchedule.Goal(UUID.randomUUID(),1,1001,goal.tenant(),goal.user())).isEmpty());
+        repository.deleteSession(topic,owner);
+        assertEquals(main,origins.source(goal).orElseGet(() -> repository.mainSession(owner)));
+    }
+
     @Test void mainSessionIsUniqueAndReplacedAfterExpiryOrDeletion() throws Exception {
         var pool = java.util.concurrent.Executors.newFixedThreadPool(4);
         UUID main;
@@ -149,7 +171,9 @@ class MysqlStorageIntegrationTest {
     @Test void companionHttpUsesSeparateCredentialsAndSkipsEmptyPages() throws Exception {
         var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1",0),0);
         String service = UUID.randomUUID().toString();
-        UUID goal = UUID.randomUUID();
+        var topic = create("来源专题").sessionId;
+        var key = UUID.randomUUID();
+        UUID goal = new MysqlCompanionOrigins(source).reserve(owner,key,1001,topic);
         var requests = new java.util.concurrent.atomic.AtomicInteger();
         var available = new java.util.concurrent.atomic.AtomicBoolean();
         var offline = new java.util.concurrent.atomic.AtomicBoolean();
@@ -159,6 +183,14 @@ class MysqlStorageIntegrationTest {
             var headers = exchange.getRequestHeaders();
             boolean ok = page ? service.equals(headers.getFirst("X-Companion-Token")) && headers.getFirst("Authorization")==null
                     : "Bearer creator".equals(headers.getFirst("Authorization")) && headers.getFirst("X-Companion-Token")==null;
+            if (exchange.getRequestURI().getPath().equals("/api/creator/companion/"+goal+"/create")) {
+                var grant = mapper.readTree(exchange.getRequestBody());
+                ok &= grant.path("video").asLong()==1001 && grant.path("consent").asBoolean() && grant.size()==2;
+                var body = mapper.writeValueAsBytes(goal);
+                exchange.sendResponseHeaders(ok ? 200 : 403,body.length);
+                try (var out = exchange.getResponseBody()) { out.write(body); }
+                return;
+            }
             if (page) requests.incrementAndGet();
             if (offline.get() && !page) ok = false;
             var data = page ? mapper.readTree(exchange.getRequestBody()) : null;
@@ -188,6 +220,9 @@ class MysqlStorageIntegrationTest {
             var runs = mock(RunService.class);
             var app = new com.tianmu.agent.application.CompanionCheckService(identity,source,business,provider,client,mapper,service,runs);
             var api = new com.tianmu.agent.api.CompanionCheckController(app);
+            var input = new com.tianmu.agent.application.CompanionCheckService.Create(1001,true,topic);
+            assertEquals(goal,api.create(key,input,"Bearer creator"));
+            assertEquals(goal,api.create(key,input,"Bearer creator"));
             assertThrows(AgentException.class,()->api.check(UUID.randomUUID(),1,UUID.randomUUID(),"Bearer creator"));
             assertThrows(AgentException.class,()->api.check(goal,2,UUID.randomUUID(),"Bearer creator"));
             api.check(goal,1,UUID.randomUUID(),"Bearer creator");
@@ -229,8 +264,8 @@ class MysqlStorageIntegrationTest {
             var action = com.tianmu.agent.application.CompanionCheckService.Action.COMMENT;
             var run = new RunState(owner,action.message(1001));
             var request = UUID.randomUUID();
-            when(identity.forCreate(eq("creator"),eq(run.message),isNull(),any(),isNull())).thenReturn(owner);
-            when(runs.create(eq(run.message),eq(owner),isNull(),eq("finding:"+request),isNull(),
+            when(identity.forCreate(eq("creator"),eq(run.message),isNull(),any(),eq(topic))).thenReturn(owner);
+            when(runs.create(eq(run.message),eq(owner),eq(topic),eq("finding:"+request),isNull(),
                     argThat(ctx -> ctx.viewerInput().quotes().equals(List.of("评论：low volume"))),isNull())).thenReturn(run);
             assertEquals(run.id,api.handle(goal,finding,1,action,request,"Bearer creator").get("runId"));
             api.note(goal,finding,1,"Bearer creator",new com.tianmu.agent.api.CompanionCheckController.Note("fix audio"));

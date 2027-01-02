@@ -11,6 +11,12 @@ import java.util.*;
 @ConditionalOnProperty(name="companion.enabled",havingValue="true")
 @RequestMapping("/api/agent/companion/{id}")
 public record CompanionCheckController(CompanionCheckService service) {
+    @PostMapping("/create")
+    public UUID create(@PathVariable UUID id, @RequestBody CompanionCheckService.Create input,
+                       @RequestHeader("Authorization") String auth) {
+        return service.create(id,input,auth);
+    }
+
     @GetMapping("/schedule")
     public Map<String,String> schedule(@PathVariable UUID id,@RequestParam long version,
                                        @RequestHeader("Authorization") String auth) {

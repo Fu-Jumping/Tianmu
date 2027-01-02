@@ -49,7 +49,8 @@
       <VideoNotes v-if="!companion && form.videoId && !contextPending" :key="form.videoId" :video-id="form.videoId" />
       <div ref="conversationElement" class="conversation-scroll" :style="fadeStyle" @scroll.passive="trackConversationScroll" @wheel.passive="markConversationIntent" @touchstart.passive="markConversationIntent" @keydown="markConversationIntent">
         <div ref="conversationContent" class="workspace-content">
-          <slot name="opening" :busy="busy || !!focus.trim()" />
+          <slot name="opening" :busy="busy || !!focus.trim()" :session-id="activeTurn?.snapshot?.sessionId || historySession"
+            :session-pending="loadingRun || (!!currentQueryRun && !activeTurn?.snapshot?.sessionId)" />
           <button v-if="historyCursor" class="text-button" :disabled="loadingHistory" @click="loadOlderMessages">{{ loadingHistory ? '正在读取…' : '加载更早的消息' }}</button>
           <section v-if="!companion && !conversationTurns.length" class="workspace-intro" :class="{ 'general-intro': !form.videoId && !contextPending }">
             <div class="welcome-symbol" aria-hidden="true"><EchoMark /></div>

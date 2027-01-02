@@ -31,7 +31,7 @@
         </button>
       </nav>
     </template>
-    <template #opening="{ busy: chatting }">
+    <template #opening="{ busy: chatting, sessionId, sessionPending }">
     <section ref="home" class="companion" aria-label="Echo Dots">
     <p v-if="error" role="alert">{{ error }} <button @click="refresh" :disabled="busy">刷新</button></p>
     <template v-if="!settings && !editing && !busy && !error">
@@ -42,7 +42,7 @@
       <h2 v-if="settings">关注的视频</h2>
       <el-button type="primary" @click="start">选择视频</el-button>
     </div>
-    <form class="panel-card" v-if="editing" @submit.prevent="create">
+    <form class="panel-card" v-if="editing" @submit.prevent="!sessionPending && create(sessionId)">
       <h2>想让我关注哪期视频？</h2>
       <label for="search-video">搜索我的视频</label>
       <input id="search-video" v-model="query" type="search" placeholder="按标题搜索" maxlength="120"
@@ -59,7 +59,7 @@
       <p>反馈原文片段及弹幕播放位置将发送给 DeepSeek 模型服务。暂停或撤销可阻止后续读取，已发送的数据无法收回。搭档无权回复或发布。</p>
       <label><input type="checkbox" v-model="consent" required /> 我同意以上用途和范围</label>
       <div class="actions">
-        <el-button native-type="submit" type="primary" :disabled="busy || !consent || !video">授权并关注</el-button>
+        <el-button native-type="submit" type="primary" :disabled="busy || sessionPending || !consent || !video">授权并关注</el-button>
         <el-button :disabled="busy" @click="close">取消</el-button>
       </div>
     </form>
@@ -123,7 +123,7 @@ function toggle() {
 const query = ref(''), video = ref(''), consent = ref(false)
 const picker = reactive({ items: [] })
 const videos = createVideoPickerSearch(picker, getMyVideos)
-let controller, timer
+let controller, timer, pendingGoal
 
 function search() {
   consent.value = false
@@ -157,6 +157,7 @@ async function update(body, id) {
     if (body) {
       await companionGoals(body, id, signal)
       if (signal.aborted) return
+      if (body.consent) pendingGoal = null
       close()
     }
     const data = await companionGoals(null, null, signal)
@@ -166,6 +167,10 @@ async function update(body, id) {
     }
   } catch {
     if (!signal.aborted) {
+      if (body?.consent && pendingGoal) {
+        error.value = '暂时无法确认是否已关注，请重试。'
+        return
+      }
       goals.value = []
       close()
       error.value = '没有确认关注状态，请刷新后再看。'
@@ -174,8 +179,12 @@ async function update(body, id) {
     if (!signal.aborted) busy.value = false
   }
 }
-function create() {
-  if (consent.value && video.value) update({ video: video.value, consent: true })
+function create(sessionId) {
+  if (!consent.value || !video.value || busy.value) return
+  const source = sessionId || null
+  if (pendingGoal?.video !== video.value || pendingGoal.sessionId !== source)
+    pendingGoal = { video: video.value, consent: true, sessionId: source, request: crypto.randomUUID() }
+  update(pendingGoal)
 }
 function change(goal, state) {
   if (state === 'REVOKED' && !window.confirm('撤销后无法恢复，需要重新授权。确认撤销？')) return
@@ -183,6 +192,7 @@ function change(goal, state) {
 }
 function refresh() { update() }
 function reset() {
+  pendingGoal = null
   controller?.abort()
   settings.value = false
   close()

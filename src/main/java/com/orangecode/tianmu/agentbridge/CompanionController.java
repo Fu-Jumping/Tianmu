@@ -51,14 +51,24 @@ public class CompanionController {
 
     @PostMapping("/creator/companion")
     public UUID create(@RequestBody Create request) {
+        return create(UUID.randomUUID(),request);
+    }
+
+    @PostMapping("/creator/companion/{id}/create")
+    public UUID create(@PathVariable UUID id,@RequestBody Create request) {
         long owner = user.requireUserId();
         if (!request.consent() || request.video() <= 0) throw new BridgeException("CONSENT_REQUIRED",400);
-        UUID id = UUID.randomUUID();
-        if (db.update("""
-                INSERT INTO companion_goal(goal_id,tenant_id,owner_id,video_id,expires_at)
-                SELECT ?,?,user_id,video_id,UTC_TIMESTAMP(6)+INTERVAL 30 DAY
-                FROM video WHERE user_id=? AND video_id=? AND is_delete=0
-                """, id.toString(), config.tenantId(), owner, request.video()) != 1) throw missing();
+        try {
+            if (db.update("""
+                    INSERT INTO companion_goal(goal_id,tenant_id,owner_id,video_id,expires_at)
+                    SELECT ?,?,user_id,video_id,UTC_TIMESTAMP(6)+INTERVAL 30 DAY
+                    FROM video WHERE user_id=? AND video_id=? AND is_delete=0
+                    """, id.toString(), config.tenantId(), owner, request.video()) != 1) throw missing();
+        } catch (org.springframework.dao.DuplicateKeyException duplicate) {
+            if (db.queryForList("""
+                    SELECT goal_id FROM companion_goal WHERE goal_id=? AND tenant_id=? AND owner_id=? AND video_id=?
+                    """,id.toString(),config.tenantId(),owner,request.video()).isEmpty()) throw missing();
+        }
         return id;
     }
 
