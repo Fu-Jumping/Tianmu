@@ -239,7 +239,10 @@ class MysqlStorageIntegrationTest {
                            {"title":"bug","prior":null,"signal":"CODE_ERROR","ids":[5]},
                            {"title":"noise","prior":null,"signal":"VETO","ids":[6,7,8]}],"skip":[]}
                 """));
-        when(reader.page(comment,0)).thenReturn(rows);
+        when(reader.page(comment,0)).thenAnswer(call -> {
+            assertFalse(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive());
+            return rows;
+        });
         checks.run(UUID.randomUUID(),1,model,control);
         var findings = checks.findings();
         var audio = findings.entrySet().stream().filter(e -> e.getValue().equals("audio")).findFirst().orElseThrow().getKey();
