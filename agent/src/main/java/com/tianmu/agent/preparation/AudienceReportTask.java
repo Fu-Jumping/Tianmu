@@ -97,11 +97,14 @@ public final class AudienceReportTask {
     public static boolean isPureLocalReport(String query, String analysisQuery){
         return !isImpureOrNonReport(query) && !isImpureOrNonReport(analysisQuery);
     }
+    static boolean spokenFeedback(String text) {
+        return SPOKEN_FEEDBACK.matcher(text).find();
+    }
     public static boolean requested(String text){
         if (CreatorInteractionTask.requested(text) || VideoContentTask.videoDespiteAbsentFeedback(text) || isImpureOrNonReport(text)) return false;
         if(ConversationTopics.general(text))return false;
         String effective=AnalysisSourceSelection.stripReportNegation(text);
-        boolean spokenFeedback=SPOKEN_FEEDBACK.matcher(effective).find();
+        boolean spokenFeedback=spokenFeedback(effective);
         boolean feedback=FEEDBACK_WORDS.matcher(effective).find() || spokenFeedback;
         return feedback && (effective.contains("报告") || effective.contains("复盘")
                 || effective.contains("弹幕") && effective.contains("评论") && effective.contains("分析")
