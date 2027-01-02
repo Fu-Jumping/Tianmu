@@ -124,6 +124,7 @@
 </template>
 
 <script setup>
+import { timestamp } from '@/agent/delivery-timeline.mjs'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import CompanionFollowup from './CompanionFollowup.vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -244,9 +245,6 @@ function coverage(through) {
 function localTime(started) {
   const date = new Date(started.replace(' ', 'T') + 'Z')
   return Number.isNaN(date.getTime()) ? started : date.toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
-}
-function timestamp(ms) {
-  return [Math.floor(ms/60000), Math.floor(ms/1000)%60].map(n => String(n).padStart(2,'0')).join(':')
 }
 async function load(check = false, change) {
   if (busy.value) return
