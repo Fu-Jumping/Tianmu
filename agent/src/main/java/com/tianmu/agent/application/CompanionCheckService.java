@@ -89,8 +89,12 @@ public final class CompanionCheckService {
         schedule.enqueue();
         cancellation.checkpoint();
         schedule.claim().ifPresent(job -> runScheduled(job,cancellation));
+    }
+
+    void pollFollowups(CancellationToken cancellation) {
+        if (!backgroundEnabled || !inboxEnabled) return;
         cancellation.checkpoint();
-        if (inboxEnabled) reviews.poll(System.currentTimeMillis(),model,control(cancellation));
+        reviews.poll(System.currentTimeMillis(),model,control(cancellation));
     }
 
     void runScheduled(Lease job,CancellationToken cancellation) {
