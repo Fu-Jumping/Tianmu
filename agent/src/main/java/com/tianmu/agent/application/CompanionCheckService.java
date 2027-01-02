@@ -167,6 +167,7 @@ public final class CompanionCheckService {
             }
         };
         try {
+            reader.fence();
             if (!job.refreshPending()) {
                 new MysqlCompanionChecks(db,goal.owner(),goal.id(),goal.video(),reader)
                         .run(job.request(),goal.version(),classification(goal),control(cancellation));

@@ -278,7 +278,13 @@ class MysqlStorageIntegrationTest {
                     {"groups":[{"title":"volume","signal":"CODE_ERROR","prior":null,"ids":[1]}],"skip":[]}
                     """);
             when(client.completeStructuredOnce(anyString(),anyList(),anyInt(),anyInt(),any()))
-                    .thenAnswer(c -> { queue.set(scheduled,false); return answer; }).thenReturn(answer);
+                    .thenAnswer(c -> { queue.set(scheduled,false); return answer; })
+                    .thenAnswer(c -> {
+                        db.update("UPDATE agent_companion_event SET available_at=UTC_TIMESTAMP(6) WHERE goal_id=?",goal.toString());
+                        var replacement = new MysqlCompanionSchedule(source).claim().orElseThrow();
+                        queue.retry(replacement,true);
+                        return answer;
+                    }).thenReturn(answer);
             when(client.messages(anyString(),anyMap(),any())).thenAnswer(c -> {
                 Map<String,?> payload = c.getArgument(1);
                 assertEquals("audio",payload.get("objective"));
@@ -291,6 +297,9 @@ class MysqlStorageIntegrationTest {
             var ledger = new MysqlCompanionLedger(source,owner,goal);
             assertTrue(ledger.findings().isEmpty());
             queue.set(scheduled,true);
+            assertThrows(ConcurrentModificationException.class,()->app.poll(new CancellationToken()));
+            assertTrue(ledger.findings().isEmpty());
+            assertEquals(1,db.update("UPDATE agent_companion_event SET available_at=UTC_TIMESTAMP(6) WHERE goal_id=? AND lease_id IS NULL",goal.toString()));
             assertThrows(AgentException.class,()->app.poll(new CancellationToken()));
             assertFalse(failRefresh.get());
             assertEquals(1,ledger.findings().size());
@@ -299,7 +308,9 @@ class MysqlStorageIntegrationTest {
             assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_companion_todo WHERE goal_id=?",Integer.class,goal.toString()));
             assertTrue(queue.claim().isEmpty());
             app.poll(new CancellationToken());
-            verify(client,times(2)).completeStructuredOnce(anyString(),anyList(),anyInt(),anyInt(),any());
+            assertEquals(3,db.queryForObject("SELECT COUNT(*) FROM agent_companion_batch WHERE goal_id=?",Integer.class,goal.toString()));
+            assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_companion_batch WHERE goal_id=? AND committed",Integer.class,goal.toString()));
+            verify(client,times(3)).completeStructuredOnce(anyString(),anyList(),anyInt(),anyInt(),any());
             verifyNoInteractions(identity,runs);
             offline.set(false);
             available.set(true);
@@ -615,6 +626,47 @@ class MysqlStorageIntegrationTest {
             db.update("DELETE FROM agent_companion_evidence WHERE goal_id=?", goal.toString());
             db.update("DELETE FROM agent_companion_finding WHERE goal_id=?", goal.toString());
             db.update("DELETE FROM agent_companion_batch WHERE goal_id=?", goal.toString());
+        }
+    }
+
+    @Test void companionCommittedRefreshSurvivesPauseButNotReplacement() {
+        var db = new JdbcTemplate(source);
+        var queue = new MysqlCompanionSchedule(source);
+        var goal = new MysqlCompanionSchedule.Goal(UUID.randomUUID(),1,1001,owner.tenantId(),owner.userId());
+        String id = goal.id().toString();
+        try {
+            queue.set(goal,true);
+            var tx = new org.springframework.transaction.support.TransactionTemplate(
+                    new org.springframework.jdbc.datasource.DataSourceTransactionManager(source));
+            assertThrows(IllegalStateException.class,()->tx.executeWithoutResult(status -> {
+                queue.enqueue();
+                throw new IllegalStateException("stop before enqueue commit");
+            }));
+            assertTrue(queue.claim().isEmpty());
+            queue.enqueue();
+            var first = queue.claim().orElseThrow();
+            queue.requireRefresh(first);
+            for (int crash=0;crash<4;crash++) {
+                db.update("UPDATE agent_companion_event SET available_at=UTC_TIMESTAMP(6) WHERE goal_id=?",id);
+                var next = new MysqlCompanionSchedule(source).claim();
+                if (crash<3) assertTrue(next.orElseThrow().refreshPending());
+                else assertTrue(next.isEmpty());
+            }
+            assertEquals(MysqlCompanionSchedule.State.PAUSED,queue.state(goal));
+            assertThrows(ConcurrentModificationException.class,()->queue.requireRefresh(first));
+            queue.set(goal,true);
+            queue.enqueue();
+            var resumed = queue.claim().orElseThrow();
+            assertTrue(resumed.refreshPending());
+            assertNotEquals(first.request(),resumed.request());
+            queue.retry(resumed,true);
+            assertEquals(0,db.queryForObject("SELECT failures FROM agent_companion_timer WHERE goal_id=?",Integer.class,id));
+            var revised = new MysqlCompanionSchedule.Goal(goal.id(),2,1001,owner.tenantId(),owner.userId());
+            queue.set(revised,true);
+            queue.enqueue();
+            assertFalse(queue.claim().orElseThrow().refreshPending());
+        } finally {
+            db.update("DELETE FROM agent_companion_timer WHERE goal_id=?",id);
         }
     }
 
