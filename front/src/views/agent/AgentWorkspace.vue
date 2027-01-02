@@ -18,7 +18,7 @@
           :disabled="busy"
           @click="selectHistory(item)"
         >
-          <span class="history-title">{{ item.title }}</span>
+          <span class="history-title">{{ companion ? findingQuestion(item.title) : item.title }}</span>
           <span class="history-meta"
             ><time>{{ formatDate(item.createdAt) }}</time><span :class="{ 'sr-only': item.status === 'SUCCEEDED' }">{{ statusLabel(item.status) }}</span></span
           >
@@ -103,7 +103,7 @@
               </time>
               <div class="user-question">
                 <span>你</span>
-                <p>{{ turn.message?.replace(/^只分析视频\d+的视频内容，查证原因并建议如何修改。.*\n创作者追问：/, '') }}<small v-if="turn.videoId && isSegmentQuestion(turn.message)" class="turn-video"> · {{ turn.videoTitle || '当前视频' }}{{ turn.playbackMs != null ? ' · ' + Math.floor(turn.playbackMs / 60000) + ':' + String(Math.floor(turn.playbackMs / 1000) % 60).padStart(2, '0') : '' }}</small></p>
+                <p>{{ companion ? findingQuestion(turn.message) : turn.message }}<small v-if="turn.videoId && isSegmentQuestion(turn.message)" class="turn-video"> · {{ turn.videoTitle || '当前视频' }}{{ turn.playbackMs != null ? ' · ' + Math.floor(turn.playbackMs / 60000) + ':' + String(Math.floor(turn.playbackMs / 1000) % 60).padStart(2, '0') : '' }}</small></p>
               </div>
               <section v-if="turn.command === 'log'" class="assistant-result" aria-label="Trace ID 回复">
                 <div class="result-heading"><span class="assistant-avatar" aria-hidden="true"><EchoMark /></span><strong>EchoFrame</strong></div>
@@ -127,15 +127,11 @@
                 <MemoryUsage v-if="memoryEnabled && validRunId(turn.runId) && isTerminal(turn.snapshot?.status)" :run-id="turn.runId" />
 
                 <div
-                  v-if="!isTerminal(turn.snapshot?.status) && !turn.events.length"
+                  v-if="!isTerminal(turn.snapshot?.status) && (companion || !turn.events.length) && !isPaused(turn) && !turn.streamingText"
                   class="working-message"
                   role="status"
                 >
-                  <span class="working-dot" />{{
-                    turn.events.length
-                      ? turn.events[turn.events.length - 1].label
-                      : '正在准备回复…'
-                  }}
+                  <span class="working-dot" />正在准备回复…
                 </div>
                 <div v-if="isPaused(turn)" class="paused-actions"><button type="button" class="resume-analysis" @click="resumeAnalysis(turns.find(t => t.runId === turn.runId) || turn)">验证登录并继续</button><button v-if="turn.runId === activeRunId" type="button" class="text-button" :disabled="cancelling" @click="cancel">{{ cancelling ? '正在结束…' : '结束任务' }}</button></div>
                 <div v-if="turn.selectedVideo" class="selected-video-summary" data-testid="selected-video-summary">
@@ -151,7 +147,11 @@
                   :disabled="busy"
                   @select="item => pickVideo(turn, item)"
                 />
-                <AnswerContent v-if="turn.snapshot?.answer" class="answer-text" :text="displayReportAnswer(turn.runId, answerPresentation(turn.snapshot.answer).text)" />
+                <AnswerContent v-if="turn.snapshot?.answer" class="answer-text" :text="displayReportAnswer(turn.runId, presentedAnswer(turn).text)" />
+                <details v-if="turn.snapshot?.answer && presentedAnswer(turn).evidence" class="answer-data-notes">
+                  <summary>查看依据</summary>
+                  <AnswerContent :text="presentedAnswer(turn).evidence" />
+                </details>
                 <slot v-if="companion && turn.runId === activeRunId && turn.snapshot?.status === 'SUCCEEDED'
                       && turn.snapshot.route === 'DIRECT' && turn.snapshot.preparation?.specification?.type === 'companion.goal'"
                   name="goal-draft" :proposal="turn.snapshot.preparation.specification.conditions" :run-id="turn.runId" />
@@ -159,7 +159,7 @@
                   <TraceIcon name="route" :size="15" />查看执行过程 ↗
                 </router-link>
                 <details v-if="!turn.reportPath && answerPresentation(turn.snapshot?.answer).notes.length" class="answer-data-notes">
-                  <summary>数据说明</summary>
+                  <summary>{{ companion ? '查看数据说明' : '数据说明' }}</summary>
                   <div v-for="(note, index) in answerPresentation(turn.snapshot.answer).notes" :key="index">
                     <span v-if="note.label">{{ note.label }}</span>
                     <p>{{ note.text }}</p>
@@ -176,7 +176,7 @@
                       : '这次回复已停止。'
                   }}
                 </p>
-                <div v-if="turn.events.length && !isTerminal(turn.snapshot?.status)" class="execution-details execution-live" role="status">
+                <div v-if="!companion && turn.events.length && !isTerminal(turn.snapshot?.status)" class="execution-details execution-live" role="status">
                   <strong>执行进度</strong>
                   <span class="execution-count">{{ turn.events.length }} 条记录</span>
                   <ol>
@@ -185,7 +185,7 @@
                     </li>
                   </ol>
                 </div>
-                <details v-else-if="turn.events.length" class="execution-details">
+                <details v-else-if="!companion && turn.events.length" class="execution-details">
                   <summary>查看过程 <span>{{ turn.events.length }} 条记录</span></summary>
                 <div v-if="turn.snapshot" class="execution-summary">
                   <span v-if="!isTerminal(turn.snapshot.status)"
@@ -305,7 +305,7 @@
 </template>
 <script setup>
 /* global defineProps, defineEmits */
-import { mergeTimeline, replyCandidates } from '@/agent/delivery-timeline.mjs';
+import { mergeTimeline, replyCandidates, findingQuestion, findingAnswer } from '@/agent/delivery-timeline.mjs';
 import { mergeMessages, historicalTurns, foldConversationTurns } from '@/agent/session-history.mjs';
 import { extractVideoPicker } from '@/agent/video-picker.mjs';
 import VideoPickerCard from '@/components/agent/VideoPickerCard.vue';
@@ -485,6 +485,10 @@ const conversationTurns = computed(() => foldConversationTurns([
   ...turns.value.flatMap(turn => [turn, ...commandReplies.value.filter(reply => reply.afterRunId === turn.runId)]),
 ], historyMessages.value, selectedVideoMap.value));
 const timeline = computed(() => mergeTimeline(conversationTurns.value, props.deliveries));
+function presentedAnswer(turn) {
+  const { text } = answerPresentation(turn.snapshot.answer);
+  return props.companion ? findingAnswer(turn.message, text) : { text };
+}
 const activeRunId = computed(() => activeTurn.value?.runId);
 const isPaused = turn => turn?.snapshot?.status === 'WAITING_OPERATION' && turn.events?.some(event => event.waitingAuth);
 const paused = computed(() => isPaused(activeTurn.value));
@@ -1631,6 +1635,8 @@ onBeforeUnmount(() => {
   color: var(--workbench-ink);
 }
 .answer-data-notes { font-size: 11px; color: var(--workbench-muted); margin: 8px 0 14px; }
+.companion .answer-data-notes {font-size:15px!important;max-width:100%;overflow-wrap:anywhere;}
+.companion .answer-data-notes summary {color:#30689a;padding:6px 0;}
 .answer-data-notes summary { cursor: pointer; width: fit-content; }
 .answer-data-notes > div { margin-top: 10px; padding: 10px 12px; background: var(--workbench-raised); border: 1px solid var(--workbench-border); border-radius: 8px; line-height: 1.8; }
 .answer-data-notes div > span { font-size: 10px; color: var(--workbench-muted); }

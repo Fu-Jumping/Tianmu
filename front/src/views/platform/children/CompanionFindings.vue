@@ -78,7 +78,7 @@
                   <option value="DANMAKU">起草作者弹幕</option>
                 </select>
                 <textarea v-if="action === 'NOTE'" v-model.trim="note" rows="2" maxlength="500" required aria-label="修改项" placeholder="下次要改什么？" />
-                <p v-else>我会另开对话，让 AI 核对问题和最多 3 条原话。未经确认不会发布。</p>
+                <p v-else>我会在原对话中核对问题和原话。发送前会请你确认。</p>
                 <el-button native-type="submit" type="primary" size="small" :loading="working" :disabled="action === 'NOTE' ? !note : chatting">
                   {{ action === 'NOTE' ? '保存修改项' : '进入助手' }}
                 </el-button>
