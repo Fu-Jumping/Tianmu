@@ -47,7 +47,7 @@
         <button v-if="opened !== key" @click="expand(goal,id,key,item)">看原话</button>
         <button v-else @click="expand(goal,id,key,item)">收起</button>
       </div>
-      <small v-if="(key === first?.key || opened === key) && item.response === 'OPEN'">新对话将向模型提供问题和最多 3 条原话。</small>
+      <small v-if="(key === first?.key || opened === key) && item.response === 'OPEN'">查证会把问题和最多 3 条原话发给 AI。</small>
       <div v-if="opened === key" class="quotes" aria-live="polite">
         <p v-if="item.note">修改项 · {{ item.note }}</p>
         <CompanionFollowup v-if="item.note && item.response === 'DONE' && (data.followupEnabled || (data.followups?.[id] && data.followups[id] !== 'PREVIOUS'))"
@@ -79,7 +79,7 @@
                   <option value="DANMAKU">起草作者弹幕</option>
                 </select>
                 <textarea v-if="action === 'NOTE'" v-model.trim="note" rows="2" maxlength="500" required aria-label="修改项" placeholder="下次要改什么？" />
-                <p v-else>将问题和最多 3 条原话存入独立对话并交给模型核对。不会自动发布。</p>
+                <p v-else>我会另开对话核对，未经确认不会发布。</p>
                 <el-button native-type="submit" type="primary" size="small" :loading="working" :disabled="action === 'NOTE' ? !note : chatting">
                   {{ action === 'NOTE' ? '保存修改项' : '进入助手' }}
                 </el-button>
@@ -99,8 +99,8 @@
     </template>
     <h3 v-if="activity">工作动态 <small>正在关注 {{ goals.length }} 期视频</small></h3>
     <div v-if="activity || (!collapsed && (!last || error || message))" class="tools">
-      <select v-if="goals.length > 1" v-model="selected" aria-label="查看哪个目标" :disabled="busy">
-        <option v-for="g in goals" :key="g.id" :value="g.id">{{ g.title }} · {{ g.video }}</option>
+      <select v-if="goals.length > 1" v-model="selected" aria-label="选择视频" :disabled="busy">
+        <option v-for="g in goals" :key="g.id" :value="g.id">{{ g.title }}{{ goals.some(other => other.id !== g.id && other.title === g.title) ? " · " + g.video : "" }}</option>
       </select>
       <span v-else>{{ goal.title }}</span>
       <button :disabled="busy || working || (last?.outcome === 'DEFERRED' && sameDay)" @click="load(true)">
@@ -112,7 +112,7 @@
       <li v-for="item in data.activity" :key="item.started">
         <time>{{ localTime(item.started) }}</time>
         <strong>{{ labels[item.outcome] }}</strong>
-        <span v-if="!['FAILED','RUNNING'].includes(item.outcome)">读取 {{ item.scanned }} 条反馈 · 待归类 {{ item.pending }} 条</span>
+        <span v-if="!['FAILED','RUNNING'].includes(item.outcome)">看过 {{ item.scanned }} 条反馈</span>
       </li>
     </ol>
   </section>
@@ -124,7 +124,7 @@ import CompanionFollowup from './CompanionFollowup.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { companionCheck, companionInbox, handleFinding } from '@/api/agent'
 
-const labels = { AUTO_LIMIT: '自动检查额度已用完，仍可手动检查', FAILED: '检查失败，请重试', RUNNING: '检查尚未确认完成', MORE: '还有反馈待核对', DEFERRED: '今日模型额度已用完，次日可继续', DONE: '本轮已完成' }
+const labels = { AUTO_LIMIT: '自动检查额度已用完，仍可手动检查', FAILED: '检查失败，请重试', RUNNING: '正在检查', MORE: '还有反馈待核对', DEFERRED: '今天的检查次数已用完，明天继续', DONE: '检查完成' }
 const props = defineProps({ goals: { type: Array, required: true }, chatting: Boolean, activity: Boolean })
 const selected = ref(props.goals[0].id)
 const goal = computed(() => props.goals.find(g => g.id === selected.value) || props.goals[0])
@@ -166,11 +166,11 @@ const headline = computed(() => busy.value ? '正在核对反馈…' : pending.v
 const last = computed(() => data.value?.activity[0])
 const sameDay = computed(() => last.value?.started.slice(0,10) === new Date().toISOString().slice(0,10))
 const message = computed(() => {
-  if (data.value?.automaticPaused) return '自动检查连续失败，已暂停。可在设置中重新开启。'
+  if (data.value?.automaticPaused) return '自动检查连续失败，已暂停。可在任务中重新开启。'
   if (!last.value) return '还没有检查过。点击「立即检查」查看评论和弹幕。'
   if (last.value.outcome !== 'DONE') return labels[last.value.outcome]
   if (data.value.inbox || Object.keys(data.value.findings).length) return ''
-  return last.value.scanned ? '本次检查暂未发现需要处理的问题。' : '本页没有可读取的反馈。'
+  return last.value.scanned ? '本次检查暂未发现需要处理的问题。' : '暂时没有新反馈。'
 })
 function localTime(started) {
   const date = new Date(started.replace(' ', 'T') + 'Z')
@@ -207,7 +207,7 @@ async function load(check = false, change) {
         if (!result.findings || !Array.isArray(result.activity)) throw new Error('反馈格式错误')
         next.set(g.id,result)
       } catch {
-        error.value = '检查状态未确认，请刷新或在设置中核对授权。'
+        error.value = '检查状态未确认，请刷新或在任务中核对授权。'
       }
     }
     summaries.value = next

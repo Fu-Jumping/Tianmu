@@ -42,12 +42,12 @@
       </template>
       <template v-if="(!state || state === 'PREVIOUS') && !result">
         <p v-if="state === 'PREVIOUS'">授权状态已变更，原回访不会自动继续。请核对修改项后重新安排。</p>
-        <p v-if="!options.length">请先在设置中为新一期视频创建目标并授权。</p>
+        <p v-if="!options.length">请先在任务里关注新一期视频。</p>
         <form v-else @submit.prevent="submit">
           <label>可比的新一期
             <select v-model="target" required>
               <option disabled value="">选择已发布的视频</option>
-              <option v-for="g in options" :key="g.id" :value="g.id">{{ g.title }} · {{ g.video }}</option>
+              <option v-for="g in options" :key="g.id" :value="g.id">{{ g.title }}{{ options.some(other => other.id !== g.id && other.title === g.title) ? " · " + g.video : "" }}</option>
             </select>
           </label>
           <label>改动实际生效时间（本地）

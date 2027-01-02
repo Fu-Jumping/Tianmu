@@ -11,7 +11,7 @@
       </label>
       <span v-if="state === 'SUSPENDED'">服务暂停，恢复后将继续。可取消勾选。</span>
       <span v-else-if="state === 'PAUSED'">连续失败，已暂停。勾选可重试。</span>
-      <span v-else>每 15 分钟检查，离线时继续，每天最多 6 次模型调用。</span>
+      <span v-else>每 15 分钟查看一次，离线时也会继续。</span>
     </template>
     <span v-else>正在读取自动检查状态…</span>
   </div>
