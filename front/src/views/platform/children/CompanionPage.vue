@@ -1,5 +1,5 @@
 <template>
-  <AgentWorkspace companion creator>
+  <AgentWorkspace companion creator :class="{ panel: settings || editing || tab === 'activity' }">
     <template #controls="{ newChat, busy: running }">
       <button class="portrait" aria-label="Echo 工作动态" :aria-expanded="tab === 'activity'" @click="openTab(tab === 'activity' ? 'feed' : 'activity')">
         <span class="face"><img src="@/assets/companion.jpg" alt="" width="78" height="78"></span>
@@ -22,10 +22,10 @@
         <button aria-label="对话" title="对话" :aria-pressed="tab === 'chat' || tab === 'feed'" @click="openTab('chat',focusChat)">
           <svg viewBox="0 0 24 24"><path d="M21.3 11.6c0 4.8-4.1 8.5-9.3 8.5-1.5 0-3-.3-4.2-.9L3 20.7l1.6-4.1a7.8 7.8 0 0 1-1.9-5C2.7 6.9 6.9 3.3 12 3.3s9.3 3.6 9.3 8.3Z"/></svg>对话
         </button>
-        <button aria-label="检查记录" title="检查记录" :aria-pressed="tab === 'activity'" @click="openTab('activity')">
+        <button aria-label="动态" title="检查记录" :aria-pressed="tab === 'activity'" @click="openTab('activity')">
           <svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="4"/><path d="m8 12 3 3 5-7"/></svg>动态
         </button>
-        <button aria-label="目标管理" title="目标管理" :aria-pressed="settings && !editing" @click="toggle">
+        <button aria-label="任务" title="目标管理" :aria-pressed="settings && !editing" @click="toggle">
           <svg viewBox="0 0 24 24"><path d="m5 3-3 5.3a1 1 0 0 0 .9 1.5h6a1 1 0 0 0 .9-1.5L6.8 3A1 1 0 0 0 5 3Z"/><rect x="14" y="3" width="7" height="7" rx="1.5" transform="rotate(45 17.5 6.5)"/><circle cx="6" cy="17.5" r="3.8"/><rect x="14" y="14" width="7" height="7" rx="1.8"/></svg>任务
         </button>
       </nav>
@@ -35,7 +35,7 @@
     <p v-if="error" role="alert">{{ error }} <button @click="refresh" :disabled="busy">刷新</button></p>
     <template v-if="!settings && !editing && !busy && !error">
       <CompanionFindings v-if="active.length" :activity="tab === 'activity'" :goals="active" :chatting="chatting" />
-      <p v-else class="empty">{{ goals.length ? '没有可检查的目标。请在设置里恢复目标或重新授权。' : '我是 Echo，想先看哪期视频的反馈？' }}</p>
+      <p v-else class="empty">{{ goals.length ? '没有可检查的目标。请在任务里恢复目标或重新授权。' : '我是 Echo，想先看哪期视频的反馈？' }}</p>
     </template>
     <el-button v-if="!editing && !busy && !error && (settings || !goals.length)" type="primary" @click="start">新建目标</el-button>
     <form v-if="editing" @submit.prevent="create">
@@ -81,6 +81,7 @@
 </template>
 
 <script setup>
+import { useRoute } from 'vue-router'
 import { Plus, EditPen, VideoCamera } from '@element-plus/icons-vue'
 import AgentWorkspace from '@/views/agent/AgentWorkspace.vue'
 import { nextTick, computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
@@ -95,6 +96,12 @@ const settings = ref(false), home = ref(null)
 const active = computed(() => goals.value.filter(g => g.state === 'ACTIVE'))
 const tab = ref('chat')
 const ideas = ref(false)
+const route = useRoute()
+watch(() => route.query.runId, () => {
+  settings.value = false
+  close()
+  tab.value = 'chat'
+})
 function openTab(name, focusChat) {
   settings.value = false
   close()
@@ -181,6 +188,8 @@ onBeforeUnmount(reset)
 </script>
 
 <style scoped>
+.panel :deep(.workspace-content > :not(.companion)),
+.panel :deep(.composer-wrap > :not(.dock)) {display:none;}
 .head-tools,.dock,.portrait strong {background:linear-gradient(#f6f6f7,#fff);border:1px solid #dedfe1;box-shadow:inset 0 1px 3px #00000006,0 3px 13px #00000006;}
 .head-tools,.dock {display:flex;align-items:center;border-radius:40px;}
 .head-tools {justify-self:end;}
