@@ -40,7 +40,7 @@
     <p v-if="error" role="alert">{{ error }} <button @click="refresh" :disabled="busy">刷新</button></p>
     <template v-if="!settings && !editing && !busy && !error">
       <CompanionFindings v-if="active.length" :activity="tab === 'activity'" :goals="active" :chatting="chatting" />
-      <p v-else class="empty">{{ goals.length ? '没有可检查的目标。请在设置里恢复目标或重新授权。' : '选择一期教程，看看观众在哪些地方遇到了问题。' }}</p>
+      <p v-else class="empty">{{ goals.length ? '没有可检查的目标。请在设置里恢复目标或重新授权。' : '我是 Echo，想先看哪期视频的反馈？' }}</p>
     </template>
     <el-button v-if="!editing && !busy && !error && (settings || !goals.length)" type="primary" @click="start">新建目标</el-button>
     <form v-if="editing" @submit.prevent="create">
@@ -193,7 +193,7 @@ onBeforeUnmount(reset)
 .head-tools button:disabled,.dock button:disabled,.add:disabled,.ideas button:disabled {opacity:.45;cursor:default;}
 .portrait {flex-direction:column;justify-self:center;padding:0;background:transparent;line-height:1.4;}
 .face {border-radius:50%;width:78px;height:78px;overflow:hidden;box-shadow:0 2px 11px #452e1714;z-index:1;}
-.portrait img {width:100%;height:100%;transform:scale(1.22) translateY(4px);}
+.portrait img {width:100%;height:100%;object-fit:cover;object-position:center top;transform:scale(1.34);transform-origin:50% 17%;}
 .portrait strong {font-size:14px;letter-spacing:-.2px;display:flex;flex-direction:column;border-radius:16px;margin-top:-8px;padding:10px 13px 6px;font-weight:600;}
 .portrait small {font-weight:400;font-size:11px;color:#62656b;}
 .dock {margin:9px auto 0;padding:3px;max-width:390px;}
