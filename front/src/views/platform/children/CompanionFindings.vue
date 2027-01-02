@@ -1,7 +1,10 @@
 <template>
   <section class="feed" :aria-busy="busy || working" :inert="busy || working || undefined">
     <p v-if="error" role="alert">{{ error }} <button @click="load()" :disabled="busy">刷新</button></p>
-    <template v-if="!activity">
+    <button v-if="!activity && collapsed" class="summary" @click="collapsed = false">
+      查看发现 · {{ pending.length }} 条待处理 <span v-if="ready.length"> · 有新回访</span> ›
+    </button>
+    <template v-else-if="!activity">
     <div class="bar">
       <h2 aria-live="polite">{{ headline }}</h2>
       <button v-if="others.length" class="quiet" :aria-expanded="showOthers" @click="showOthers = !showOthers">
@@ -29,7 +32,7 @@
         </details>
       </div>
       <button class="finding" :aria-expanded="opened === key" @click="expand(goal,id,key,item)">{{ item.title }}</button>
-      <p v-if="key === first?.key && (item.comments || item.danmaku)" class="counts">
+      <p v-if="opened === key && (item.comments || item.danmaku)" class="counts">
         <span v-if="item.comments">{{ item.comments }} 位评论观众</span>
         <span v-if="item.danmaku">{{ item.danmaku }} 位弹幕观众</span>
       </p>
@@ -44,7 +47,7 @@
         <button v-if="opened !== key" @click="expand(goal,id,key,item)">看原话</button>
         <button v-else @click="expand(goal,id,key,item)">收起</button>
       </div>
-      <small v-if="(key === first?.key || opened === key) && item.response === 'OPEN'">查证时，模型会在新对话中读取问题和最多 3 条原话。</small>
+      <small v-if="(key === first?.key || opened === key) && item.response === 'OPEN'">新对话将向模型提供问题和最多 3 条原话。</small>
       <div v-if="opened === key" class="quotes" aria-live="polite">
         <p v-if="item.note">修改项 · {{ item.note }}</p>
         <CompanionFollowup v-if="item.note && item.response === 'DONE' && (data.followupEnabled || (data.followups?.[id] && data.followups[id] !== 'PREVIOUS'))"
@@ -95,7 +98,7 @@
     </template>
     </template>
     <h3 v-if="activity">工作动态 <small>正在关注 {{ goals.length }} 期视频</small></h3>
-    <div v-if="activity || !last || error || message" class="tools">
+    <div v-if="activity || (!collapsed && (!last || error || message))" class="tools">
       <select v-if="goals.length > 1" v-model="selected" aria-label="查看哪个目标" :disabled="busy">
         <option v-for="g in goals" :key="g.id" :value="g.id">{{ g.title }} · {{ g.video }}</option>
       </select>
@@ -104,7 +107,7 @@
         {{ retry.has(goal.id) ? '核对检查结果' : last?.outcome === 'MORE' ? '继续检查' : '立即检查' }}
       </button>
     </div>
-    <p v-if="data && message" role="status">{{ message }}</p>
+    <p v-if="data && message && (activity || !collapsed)" role="status">{{ message }}</p>
     <ol v-if="activity && last" class="timeline">
       <li v-for="item in data.activity" :key="item.started">
         <time>{{ localTime(item.started) }}</time>
@@ -116,9 +119,9 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import CompanionFollowup from './CompanionFollowup.vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { companionCheck, companionInbox, handleFinding } from '@/api/agent'
 
 const labels = { AUTO_LIMIT: '自动检查额度已用完，仍可手动检查', FAILED: '检查失败，请重试', RUNNING: '检查尚未确认完成', MORE: '还有反馈待核对', DEFERRED: '今日模型额度已用完，次日可继续', DONE: '本轮已完成' }
@@ -133,6 +136,9 @@ const previewQuote = quotes => quotes.find(q => q.playbackMs != null) || quotes[
 const detail = ref(null), opened = ref(''), detailError = ref(false)
 const busy = ref(false), retry = new Map(), error = ref('')
 const router = useRouter()
+const route = useRoute()
+const collapsed = ref(false)
+watch(() => route.query.runId, id => { collapsed.value = !!id }, { immediate: true })
 const handling = ref(false), action = ref('CHECK'), requestId = ref(''), note = ref(''), actionError = ref(''), working = ref(false)
 const session = new AbortController()
 let lookup, timer
@@ -292,6 +298,7 @@ button {background:none;border:0;cursor:pointer;border-radius:9px;padding:8px 12
 button:hover {background:var(--workbench-soft);}
 button:disabled {opacity:.55;cursor:default;}
 .bar,.line,.tools,.actions {display:flex;align-items:center;justify-content:space-between;gap:8px;}
+.summary {background:var(--workbench-soft);color:var(--workbench-muted);border-radius:18px;font-size:13px;}
 .bar {margin:0 0 5px;}
 .outcome {font-size:14px;margin:6px 0;}
 .outcome button {color:var(--workbench-accent);}
