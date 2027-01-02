@@ -168,7 +168,15 @@ public final class MysqlCompanionChecks {
                 else if (reader.background() && calls>=6) outcome="AUTO_LIMIT";
                 else {
                     var batch = new LinkedHashMap<Key,CompanionClassifier.Item>();
-                    pending.entrySet().stream().limit(CompanionClassifier.MAX_ITEMS).forEach(e -> batch.put(e.getKey(),e.getValue()));
+                    // Reserve half for each source, then lend unused slots in page order.
+                    for (Source source : Source.values()) {
+                        pending.entrySet().stream().filter(e -> e.getKey().source()==source)
+                                .limit(CompanionClassifier.MAX_ITEMS/2).forEach(e -> batch.put(e.getKey(),e.getValue()));
+                    }
+                    for (var entry : pending.entrySet()) {
+                        if (batch.size()==CompanionClassifier.MAX_ITEMS) break;
+                        batch.put(entry.getKey(),entry.getValue());
+                    }
                     reader.verify();
                     int remaining = pending.size()-batch.size();
                     int count = scanned;
