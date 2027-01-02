@@ -221,7 +221,10 @@ public final class CompanionCheckService {
 
     public Object evidence(UUID id,UUID finding,
             long version,String auth) {
-        return open(authorize(id,version,auth),auth).detail(finding);
+        var goal = authorize(id,version,auth);
+        var detail = open(goal,auth).detail(finding);
+        return Map.of("quotes",detail.quotes(),"comments",detail.comments(),"danmaku",detail.danmaku(),
+                "incomplete",detail.incomplete(),"actions",new MysqlCompanionActions(db).recent(goal,finding));
     }
 
     private Goal authorize(UUID id,long version,String auth) {
