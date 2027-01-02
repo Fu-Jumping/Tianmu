@@ -646,6 +646,18 @@ class MysqlStorageIntegrationTest {
         assertEquals(1,findings.size());
         var id = findings.keySet().iterator().next();
         assertEquals("观众反馈音频清晰度问题",findings.get(id));
+        // Legacy fingerprints included the viewer hash. Rekeying must not reset a classified row.
+        db.update("""
+                UPDATE agent_companion_evidence SET fingerprint=SHA2(CONCAT('4:声音太小0:4:100064:',viewer_hash),256)
+                WHERE finding_id=? AND feedback_id=1
+                """,id.toString());
+        when(reader.page(FeedbackAnalysis.Source.DANMAKU,0)).thenReturn(List.of(
+                new MysqlCompanionChecks.Row(1,"声音太小",null,1000L,"d".repeat(64)),
+                new MysqlCompanionChecks.Row(2,"听不清",null,2000L,"e".repeat(64)),
+                new MysqlCompanionChecks.Row(3,"人声大点",null,3000L,"f".repeat(64))));
+        checks.run(UUID.randomUUID(),1,model,new CallControl(Instant.now().plusSeconds(60),new CancellationToken()));
+        verify(model,times(1)).infer(anyString(),anyMap(),any());
+        assertEquals(findings,checks.findings());
         assertEquals(3,db.queryForObject("SELECT COUNT(DISTINCT viewer_hash) FROM agent_companion_evidence WHERE finding_id=?",
                 Integer.class,id.toString()));
     }

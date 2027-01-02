@@ -26,10 +26,14 @@ public class CompanionController {
     private final JdbcTemplate db;
     private final CurrentUser user;
     private final BridgeProperties config;
-    private final byte[] secret;
+    private final byte[] secret, viewerKey;
 
     public CompanionController(JdbcTemplate db, CurrentUser user, BridgeProperties config,
-                               @Value("${companion.read-token:}") String token) {
+                               @Value("${companion.read-token:}") String token,
+                               @Value("${companion.viewer-key:}") String viewerKey) {
+        if (viewerKey.isBlank() || viewerKey.length()<32 || viewerKey.equals(token))
+            throw new IllegalArgumentException("Configure an independent companion viewer key");
+        this.viewerKey = viewerKey.getBytes(StandardCharsets.UTF_8);
         if (token.isBlank() || token.length() < 32) throw new IllegalArgumentException("Missing companion read token");
         this.db = db;
         this.user = user;
@@ -148,7 +152,7 @@ public class CompanionController {
     private List<Row> rows(Page page,Grant grant,Instant start,Instant end) throws GeneralSecurityException {
         boolean comment = "COMMENT".equals(page.source());
         var mac = Mac.getInstance("HmacSHA256");
-        mac.init(new SecretKeySpec(secret,"HmacSHA256"));
+        mac.init(new SecretKeySpec(viewerKey,"HmacSHA256"));
         String sql = comment ? """
                 SELECT c.comment_id,c.content,p.content,NULL,c.user_id FROM comment c
                 LEFT JOIN comment p ON p.video_id=c.video_id AND p.comment_id=c.parent_comment_id

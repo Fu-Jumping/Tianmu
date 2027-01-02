@@ -47,7 +47,7 @@ public final class MysqlCompanionInbox {
         return rows.size()>50 ? new Page(rows.subList(0,50),rows.get(49).cursor()) : new Page(rows,"");
     }
 
-    private record Link(UUID finding, String fingerprint, String signal) {}
+    private record Link(UUID finding, String fingerprint, String signal, String viewer) {}
     private record Last(long seq, int comments, int danmaku, Instant sent, String state) {}
     private static final String SCOPE = " WHERE tenant_id=? AND owner_user_id=? AND goal_id=? AND goal_version=? ";
     private final JdbcTemplate db;
@@ -79,10 +79,10 @@ public final class MysqlCompanionInbox {
     private Map<Long,Link> links(Source source) {
         Map<Long,Link> links = new HashMap<>();
         db.query("""
-                SELECT feedback_id,finding_id,fingerprint,signal_kind FROM agent_companion_evidence
+                SELECT feedback_id,finding_id,fingerprint,signal_kind,viewer_hash FROM agent_companion_evidence
                 WHERE tenant_id=? AND owner_user_id=? AND goal_id=? AND video_id=? AND source=?
                 AND finding_id IS NOT NULL AND signal_kind IS NOT NULL
-                """, r -> { links.put(r.getLong(1),new Link(UUID.fromString(r.getString(2)),r.getString(3),r.getString(4))); },
+                """, r -> { links.put(r.getLong(1),new Link(UUID.fromString(r.getString(2)),r.getString(3),r.getString(4),r.getString(5))); },
                 scope[0],scope[1],scope[2],goal.video(),source.name());
         return links;
     }
@@ -100,7 +100,7 @@ public final class MysqlCompanionInbox {
                 cursor = row.id();
                 audience.add(row.viewer());
                 Link link = links.get(cursor);
-                if (link==null || !row.fingerprint().equals(link.fingerprint())) continue;
+                if (link==null || !row.matches(link.fingerprint(),link.viewer())) continue;
                 var v = votes.computeIfAbsent(link.finding(), ignored -> new Votes());
                 (source==Source.COMMENT ? v.comments : v.danmaku).add(row.viewer());
                 v.error |= "CODE_ERROR".equals(link.signal());

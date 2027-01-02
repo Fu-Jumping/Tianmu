@@ -16,10 +16,16 @@ import java.security.MessageDigest;
 /** A bounded pass over one authorized video. Text lives only for this request. */
 public final class MysqlCompanionChecks {
     public record Row(long id, String text, String parent, Long playbackMs, String viewer) {
-        String fingerprint() {
+        String fingerprint() { return digest(null); }
+        boolean matches(String stored,String oldViewer) {
+            return fingerprint().equals(stored) || oldViewer!=null && digest(oldViewer).equals(stored);
+        }
+        String digest(String legacyViewer) {
             try {
                 var digest = MessageDigest.getInstance("SHA-256");
-                for (String field : List.of(text, Objects.toString(parent,""), Objects.toString(playbackMs,""), viewer)) {
+                var fields = new ArrayList<>(List.of(text, Objects.toString(parent,""), Objects.toString(playbackMs,"")));
+                if (legacyViewer!=null) fields.add(legacyViewer);
+                for (String field : fields) {
                     digest.update((field.length()+":"+field).getBytes(StandardCharsets.UTF_8));
                 }
                 return HexFormat.of().formatHex(digest.digest());
@@ -83,9 +89,9 @@ public final class MysqlCompanionChecks {
             }
             Row row = rows.get(0);
             if (db.queryForObject("SELECT COUNT(*) FROM agent_companion_evidence"+SCOPE+
-                    "AND source=? AND video_id=? AND feedback_id=? AND revision=? AND finding_id=? AND fingerprint=?",
+                    "AND source=? AND video_id=? AND feedback_id=? AND revision=? AND finding_id=? AND fingerprint IN (?,?)",
                     Integer.class,tenant,user,goal,key.source().name(),video,key.feedback(),key.revision(),
-                    finding.toString(),row.fingerprint())!=1) {
+                    finding.toString(),row.fingerprint(),row.digest(e.viewerHash()))!=1) {
                 invalidate(key);
                 continue;
             }
@@ -247,7 +253,7 @@ public final class MysqlCompanionChecks {
         });
     }
 
-    private record Prior(long revision,String hash,boolean pending,boolean isolated) {}
+    private record Prior(long revision,String hash,boolean pending,boolean isolated,String viewer) {}
 
     private boolean ingest(Source source,String column,long after,List<Row> rows,Map<Key,CompanionClassifier.Item> pending,
                            Map<Key,CompanionClassifier.Item> isolated) {
@@ -255,9 +261,9 @@ public final class MysqlCompanionChecks {
         long end = rows.size()==100 ? rows.get(rows.size()-1).id() : Long.MAX_VALUE;
         Map<Long,Prior> existing = new HashMap<>();
         db.query("SELECT feedback_id,revision,fingerprint,batch_id IS NULL AND finding_id IS NULL "+
-                "AND (retry_after IS NULL OR retry_after<=UTC_TIMESTAMP(6)),retry_after IS NOT NULL FROM agent_companion_evidence"+
+                "AND (retry_after IS NULL OR retry_after<=UTC_TIMESTAMP(6)),retry_after IS NOT NULL,viewer_hash FROM agent_companion_evidence"+
                 SCOPE+"AND source=? AND video_id=? AND feedback_id>? AND feedback_id<=? FOR UPDATE",
-                r -> { existing.put(r.getLong(1),new Prior(r.getLong(2),r.getString(3),r.getBoolean(4),r.getBoolean(5))); },
+                r -> { existing.put(r.getLong(1),new Prior(r.getLong(2),r.getString(3),r.getBoolean(4),r.getBoolean(5),r.getString(6))); },
                 tenant,user,goal,source.name(),video,after,end);
         long last = after;
         boolean backlog = false;
@@ -266,13 +272,13 @@ public final class MysqlCompanionChecks {
             last = row.id();
             var prior = existing.remove(last);
             String hash = row.fingerprint();
-            boolean changed = prior==null || !hash.equals(prior.hash());
+            boolean changed = prior==null || !row.matches(prior.hash(),prior.viewer());
             long revision = prior==null ? 1 : prior.revision()+(changed?1:0);
             var key = new Key(source,video,last,revision);
-            if (changed) {
-                ledger.observe(key,row.viewer(),row.playbackMs());
-                db.update("UPDATE agent_companion_evidence SET fingerprint=?"+SCOPE+
-                        "AND source=? AND video_id=? AND feedback_id=?",hash,tenant,user,goal,source.name(),video,last);
+            if (changed) ledger.observe(key,row.viewer(),row.playbackMs());
+            if (changed || !hash.equals(prior.hash()) || !row.viewer().equals(prior.viewer())) {
+                db.update("UPDATE agent_companion_evidence SET fingerprint=?,viewer_hash=?"+SCOPE+
+                        "AND source=? AND video_id=? AND feedback_id=?",hash,row.viewer(),tenant,user,goal,source.name(),video,last);
             }
             if ((changed || prior.pending()) && !row.text().isBlank()) {
                 var queue = !changed && prior.isolated() ? isolated : pending;
