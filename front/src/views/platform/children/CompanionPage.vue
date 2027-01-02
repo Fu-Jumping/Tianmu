@@ -1,9 +1,9 @@
 <template>
   <AgentWorkspace companion creator @show-chat="openTab('feed')" :class="{ panel: settings || editing || tab === 'activity' }">
     <template #controls="{ newChat, busy: running }">
-      <button class="portrait" aria-label="Echo 工作动态" :aria-expanded="tab === 'activity'" @click="openTab(tab === 'activity' ? 'feed' : 'activity')">
+      <button class="portrait" aria-label="Echo 工作动态" :title="tab === 'activity' ? '返回发现' : '查看动态'" :aria-expanded="tab === 'activity'" @click="openTab(tab === 'activity' ? 'feed' : 'activity')">
         <span class="face"><img src="@/assets/companion.jpg" alt="" width="78" height="78"></span>
-        <strong>Echo<small v-if="running">正在处理…</small><small v-else-if="tab === 'activity'">返回发现</small></strong>
+        <strong>Echo<small v-if="running">正在处理…</small></strong>
       </button>
       <div class="head-tools">
         <button aria-label="新对话" title="新对话" :disabled="running" @click="newChat"><EditPen /></button>
@@ -42,7 +42,7 @@
       <h2 v-if="settings">关注的视频</h2>
       <el-button type="primary" @click="start">选择视频</el-button>
     </div>
-    <form v-if="editing" @submit.prevent="create">
+    <form class="panel-card" v-if="editing" @submit.prevent="create">
       <h2>想让我关注哪期视频？</h2>
       <label for="search-video">搜索我的视频</label>
       <input id="search-video" v-model="query" type="search" placeholder="按标题搜索" maxlength="120"
@@ -64,8 +64,8 @@
       </div>
     </form>
     <p v-if="busy" role="status">正在更新…</p>
-    <article v-for="g in settings && !editing ? goals : []" :key="g.id">
-      <div>
+    <article class="panel-card" v-for="g in settings && !editing ? goals : []" :key="g.id">
+      <div class="task-body">
         <h2>{{ g.title || '视频已不可用' }}</h2>
         <p>{{ g.state === 'ACTIVE' ? '关注至 ' + expiry(g.expiresUtc) : labels[g.state] }}</p>
         <CompanionSchedule v-if="g.state === 'ACTIVE'" :key="g.version" :goal="g" />
@@ -208,7 +208,7 @@ onBeforeUnmount(reset)
 .face {border-radius:50%;width:78px;height:78px;overflow:hidden;box-shadow:0 2px 11px #452e1714;z-index:1;}
 .portrait img {width:100%;height:100%;object-fit:cover;object-position:center top;transform:scale(1.34);transform-origin:50% 17%;}
 .portrait strong {font-size:14px;letter-spacing:-.2px;display:flex;flex-direction:column;border-radius:16px;margin-top:-8px;padding:10px 13px 6px;font-weight:600;}
-.portrait small {font-weight:400;font-size:11px;color:#62656b;}
+.portrait small {font-weight:400;font-size:15px;color:#62656b;}
 .dock {margin:9px auto 0;padding:3px;max-width:300px;}
 .dock button {flex:1;height:44px;gap:5px;font-size:14px;}
 .dock svg {width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;}
@@ -217,23 +217,27 @@ onBeforeUnmount(reset)
 .ideas button {padding:8px 12px;border-radius:18px;background:#eceef1;color:#141415;font-size:13px;}
 .companion {color:var(--workbench-ink);overflow-wrap:anywhere;line-height:1.55;margin:0 0 12px;}
 @media(max-height:720px){.face{height:52px;width:52px;}.dock button{height:39px;}}
-.task-heading,article,.actions {display:flex; align-items:center; gap:12px; flex-wrap:wrap;}
-article,.task-heading {justify-content:space-between;}
-.task-heading {margin-bottom:16px;}
-article {background:white;border:1px solid #eee;border-radius:20px;margin-bottom:12px;padding:18px;}
-
-h2 { margin:0; line-height:1.4; }
-h2 { font-size: 17px; }
-p { font-size: 14px; line-height: 1.7; color: #52627a; margin: 6px 0; }
-form, .empty { border-radius: 12px; background: #f5f8fc; padding: 20px; margin-bottom: 24px; }
-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
-select, input[type=search] { width: 100%; background: white; color: inherit; border: 1px solid #abb8ca; padding: 10px; border-radius: 6px; }
+.panel .companion {max-width:640px;margin:0 auto;width:100%;}
+.companion :deep(.panel-card) {background:white;border:1px solid #e6e8ec;border-radius:22px;box-shadow:0 3px 18px #171c2709;padding:22px 24px;box-sizing:border-box;margin-bottom:16px;}
+.task-heading,.actions {display:flex;align-items:center;gap:12px;flex-wrap:wrap;}
+.task-heading {justify-content:space-between;margin-bottom:18px;}
+.task-heading h2 {font-size:22px;}
+h2 {font-size:20px;font-weight:650;line-height:1.45;margin:0;}
+p {font-size:16px;line-height:1.6;color:var(--workbench-muted);margin:6px 0;}
+.task-body {margin-bottom:20px;}
+form {display:grid;grid-template-columns:minmax(0,1fr);gap:12px;font-size:16px;}
+select,input[type=search] {width:100%;box-sizing:border-box;background:var(--workbench-soft);color:inherit;font:inherit;border:1px solid transparent;padding:12px;border-radius:12px;}
+@media(max-width:520px){.companion :deep(.panel-card){padding:16px;}}
 [role=alert] { color: #a12b2b; }
 .actions .el-button { margin:0; }
-.companion :deep(.el-button) {border-radius:24px;}
-.companion :deep(.el-button--primary) {background:#0765d5;border-color:#0765d5;}
+.companion :deep(.el-button) {border-radius:24px;font-size:16px;height:42px;padding:0 20px;}
+.companion :deep(.el-button--primary) {background:#bceaff;border:0;color:#06496e;}
+.companion :deep(.el-button--primary:hover:not(:disabled)) {background:#a4e1ff;}
+.companion :deep(.el-button:disabled) {opacity:.55;}
+.actions .el-button:not(.el-button--primary) {background:var(--workbench-soft);color:inherit;border:none;}
+.actions .el-button--danger:not(.el-button--primary) {background:transparent;color:#ac3841;}
+.actions .el-button:not(.el-button--primary):hover {background:#e8ebef;}
 .empty {width:fit-content;border-radius:19px 19px 19px 5px;padding:11px 15px;background:#ebebee;color:inherit;font-size:16px;}
-form {background:white;border:1px solid var(--workbench-border);border-radius:22px;}
 @media (min-width:960px) {
   .head-tools {display:none;}
   .face {width:62px;height:62px;}

@@ -56,7 +56,11 @@ async function run() {
         if (pathname === '/api/agent/companion/goal') return route.fulfill({ json: checked ? {
           inboxEnabled: true, followupEnabled, followups: review ? { first: review.state } : previous && note ? { first: 'PREVIOUS' } : {},
           findings: { first: '环境变量的配置步骤不清楚' },
-          activity: [{ started: '2027-01-02 10:17:00', outcome: 'DONE', scanned: 5, pending: 0 }]
+          activity: [
+            { started: '2027-01-02 10:17:00', outcome: 'DONE', scanned: 5, pending: 0 },
+            { started: '2027-01-02 10:02:00', outcome: 'DONE', scanned: 2, pending: 0 },
+            { started: '2027-01-02 09:47:00', outcome: 'DONE', scanned: 8, pending: 0 }
+          ]
         } : { findings: {}, activity: [] } })
         if (pathname === '/api/agent/companion/goal/inbox') {
           expect(request.method()).toBe('POST')
@@ -179,6 +183,7 @@ async function run() {
       await expect(page.getByText(/检查状态未确认/)).toBeVisible()
       await button('刷新').click()
       await expect(page.getByText('新提醒')).toBeVisible()
+      await expect(page.locator('.feed article > small')).toHaveCount(0)
       await expect(page.getByText('02:05 附近')).toBeVisible()
       if (process.env.COMPANION_SHOTS) await page.screenshot({ path: path.join(process.env.COMPANION_SHOTS, 'home-' + width + '.png') })
       expect(unread).toBe(1)
@@ -247,6 +252,7 @@ async function run() {
       }
       await button('Echo 工作动态').click()
       await expect(page.getByText(/看过 5 条反馈/)).toBeVisible()
+      await expect(page.locator('.timeline li')).toHaveCount(3)
       await expect(page.locator('.timeline')).not.toContainText('待归类')
       await expect(page.locator('#assistant-message')).toBeHidden()
       await expect(page.getByText('那我应该在哪个位置补充说明，怎么说更清楚？')).toBeHidden()

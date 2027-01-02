@@ -47,7 +47,6 @@
         <button v-if="opened !== key" @click="expand(goal,id,key,item)">看原话</button>
         <button v-else @click="expand(goal,id,key,item)">收起</button>
       </div>
-      <small v-if="(key === first?.key || opened === key) && item.response === 'OPEN'">查证会把问题和最多 3 条原话发给 AI。</small>
       <div v-if="opened === key" class="quotes" aria-live="polite">
         <p v-if="item.note">修改项 · {{ item.note }}</p>
         <CompanionFollowup v-if="item.note && item.response === 'DONE' && (data.followupEnabled || (data.followups?.[id] && data.followups[id] !== 'PREVIOUS'))"
@@ -79,7 +78,7 @@
                   <option value="DANMAKU">起草作者弹幕</option>
                 </select>
                 <textarea v-if="action === 'NOTE'" v-model.trim="note" rows="2" maxlength="500" required aria-label="修改项" placeholder="下次要改什么？" />
-                <p v-else>我会另开对话核对，未经确认不会发布。</p>
+                <p v-else>我会另开对话，让 AI 核对问题和最多 3 条原话。未经确认不会发布。</p>
                 <el-button native-type="submit" type="primary" size="small" :loading="working" :disabled="action === 'NOTE' ? !note : chatting">
                   {{ action === 'NOTE' ? '保存修改项' : '进入助手' }}
                 </el-button>
@@ -97,7 +96,8 @@
         :title="entry.item.title" state="READY" @dismiss="dismissed.add(entry.key)" />
     </template>
     </template>
-    <h3 v-if="activity">工作动态 <small>正在关注 {{ goals.length }} 期视频</small></h3>
+    <h3 v-if="activity">工作动态</h3>
+    <div :class="{ 'panel-card': activity }">
     <div v-if="activity || (!collapsed && (!last || error || message))" class="tools">
       <select v-if="goals.length > 1" v-model="selected" aria-label="选择视频" :disabled="busy">
         <option v-for="g in goals" :key="g.id" :value="g.id">{{ g.title }}{{ goals.some(other => other.id !== g.id && other.title === g.title) ? " · " + g.video : "" }}</option>
@@ -115,6 +115,7 @@
         <span v-if="!['FAILED','RUNNING'].includes(item.outcome)">看过 {{ item.scanned }} 条反馈</span>
       </li>
     </ol>
+    </div>
   </section>
 </template>
 
@@ -308,8 +309,7 @@ article {background:var(--workbench-raised);border:1px solid #f0f0f1;border-radi
 .meta {display:flex;align-items:center;gap:6px;}
 .meta svg {width:22px;height:22px;stroke:#191a1d;stroke-width:1.7;fill:none;stroke-linejoin:round;stroke-linecap:round;flex:none;}
 .counts {display:flex;gap:10px;margin:0 0 4px;}
-.meta,small,.quiet,.tools,details,p {color:var(--workbench-muted);font-size:13px;}
-small {display:block;font-size:12px;margin-top:9px;line-height:1.5;}
+.meta,.quiet,.tools,details,p {color:var(--workbench-muted);font-size:13px;}
 b,a,[role=alert] {color:#075fc0;margin-right:9px;}
 .finding {display:block;text-align:left;font-size:16px;font-weight:600;padding:5px 0;overflow-wrap:anywhere;max-width:100%;}
 .lead .finding {font-size:17px;}
@@ -318,14 +318,24 @@ blockquote {background:var(--workbench-soft);border-radius:15px;padding:13px 15p
 .actions button {background:var(--workbench-soft);border-radius:22px;flex:1;font-size:15px;font-weight:500;padding:7px;}
 .actions .primary {order:1;background:linear-gradient(110deg,#0065d6,#4252e8);color:white;}
 .actions button:focus-visible,.options summary:focus-visible {outline:2px solid #0065d6;outline-offset:2px;}
-h3 {font-size:18px;margin:0;}
-h3 small {display:inline;margin-left:8px;font-weight:400;}
-.timeline {list-style:none;margin:20px 10px;padding:0;}
-.timeline li {position:relative;display:grid;gap:4px;padding:0 0 20px 20px;border-left:1px solid #dce0e5;}
-.timeline li:last-child {border-color:transparent;}
-.timeline li::before {content:"";position:absolute;left:-5px;top:5px;width:9px;height:9px;border-radius:50%;background:#959ca7;}
-.timeline li:first-child::before {background:#0969dd;}
-.timeline time,.timeline span {color:var(--workbench-muted);font-size:13px;}
+h3 {font-size:22px;font-weight:650;line-height:42px;margin:0 0 18px;}
+.panel-card .tools {margin:0;font-size:17px;color:var(--workbench-ink);font-weight:600;}
+.panel-card .tools select {padding:9px 12px;background:var(--workbench-soft);border-radius:12px;max-width:70%;}
+.panel-card .tools button {border-radius:24px;background:#bceaff;color:#06496e;font-size:16px;padding:9px 20px;}
+.panel-card .tools button:hover:not(:disabled) {background:#a4e1ff;}
+.panel-card p {font-size:16px;margin:18px 0 0;}
+.timeline {list-style:none;margin:20px 0 0;padding:22px 0 0 6px;border-top:1px solid #e6e8ec;}
+.timeline li {position:relative;display:grid;gap:5px 16px;font-size:17px;padding:0 0 24px 18px;border-left:1px solid #dce0e5;}
+.timeline li:last-child {border-color:transparent;padding-bottom:0;}
+.timeline li::before {content:"";position:absolute;left:-5px;top:8px;width:9px;height:9px;border-radius:50%;background:#959ca7;}
+.timeline li:first-child::before {background:#0098db;}
+.timeline time,.timeline span {color:var(--workbench-muted);font-size:15px;}
+@media(min-width:960px) {
+  .timeline li {grid-template-columns:1fr auto;}
+  .timeline strong {font-weight:600;}
+  .timeline time {grid-column:2;grid-row:1;}
+  .timeline span {grid-column:1;}
+}
 .tools {margin:16px 0 4px;flex-wrap:wrap;}
 .tools select {border:0;background:transparent;width:auto;max-width:65%;padding:5px;}
 summary {cursor:pointer;padding:6px 0;}
@@ -338,11 +348,10 @@ textarea,form select {display:block;padding:8px;border:1px solid var(--workbench
   .bar,article {max-width:640px;}
   .bar h2 {background:none;color:var(--workbench-muted);padding:4px 0;}
   article {box-sizing:border-box;padding:20px 24px 22px;margin:12px 0;border-color:#e6e8ec;}
-  .meta,.quiet,.summary,.counts,article > small,.options {font-size:15px;}
+  .meta,.quiet,.summary,.counts,.options {font-size:15px;}
   .meta {gap:10px;}
   .meta b {margin-right:4px;white-space:nowrap;}
   .finding,.lead .finding {font-size:20px;font-weight:650;line-height:1.45;padding:10px 0 6px;}
-  article > small {margin-top:14px;}
   blockquote {font-size:16px;margin:14px 0;padding:14px 16px;line-height:1.6;}
   blockquote a {text-decoration:underline;text-underline-offset:3px;}
   .actions button {flex:none;padding:9px 20px;font-size:16px;}

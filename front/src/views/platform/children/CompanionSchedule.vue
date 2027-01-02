@@ -44,8 +44,14 @@ onBeforeUnmount(() => abort.abort())
 </script>
 
 <style scoped>
-.schedule { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:12px; font-size:14px; }
-.schedule span { color:#52627a; }
-label { cursor:pointer; }
-input { vertical-align:middle; }
+.schedule {display:grid;gap:6px;margin-top:18px;background:var(--workbench-soft);padding:15px 18px;border-radius:15px;font-size:16px;}
+.schedule span {color:var(--workbench-muted);}
+label {display:flex;align-items:center;justify-content:space-between;cursor:pointer;font-weight:600;}
+input {order:1;appearance:none;width:42px;height:24px;padding:3px;border-radius:20px;background:#81858b;cursor:pointer;margin:0;}
+input::before {content:"";display:block;width:18px;height:18px;border-radius:50%;background:white;}
+input:checked {background:#0089cc;}
+input:checked::before {transform:translateX(18px);}
+input:disabled {opacity:.5;cursor:wait;}
+input:focus-visible {outline:2px solid #075fc0;outline-offset:3px;}
+@media(forced-colors:active){input {appearance:auto;}input::before {display:none;}}
 </style>
