@@ -6,6 +6,9 @@ import com.tianmu.agent.runtime.RunState;
 import java.util.*;
 
 public interface RunRepository extends ResourceScopeStore {
+    default UUID mainSession(AccessScope owner) {
+        throw new com.tianmu.agent.core.AgentException("STORAGE_REQUIRED", "Main session unavailable");
+    }
     record Created(RunState run, boolean fresh) {}
     default Created create(String message, AccessScope owner, UUID sessionId, String idempotencyKey, UUID replyToRunId) {
         return create(message, owner, sessionId, idempotencyKey, replyToRunId, null);

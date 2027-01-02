@@ -19,6 +19,14 @@ public final class MemoryRunRepository implements RunRepository, ReportStore, Co
     @org.springframework.beans.factory.annotation.Autowired(required=false) private com.tianmu.agent.config.ExecutionPolicyFactory policyFactory;
     private volatile Clock businessClock;
     public void businessClock(Clock value){businessClock=Objects.requireNonNull(value);}
+    private record Account(String tenant, String user) {}
+    private final Map<Account, UUID> mainSessions = new HashMap<>();
+    @Override public synchronized UUID mainSession(AccessScope owner) {
+        return mainSessions.computeIfAbsent(new Account(owner.tenantId(), owner.userId()), ignored -> UUID.randomUUID());
+    }
+    private boolean isMain(UUID session, AccessScope owner) {
+        return session.equals(mainSessions.get(new Account(owner.tenantId(), owner.userId())));
+    }
     private final Map<UUID, RunState> runs = new HashMap<>();
     private final Map<String, UUID> keys = new HashMap<>();
     private final Map<UUID, RequestContext> contexts = new HashMap<>();
@@ -49,7 +57,7 @@ public final class MemoryRunRepository implements RunRepository, ReportStore, Co
         if (reply != null && session == null) throw new AgentException("INVALID_REQUEST", "sessionId is required with replyToRunId");
         if (session != null) {
             UUID requested = session;
-            if (runs.values().stream().noneMatch(r -> r.sessionId.equals(requested) && r.owner.tenantId().equals(owner.tenantId()) && r.owner.userId().equals(owner.userId())))
+            if (!isMain(requested,owner) && runs.values().stream().noneMatch(r -> r.sessionId.equals(requested) && r.owner.tenantId().equals(owner.tenantId()) && r.owner.userId().equals(owner.userId())))
                 throw new AgentException("SESSION_NOT_FOUND", "Session not found");
         } else session = UUID.randomUUID();
         RequestContext executionContext=context;
@@ -153,7 +161,7 @@ public final class MemoryRunRepository implements RunRepository, ReportStore, Co
     }
     @Override public synchronized List<MemoryTypes.Message> messages(UUID session, AccessScope owner, long before) {
         if (before < 1) throw new AgentException("INVALID_CURSOR","Invalid history cursor");
-        if (runs.values().stream().noneMatch(r -> r.sessionId.equals(session) && r.owner.tenantId().equals(owner.tenantId()) && r.owner.userId().equals(owner.userId())))
+        if (!isMain(session,owner) && runs.values().stream().noneMatch(r -> r.sessionId.equals(session) && r.owner.tenantId().equals(owner.tenantId()) && r.owner.userId().equals(owner.userId())))
             throw new AgentException("SESSION_NOT_FOUND","Session not found");
         var all = history(session,owner,Long.MAX_VALUE).stream().filter(m -> m.sequence()<before).toList();
         return all.subList(Math.max(0,all.size()-MESSAGE_PAGE_SIZE),all.size());

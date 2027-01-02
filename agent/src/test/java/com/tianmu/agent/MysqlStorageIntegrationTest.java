@@ -27,6 +27,32 @@ import static org.mockito.Mockito.*;
 /** Opt-in real MySQL/Redis integration. Refuses URLs outside a database ending in _it. */
 @EnabledIfEnvironmentVariable(named="AGENT_STORAGE_IT", matches="true")
 class MysqlStorageIntegrationTest {
+    @Test void mainSessionIsUniqueAndReplacedAfterExpiryOrDeletion() throws Exception {
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(4);
+        UUID main;
+        try {
+            var start = new java.util.concurrent.CyclicBarrier(4);
+            var calls = java.util.stream.IntStream.range(0,4).mapToObj(i -> pool.submit(() -> {
+                start.await();
+                return repository.mainSession(owner);
+            })).toList();
+            main = calls.get(0).get();
+            for (var call : calls) assertEquals(main,call.get());
+        } finally { pool.shutdownNow(); }
+        sessions.add(main);
+        assertEquals(main,repository.mainSession(owner));
+        assertNotEquals(main,create("专题").sessionId);
+        assertTrue(repository.messages(main,owner,Long.MAX_VALUE).isEmpty());
+        db.update("UPDATE agent_session SET expires_at=UTC_TIMESTAMP(6) WHERE session_id=?",main.toString());
+        var replacement = repository.mainSession(owner);
+        assertNotEquals(main,replacement);
+        repository.deleteSession(replacement,owner);
+        var current = repository.mainSession(owner);
+        sessions.add(current);
+        assertNotEquals(replacement,current);
+        assertEquals(current,repository.mainSession(owner));
+    }
+
     @Test void companionFollowupUsesOneClassificationAndMatchedWindows() throws Exception {
         var goal = new MysqlCompanionSchedule.Goal(UUID.randomUUID(),1,1001,owner.tenantId(),owner.userId());
         var next = new MysqlCompanionSchedule.Goal(UUID.randomUUID(),1,1002,owner.tenantId(),owner.userId());
