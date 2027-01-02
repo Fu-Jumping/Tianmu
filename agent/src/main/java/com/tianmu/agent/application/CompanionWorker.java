@@ -19,7 +19,7 @@ public final class CompanionWorker {
     private static final Logger log = LoggerFactory.getLogger(CompanionWorker.class);
     private final CompanionCheckService service;
     private final CancellationToken stop = new CancellationToken();
-    private final ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor(task -> {
+    private final ScheduledExecutorService executor = Executors.newScheduledThreadPool(2,task -> {
         Thread thread = new Thread(task,"companion-worker");
         thread.setDaemon(true);
         return thread;
@@ -29,10 +29,15 @@ public final class CompanionWorker {
 
     @EventListener(ApplicationReadyEvent.class)
     public void start() {
+        schedule("check", () -> service.poll(stop));
+        schedule("follow-up", () -> service.pollFollowups(stop));
+    }
+
+    private void schedule(String kind,Runnable poll) {
         executor.scheduleWithFixedDelay(() -> {
-            try { service.poll(stop); }
+            try { poll.run(); }
             catch (RuntimeException error) {
-                if (!stop.cancelled()) log.warn("Companion check interrupted: {}",error.getClass().getSimpleName());
+                if (!stop.cancelled()) log.warn("Companion {} interrupted: {}",kind,error.getClass().getSimpleName());
             }
         },0,10,TimeUnit.SECONDS);
     }
