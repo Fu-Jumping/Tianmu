@@ -50,8 +50,9 @@ public record CompanionCheckController(CompanionCheckService service) {
     @PostMapping("/inbox/{finding}/runs")
     public Map<String,UUID> handle(@PathVariable UUID id,@PathVariable UUID finding,@RequestParam long version,
                                   @RequestParam CompanionCheckService.Action action,@RequestParam UUID request,
+                                  @RequestBody(required=false) CompanionCheckService.Reply reply,
                                   @RequestHeader("Authorization") String auth) {
-        return Map.of("runId",service.handle(id,version,auth,finding,action,request));
+        return Map.of("runId",service.handle(id,version,auth,finding,action,request,reply));
     }
 
     @PostMapping("/inbox/{finding}/followup")

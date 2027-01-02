@@ -295,13 +295,29 @@ class MysqlStorageIntegrationTest {
             when(identity.forCreate(eq("creator"),eq(run.message),isNull(),any(),eq(topic))).thenReturn(owner);
             when(runs.create(eq(run.message),eq(owner),eq(topic),eq("finding:"+request),isNull(),
                     argThat(ctx -> ctx.viewerInput().quotes().equals(List.of("评论：low volume"))),isNull())).thenReturn(run);
-            assertEquals(run.id,api.handle(goal,finding,1,action,request,"Bearer creator").get("runId"));
+            assertEquals(run.id,api.handle(goal,finding,1,action,request,null,"Bearer creator").get("runId"));
+            db.update("""
+                    INSERT INTO agent_companion_delivery(tenant_id,owner_user_id,goal_id,goal_version,finding_id,
+                        sequence_no,comments,danmaku,state,sent_at) VALUES(?,?,?,1,?,77,1,0,'READ',UTC_TIMESTAMP())
+                    """,owner.tenantId(),owner.userId(),goal.toString(),finding.toString());
+            var check = com.tianmu.agent.application.CompanionCheckService.Action.CHECK;
+            var reply = new com.tianmu.agent.application.CompanionCheckService.Reply(topic,77,"怎么改？");
+            var follow = new RunState(owner,check.message(1001)+"\n创作者追问：怎么改？");
+            when(identity.forCreate(eq("creator"),eq(follow.message),isNull(),any(),eq(topic))).thenReturn(owner);
+            when(runs.create(eq(follow.message),eq(owner),eq(topic),anyString(),isNull(),
+                    argThat(ctx -> ctx.videoId().equals("1001") && ctx.viewerInput().quotes().equals(List.of("评论：low volume"))),isNull())).thenReturn(follow);
+            for (var invalid : List.of(
+                    new com.tianmu.agent.application.CompanionCheckService.Reply(topic,78,"怎么改？"),
+                    new com.tianmu.agent.application.CompanionCheckService.Reply(UUID.randomUUID(),77,"怎么改？"),
+                    new com.tianmu.agent.application.CompanionCheckService.Reply(topic,77,"视频1002怎么改？")))
+                assertThrows(AgentException.class,()->api.handle(goal,finding,1,check,UUID.randomUUID(),invalid,"Bearer creator"));
+            assertEquals(follow.id,api.handle(goal,finding,1,check,UUID.randomUUID(),reply,"Bearer creator").get("runId"));
             api.note(goal,finding,1,"Bearer creator",new com.tianmu.agent.api.CompanionCheckController.Note("fix audio"));
             assertTrue(mapper.valueToTree(api.inbox(goal,1,"Bearer creator")).toString().contains("fix audio"));
             api.respond(goal,finding,1,"OPEN",0,"Bearer creator");
             available.set(false);
-            assertThrows(AgentException.class,()->api.handle(goal,finding,1,action,request,"Bearer creator"));
-            verify(runs,times(1)).create(any(),any(),any(),any(),any(),any(),any());
+            assertThrows(AgentException.class,()->api.handle(goal,finding,1,action,request,null,"Bearer creator"));
+            verify(runs,times(2)).create(any(),any(),any(),any(),any(),any(),any());
             var stopped = new CancellationToken();
             stopped.cancel(StopReason.SHUTDOWN);
             assertThrows(AgentException.class,()->app.poll(stopped));
