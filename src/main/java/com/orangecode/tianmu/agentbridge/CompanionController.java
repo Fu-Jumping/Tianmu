@@ -44,21 +44,28 @@ public class CompanionController {
     @GetMapping("/creator/companion")
     public List<Goal> list() {
         return db.query("""
-                SELECT g.goal_id,g.video_id,v.title,g.version,g.expires_at,
-                    CASE WHEN g.state='REVOKED' THEN g.state WHEN g.expires_at<=UTC_TIMESTAMP(6) THEN 'EXPIRED'
+                SELECT g.goal_id,g.video_id,v.title,g.version,LEAST(g.expires_at,COALESCE(a.expires_at,g.expires_at)),
+                    CASE WHEN g.state='REVOKED' OR a.revoked THEN 'REVOKED'
+                    WHEN a.grant_id IS NULL OR o.revision<>g.version OR o.state<>g.state OR a.consent_version<>'feedback-deepseek-v1' THEN 'UNAVAILABLE'
+                    WHEN LEAST(g.expires_at,a.expires_at)<=UTC_TIMESTAMP(6) THEN 'EXPIRED'
                     WHEN v.video_id IS NULL THEN 'UNAVAILABLE' ELSE g.state END effective
-                FROM companion_goal g LEFT JOIN video v ON v.video_id=g.video_id AND v.user_id=g.owner_id AND v.is_delete=0
+                FROM companion_goal g
+                LEFT JOIN companion_objective o ON o.watch_id=g.goal_id
+                LEFT JOIN companion_grant a ON a.watch_id=o.watch_id AND a.grant_id=o.current_grant_id
+                LEFT JOIN video v ON v.video_id=g.video_id AND v.user_id=g.owner_id AND v.is_delete=0
                 WHERE g.tenant_id=? AND g.owner_id=? ORDER BY g.created_at DESC
                 """, (r,i) -> new Goal(UUID.fromString(r.getString(1)),r.getString(2),r.getString(3),r.getString(6),
                 r.getLong(4),r.getString(5)), config.tenantId(), user.requireUserId());
     }
 
     @PostMapping("/creator/companion")
+    @Transactional
     public UUID create(@RequestBody Create request) {
         return create(UUID.randomUUID(),request);
     }
 
     @PostMapping("/creator/companion/{id}/create")
+    @Transactional
     public UUID create(@PathVariable UUID id,@RequestBody Create request) {
         long owner = user.requireUserId();
         if (!request.consent() || request.video() <= 0) throw new BridgeException("CONSENT_REQUIRED",400);
@@ -72,20 +79,39 @@ public class CompanionController {
             if (db.queryForList("""
                     SELECT goal_id FROM companion_goal WHERE goal_id=? AND tenant_id=? AND owner_id=? AND video_id=?
                     """,id.toString(),config.tenantId(),owner,request.video()).isEmpty()) throw missing();
+            return id;
         }
+        String grant = UUID.randomUUID().toString();
+        if (db.update("""
+                INSERT INTO companion_grant(watch_id,grant_id,consent_version,expires_at,revoked)
+                SELECT goal_id,?,'feedback-deepseek-v1',expires_at,false
+                FROM companion_goal WHERE goal_id=? AND tenant_id=? AND owner_id=?
+                """,grant,id.toString(),config.tenantId(),owner)!=1) throw missing();
+        db.update("""
+                INSERT INTO companion_objective(objective_id,watch_id,revision,state,current_grant_id)
+                VALUES (?,?,1,'ACTIVE',?)
+                """,UUID.randomUUID().toString(),id.toString(),grant);
         return id;
     }
 
     @PostMapping("/creator/companion/{id}")
+    @Transactional
     public void change(@PathVariable UUID id, @RequestBody Change change) {
         if (!Set.of("ACTIVE","PAUSED","REVOKED").contains(Objects.toString(change.state(),"")))
             throw new BridgeException("INVALID_STATE",400);
-        if (db.update("""
-                UPDATE companion_goal SET state=?,version=version+1
-                WHERE tenant_id=? AND owner_id=? AND goal_id=? AND version=? AND state<>'REVOKED'
-                AND state<>? AND (?='REVOKED' OR expires_at>UTC_TIMESTAMP(6))
-                """,change.state(),config.tenantId(),user.requireUserId(),id.toString(),change.version(),
-                change.state(),change.state()) != 1) throw missing();
+        boolean revoke = change.state().equals("REVOKED");
+        int updated = db.update("""
+                UPDATE companion_goal g
+                JOIN companion_objective o ON o.watch_id=g.goal_id
+                JOIN companion_grant a ON a.watch_id=o.watch_id AND a.grant_id=o.current_grant_id
+                SET g.state=?,g.version=g.version+1,o.state=?,o.revision=o.revision+1,
+                    a.revoked=?,a.version=a.version+?
+                WHERE g.tenant_id=? AND g.owner_id=? AND g.goal_id=? AND g.version=? AND o.revision=g.version
+                AND g.state=o.state AND g.state<>'REVOKED' AND NOT a.revoked AND g.state<>?
+                AND (? OR LEAST(g.expires_at,a.expires_at)>UTC_TIMESTAMP(6))
+                """,change.state(),revoke ? "ARCHIVED" : change.state(),revoke,revoke ? 1 : 0,
+                config.tenantId(),user.requireUserId(),id.toString(),change.version(),change.state(),revoke);
+        if (updated==0) throw missing();
     }
 
     @PostMapping("/internal/agent/companion/page")
@@ -107,7 +133,9 @@ public class CompanionController {
         if (window.hours()<0 || window.hours()>168 || window.offsetMs()<0 || window.offsetMs()>Duration.ofDays(30).toMillis())
             throw new BridgeException("INVALID_WINDOW",400);
         var dates = db.query("""
-                SELECT v.create_time,g.expires_at FROM video v JOIN companion_goal g ON v.video_id=g.video_id
+                SELECT v.create_time,LEAST(g.expires_at,a.expires_at) FROM video v JOIN companion_goal g ON v.video_id=g.video_id
+                JOIN companion_objective o ON o.watch_id=g.goal_id
+                JOIN companion_grant a ON a.watch_id=o.watch_id AND a.grant_id=o.current_grant_id
                 WHERE v.video_id=? AND v.status=2 AND g.goal_id=? AND g.tenant_id=?
                 """,(r,i) -> {
             var zone = storageZone(r.getMetaData().getColumnTypeName(1));
@@ -139,6 +167,9 @@ public class CompanionController {
             throw new BridgeException("INVALID_PAGE",400);
         var videos = db.query("""
                 SELECT g.video_id,g.owner_id,u.state,v.duration FROM companion_goal g
+                JOIN companion_objective o ON o.watch_id=g.goal_id AND o.revision=g.version AND o.state='ACTIVE'
+                JOIN companion_grant a ON a.watch_id=o.watch_id AND a.grant_id=o.current_grant_id
+                    AND NOT a.revoked AND a.expires_at>UTC_TIMESTAMP(6) AND a.consent_version='feedback-deepseek-v1'
                 JOIN video v ON v.video_id=g.video_id AND v.user_id=g.owner_id AND v.is_delete=0
                 JOIN user u ON u.user_id=g.owner_id AND u.is_delete=0
                 WHERE g.tenant_id=? AND g.goal_id=? AND g.version=? AND g.state='ACTIVE'

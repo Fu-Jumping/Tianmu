@@ -4,7 +4,17 @@
 
 #119 提供授权管理和受限读取，#120 接入手动检查，#121 增加可选的离线检查。#124 增加可选站内待办与提醒。各功能默认关闭。每个目标固定一条创作者自己的视频，只读评论、同视频父评论及弹幕，期限为 30 天。新增视频要单独授权。当前授权文案限定 DeepSeek，切换服务商前须重新取得同意。
 
-业务服务须先启用现有 Agent bridge，再配置 COMPANION_ENABLED=true 和独立随机生成的 COMPANION_READ_TOKEN（至少 32 个字符）。另在业务服务设置独立随机生成的 COMPANION_VIEWER_KEY（至少 32 个字符），仅用于按关注关系和来源生成匿名观众编号。它必须与读取令牌不同，不下发给 Agent。令牌仅供服务器使用，禁止复用登录凭据、发布令牌或写入前端构建。前端构建开关为 VUE_APP_COMPANION=true，Pages 不提供此入口。新库使用 deploy/site/business-schema.sql，存量库运行 deploy/site/migrations/20270102_companion_goal.sql。回滚时关闭前后端开关并保留表，已有授权仍按原时间到期，重新启用前核对是否需要撤销。
+业务服务须先启用现有 Agent bridge，再配置 COMPANION_ENABLED=true 和独立随机生成的 COMPANION_READ_TOKEN（至少 32 个字符）。另在业务服务设置独立随机生成的 COMPANION_VIEWER_KEY（至少 32 个字符），仅用于按关注关系和来源生成匿名观众编号。它必须与读取令牌不同，不下发给 Agent。令牌仅供服务器使用，禁止复用登录凭据、发布令牌或写入前端构建。前端构建开关为 VUE_APP_COMPANION=true，Pages 不提供此入口。新库使用 deploy/site/business-schema.sql，存量库先确保已执行 deploy/site/migrations/20270102_companion_goal.sql，再按下节升级。回滚时关闭前后端开关并保留表，已有授权仍按原时间到期，重新启用前核对是否需要撤销。
+
+## 单视频目标与授权升级（#119 第一阶段）
+
+1. 备份业务库，关闭搭档入口和 Worker，等待在途检查结束，停止旧实例写入。在已有 companion_goal 的库执行 [拆分脚本](../deploy/site/migrations/20270102_companion_split.sql)。新库直接使用完整初始化脚本。不要混跑新旧写入端。
+2. 每条旧记录保留原编号作为 watch_id。companion_objective 保存独立编号、目标文本、修订号和当前授权指针，单视频阶段 watch_id 唯一。旧数据目标文本留空，沿用通用观察。companion_grant 的 feedback-deepseek-v1 仅对应原有评论、父评论和弹幕的只读反馈分析同意。仅在确认历史同意范围一致时迁移，不能据此新增用途、服务商或视频。
+3. 切换前按 watch_id 核对每条旧记录恰好关联一个目标和当前授权，期限相同，撤销对应 ARCHIVED 和 revoked，版本一致。重复运行不会覆盖已有映射。核对失败保持关闭。滚动升级期间禁止旧实例恢复读取。
+4. 业务服务同事务维护旧行与新表。暂停和恢复只推进目标修订号及兼容版本，撤销另递增授权版本。读取要求新旧两侧均有效。接口 id 仍是关注编号。此次不开放换权、编辑目标或多视频，也未切换 Agent 侧快照。
+5. 回退先停止读写，保留新表及授权历史。若新侧已撤销、到期更早或映射不明，禁止直接恢复旧读取。先将限制同步至旧行并核对，无法核实时保持功能关闭。重新切换前核对停用期间变动，不能通过重跑脚本恢复授权。
+
+## 登录与内部读取
 
 登录用户通过 GET /creator/companion 查看自己的目标，POST 同一路径提交 video 与 consent，POST /creator/companion/{id} 提交 version 和 state。状态变更递增版本，撤销不可逆。业务服务持有权威记录，Agent 仅应保存引用和版本。
 
