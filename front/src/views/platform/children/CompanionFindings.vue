@@ -335,22 +335,20 @@ summary {cursor:pointer;padding:6px 0;}
 textarea,form select {display:block;padding:8px;border:1px solid var(--workbench-border);background:var(--workbench-raised);border-radius:8px;margin:12px 0;width:100%;box-sizing:border-box;}
 @media(max-width:520px){article{padding:12px 15px;}.lead .finding{font-size:17px;}}
 @media (min-width:960px) {
-  .bar,article {max-width:88%;}
-  .bar h2 {background:none;font-size:14px;color:var(--workbench-muted);padding:4px 0;}
-  article {width:fit-content;min-width:min(440px,88%);box-sizing:border-box;padding:18px 24px 20px;margin:12px 0;background:#f5f6f8;border-radius:26px;box-shadow:none;border:0;}
-  .meta svg {display:none;}
-  .meta b::before {content:"";display:inline-block;width:10px;height:10px;border-radius:50%;background:#e6aa28;margin-right:7px;}
-  .meta {gap:12px;font-size:14px;}
-  .meta b {font-weight:500;color:#526271;margin:0;}
-  .lead .finding {font-size:17px;font-weight:500;padding:10px 0 6px;}
-  article > small {margin-top:14px;font-size:13px;}
-  blockquote {background:transparent;margin:4px 0;padding:0;line-height:1.7;}
+  .bar,article {max-width:640px;}
+  .bar h2 {background:none;color:var(--workbench-muted);padding:4px 0;}
+  article {box-sizing:border-box;padding:20px 24px 22px;margin:12px 0;border-color:#e6e8ec;}
+  .meta,.quiet,.summary,.counts,article > small,.options {font-size:15px;}
+  .meta {gap:10px;}
+  .meta b {margin-right:4px;white-space:nowrap;}
+  .finding,.lead .finding {font-size:20px;font-weight:650;line-height:1.45;padding:10px 0 6px;}
+  article > small {margin-top:14px;}
+  blockquote {font-size:16px;margin:14px 0;padding:14px 16px;line-height:1.6;}
   blockquote a {text-decoration:underline;text-underline-offset:3px;}
-  .actions button {flex:none;background:white;padding:8px 20px;font-size:14px;}
+  .actions button {flex:none;padding:9px 20px;font-size:16px;}
   .actions .primary {background:#bceaff;color:#06496e;}
   .actions .primary:hover {background:#a4e1ff;}
   .actions button:not(.primary):hover {background:#e8ebef;}
   .actions {gap:12px;margin-top:20px;}
-  article:has(.quotes) {width:100%;}
 }
 </style>
