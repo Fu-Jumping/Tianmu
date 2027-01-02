@@ -70,15 +70,46 @@ def replay(rows):
     return todos, decisions
 
 
+def recommendation(window, rows, first_seen, labels, supported, unanswered, adopted):
+    require(isinstance(window, dict) and window.keys() == {
+        "start", "end", "consented", "silent", "fabricated", "unauthorized"})
+    for flag in ("consented", "silent", "fabricated", "unauthorized"):
+        require(type(window[flag]) is bool)
+    if not window["consented"] or not window["silent"] or window["fabricated"] or window["unauthorized"]:
+        return "stop"
+    require(isinstance(window["start"], str) and isinstance(window["end"], str))
+    start, end = (datetime.fromisoformat(window[key]) for key in ("start", "end"))
+    require(start.tzinfo and end.tzinfo and start < end <= datetime.now(timezone.utc))
+    require(all(start <= datetime.fromisoformat(row["at"]) < end for row in rows))
+    if end - start < timedelta(days=14):
+        return "incomplete"
+    require(end - start == timedelta(days=14))
+    for label in labels:
+        if label["result"] == "week1":
+            require(first_seen[label["finding"]] < start + timedelta(days=7))
+    count = len(first_seen)
+    if count < 10 or unanswered * 2 > count:
+        return "insufficient"
+    if supported * 5 < count * 4:
+        return "revisit_116"
+    if not sum(adopted):
+        return "interview"
+    return "manual_review" if all(adopted) else "inconsistent_adoption"
+
+
 def trial(rows, review):
     _, actions = replay(rows)
-    candidates = {row["finding"] for row, action in zip(rows, actions) if action == "would_notify"}
-    require(isinstance(review, dict) and review.keys() == {"cost_micros", "labels"})
+    candidates = {}
+    for row, action in zip(rows, actions):
+        if action == "would_notify":
+            candidates.setdefault(row["finding"], datetime.fromisoformat(row["at"]))
+    require(isinstance(review, dict) and set(review) in (
+        {"cost_micros", "labels"}, {"cost_micros", "labels", "window"}))
     cost, labels = review["cost_micros"], review["labels"]
     require(type(cost) is int and cost >= 0 and isinstance(labels, list))
     outcomes = Counter()
     adopted = [0, 0]
-    remaining = candidates.copy()
+    remaining = set(candidates)
     for label in labels:
         require(isinstance(label, dict) and label.keys() == {"finding", "result"})
         key, result = label["finding"], label["result"]
@@ -89,7 +120,13 @@ def trial(rows, review):
         if result in ("week1", "week2"):
             adopted[int(result[-1]) - 1] += 1
     require(not remaining)
+    supported = sum(adopted) + outcomes["declined"]
+    decision = "unverified"
+    if "window" in review:
+        decision = recommendation(review["window"], rows, candidates, labels, supported, outcomes["unanswered"], adopted)
     return dict(candidates=len(candidates), outcomes=outcomes, weekly_adopted=adopted,
+                supported=supported, supported_rate=supported / len(candidates) if candidates else None,
+                recommendation=decision,
                 cost_micros=cost, cost_per_adoption_micros=cost / sum(adopted) if sum(adopted) else None)
 
 
