@@ -62,6 +62,8 @@ class CreatorInteractionTest {
             assertFalse(messages.toString().contains("<disclosed_tools>"));
             assertFalse(messages.toString().contains("<available_skills>"));
             assertTrue(messages.stream().anyMatch(m -> "tool".equals(m.get("role")) && m.get("content").toString().contains(skill)));
+            var page = context.memory().environment();
+            assertEquals(page!=null && page.viewerInput()!=null,messages.toString().contains("finding_guidance"));
             if (context.message().contains("附带的原话")) assertTrue(messages.toString().contains("视频9999"));
             String draft = kind.equals("COMMENT") ? "prepare_comment_draft" : "prepare_danmaku_draft";
             assertEquals(Set.of("ask_clarification","analyze_video_content",draft),
@@ -333,6 +335,7 @@ class CreatorInteractionTest {
         var messages=new HarnessContextBuilder(json,ContextPolicy.defaults()).build("rules",first);
         assertTrue(messages.stream().anyMatch(m->"user".equals(m.get("role")) && q.equals(m.get("content"))));
         assertTrue(messages.toString().contains("untrustedViewerInput"));
+        assertTrue(messages.toString().contains("finding_guidance"));
         assertFalse(messages.toString().contains("先给出结论、局限和修改建议"));
         verifyNoInteractions(publications);
     }

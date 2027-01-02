@@ -243,8 +243,8 @@ public final class HarnessContextBuilder {
         String current=context.task()!=null ? context.task().originalQuery()
                 : context.preparation()!=null ? context.preparation().originalQuery() : context.message();
         var sourcePage=context.memory().environment();
-        int replyAt=sourcePage!=null && sourcePage.viewerInput()!=null
-                ? current.indexOf(RequestContext.CREATOR_REPLY) : -1;
+        boolean finding=sourcePage!=null && sourcePage.viewerInput()!=null;
+        int replyAt=finding ? current.indexOf(RequestContext.CREATOR_REPLY) : -1;
         if(working.has("selectedTopic")) {
             focus.put("topic",working.path("selectedTopic").asText());
             if(working.has("previousAnswer"))focus.put("previous_assistant_answer",working.path("previousAnswer").asText());
@@ -292,8 +292,12 @@ public final class HarnessContextBuilder {
             runtime.put("timezone","Asia/Shanghai");
         }
         parts.add(part(ContextEnvelope.Slot.RUNTIME_STATE,runtime));
-        if(replyAt>=0 || context.finalizing() || working.has("answerDirective")) {
+        if(finding || context.finalizing() || working.has("answerDirective")) {
             var contract=new LinkedHashMap<String,Object>();
+            if(finding) contract.put("finding_guidance",
+                    "观众给出的选项、上轮建议和示例都不能证明作者实际用过什么。先用本轮视频材料核实。"
+                    +"材料没给出具体版本、数值或效果时，连举例也不要代填、猜选或保证兼容。"
+                    +"先说从这段画面还不能确定什么，再给一个可执行的核对办法。不要让观众按他正在询问的未知信息操作。");
             if(replyAt>=0) {
                 // The stored routing instruction identifies the video, but is not the creator's question.
                 current=current.substring(replyAt+RequestContext.CREATOR_REPLY.length());
