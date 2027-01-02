@@ -255,7 +255,7 @@ public final class CompanionCheckService {
                     com.tianmu.agent.core.DanmakuTarget.matcher(question).results()
                         .anyMatch(m -> !page.videoId().equals(m.group(1))))
                 throw new AgentException("INVALID_REQUEST","请针对这条提醒的视频提问");
-            message += "\n创作者追问："+question.strip();
+            message += RequestContext.CREATOR_REPLY+question.strip();
         }
         var scope = identity.forCreate(auth.substring(7),message,null,page,session);
         if (!scope.covers(goal.owner())) throw unavailable();
