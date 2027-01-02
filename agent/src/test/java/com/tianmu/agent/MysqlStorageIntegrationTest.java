@@ -278,7 +278,13 @@ class MysqlStorageIntegrationTest {
                     {"groups":[{"title":"volume","signal":"CODE_ERROR","prior":null,"ids":[1]}],"skip":[]}
                     """);
             when(client.completeStructuredOnce(anyString(),anyList(),anyInt(),anyInt(),any()))
-                    .thenAnswer(c -> { queue.set(scheduled,false); return answer; }).thenReturn(answer);
+                    .thenAnswer(c -> { queue.set(scheduled,false); return answer; })
+                    .thenAnswer(c -> {
+                        db.update("UPDATE agent_companion_event SET available_at=UTC_TIMESTAMP(6) WHERE goal_id=?",goal.toString());
+                        var replacement = new MysqlCompanionSchedule(source).claim().orElseThrow();
+                        queue.retry(replacement,true);
+                        return answer;
+                    }).thenReturn(answer);
             when(client.messages(anyString(),anyMap(),any())).thenAnswer(c -> {
                 Map<String,?> payload = c.getArgument(1);
                 assertEquals("audio",payload.get("objective"));
@@ -291,6 +297,9 @@ class MysqlStorageIntegrationTest {
             var ledger = new MysqlCompanionLedger(source,owner,goal);
             assertTrue(ledger.findings().isEmpty());
             queue.set(scheduled,true);
+            assertThrows(ConcurrentModificationException.class,()->app.poll(new CancellationToken()));
+            assertTrue(ledger.findings().isEmpty());
+            assertEquals(1,db.update("UPDATE agent_companion_event SET available_at=UTC_TIMESTAMP(6) WHERE goal_id=? AND lease_id IS NULL",goal.toString()));
             assertThrows(AgentException.class,()->app.poll(new CancellationToken()));
             assertFalse(failRefresh.get());
             assertEquals(1,ledger.findings().size());
@@ -299,7 +308,9 @@ class MysqlStorageIntegrationTest {
             assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_companion_todo WHERE goal_id=?",Integer.class,goal.toString()));
             assertTrue(queue.claim().isEmpty());
             app.poll(new CancellationToken());
-            verify(client,times(2)).completeStructuredOnce(anyString(),anyList(),anyInt(),anyInt(),any());
+            assertEquals(3,db.queryForObject("SELECT COUNT(*) FROM agent_companion_batch WHERE goal_id=?",Integer.class,goal.toString()));
+            assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_companion_batch WHERE goal_id=? AND committed",Integer.class,goal.toString()));
+            verify(client,times(3)).completeStructuredOnce(anyString(),anyList(),anyInt(),anyInt(),any());
             verifyNoInteractions(identity,runs);
             offline.set(false);
             available.set(true);
