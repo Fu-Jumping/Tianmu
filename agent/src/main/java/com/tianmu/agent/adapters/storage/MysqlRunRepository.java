@@ -466,6 +466,24 @@ public final class MysqlRunRepository implements RunRepository, ReportStore, Con
     }
     @Override public MemoryTypes.View memory(RunState run) { return conversations.memory(run); }
     @Override public void focus(RunState run, MemoryTypes.Focus value) { conversations.focus(run,value); }
+    @Override public UUID mainSession(AccessScope owner) {
+        return write(() -> {
+            String tenant = owner.tenantId(), user = owner.userId();
+            UUID candidate = UUID.randomUUID();
+            var expiry = stamp(Instant.now().plus(Duration.ofDays(governance.runRetentionDays())));
+            // The unique slot serializes first access and replacement without locking unrelated topics.
+            String insert = "INSERT INTO agent_session(tenant_id,owner_user_id,session_id,expires_at,main_slot) VALUES(?,?,?,?,1)";
+            db.update(insert + " ON DUPLICATE KEY UPDATE main_slot=main_slot",tenant,user,candidate.toString(),expiry);
+            String slot = " WHERE tenant_id=? AND owner_user_id=? AND main_slot=1";
+            var live = db.queryForList("SELECT session_id FROM agent_session" + slot
+                    + " AND status='OPEN' AND expires_at>UTC_TIMESTAMP(6) FOR UPDATE",String.class,tenant,user);
+            if (!live.isEmpty()) return UUID.fromString(live.get(0));
+            db.update("UPDATE agent_session SET main_slot=NULL" + slot,tenant,user);
+            db.update(insert,tenant,user,candidate.toString(),expiry);
+            return candidate;
+        });
+    }
+
     @Override public List<MemoryTypes.Message> messages(UUID sid, AccessScope owner, long before) { return conversations.messages(sid, owner, before); }
     @Override public Set<Long> resourcesForRun(UUID id, AccessScope owner) {
         return read(() -> {

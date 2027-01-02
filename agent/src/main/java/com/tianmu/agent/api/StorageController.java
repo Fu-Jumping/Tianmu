@@ -27,6 +27,10 @@ public class StorageController {
         if (auth == null || !auth.startsWith("Bearer ")) throw new AgentException("UNAUTHORIZED", "Bearer authentication is required");
         return auth.substring(7);
     }
+    @PutMapping("/sessions/main")
+    public Map<String, UUID> mainSession(@RequestHeader(value="Authorization", required=false) String auth) {
+        return Map.of("sessionId", runs.mainSession(access(auth)));
+    }
     @GetMapping("/sessions/{id}/messages")
     public List<MemoryTypes.Message> messages(@PathVariable UUID id, @RequestHeader(value="Authorization", required=false) String auth,
             @RequestParam(defaultValue="9223372036854775807") long before) { return runs.messages(id, identity.forSession(credential(auth), id, before), before); }

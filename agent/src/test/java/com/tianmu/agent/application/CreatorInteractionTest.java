@@ -76,6 +76,20 @@ class CreatorInteractionTest {
             return Decision.tool(draft,Map.of("video_id",1001,"video_evidence_id",observed.get().evidenceId(),"items",List.of(item)));
         });
     }
+    @Test void mainSessionSupportsEmptyHistoryAndKeepsTopicsSeparate() throws Exception {
+        var result = mvc.perform(put("/api/agent/sessions/main").header("Authorization","Bearer demo-alice"))
+                .andExpect(status().isOk()).andReturn();
+        var id = UUID.fromString(json.readTree(result.getResponse().getContentAsString()).get("sessionId").asText());
+        assertEquals(id,runs.mainSession(owner));
+        assertNotEquals(id,runs.mainSession(new AccessScope("demo","bob",Set.of(1001L))));
+        assertNotEquals(id,runs.mainSession(new AccessScope("other","alice",Set.of(1001L))));
+        var topic = firstVideoTurn();
+        assertNotEquals(id,topic.sessionId);
+        assertTrue(runs.messages(id,owner,Long.MAX_VALUE).isEmpty());
+        assertEquals(Status.SUCCEEDED,videoTurn(id,"请分析视频1001的画面").snapshot().status());
+        assertFalse(runs.messages(id,owner,Long.MAX_VALUE).isEmpty());
+    }
+
     @Test void videoFollowUpCollectsFreshEvidenceInTheSameSession() throws Exception {
         UUID session = null;
         Set<String> evidence = new HashSet<>();
