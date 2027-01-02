@@ -50,7 +50,7 @@
     <p v-if="error" role="alert">{{ error }} <button @click="refresh" :disabled="busy">刷新</button></p>
     <template v-if="!settings && !editing && !busy && !error">
       <CompanionFindings v-if="active.length" ref="findings" :session-id="sessionId" :activity="tab === 'activity'" :goals="active" :chatting="chatting" />
-      <p v-else class="empty">{{ goals.length ? '暂时没有关注中的视频。你可以在任务里恢复关注。' : '我是 Echo Dots，想先看哪期视频的反馈？' }}</p>
+      <p v-else class="empty">{{ emptyMessage }}</p>
     </template>
     <div v-if="!editing && !busy && !error && (settings || !goals.length)" class="task-heading">
       <h2 v-if="settings">关注的视频</h2>
@@ -134,6 +134,12 @@ const findings = ref(null)
 const goals = ref([]), busy = ref(false), error = ref(''), editing = ref(false)
 const settings = ref(false), home = ref(null)
 const active = computed(() => goals.value.filter(g => g.state === 'ACTIVE'))
+const emptyMessage = computed(() => {
+  if (!goals.value.length) return '我是 Echo Dots，想先看哪期视频的反馈？'
+  if (goals.value.some(g => g.state === 'EXPIRED')) return '授权已到期，检查已停止。请到任务中重新授权。'
+  if (goals.value.some(g => g.state === 'PAUSED')) return '检查已暂停，可在任务中恢复。'
+  return '暂时没有可检查的视频。请到任务中查看授权状态。'
+})
 const tab = ref('chat')
 const add = ref(null)
 const ideas = ref(false)
