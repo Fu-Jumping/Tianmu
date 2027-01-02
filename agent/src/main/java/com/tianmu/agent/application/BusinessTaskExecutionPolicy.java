@@ -216,6 +216,11 @@ public final class BusinessTaskExecutionPolicy implements TaskExecutionPolicy {
         if (context.finalizing() || context.availableTools().isEmpty()) return ModelInstructions.automatic();
         if (context.task() != null && "creator.draft".equals(context.task().specification().type()))
             return ModelInstructions.requireAny();
+        // History can identify the video, but only this run can supply evidence for the answer.
+        if (context.task() != null && "video.content".equals(context.task().specification().type())
+                && context.memory() != null && !context.memory().recent().isEmpty()
+                && context.observations().stream().allMatch(r -> "read_skill".equals(r.tool())))
+            return ModelInstructions.requireAny();
         return ResourceSelection.modelInstructions(context);
     }
 }
