@@ -250,8 +250,13 @@ class MysqlStorageIntegrationTest {
         var inbox = new MysqlCompanionInbox(source,goal,reader,clock);
         doAnswer(call -> {
             assertFalse(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive());
+            assertEquals(1,db.update("UPDATE agent_companion_evidence SET signal_kind='VETO' WHERE goal_id=? AND feedback_id=1",id.toString()));
             return rows;
         }).when(reader).page(comment,0);
+        assertThrows(ConcurrentModificationException.class,inbox::refresh);
+        assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM agent_companion_todo WHERE goal_id=?",Integer.class,id.toString()));
+        db.update("UPDATE agent_companion_evidence SET signal_kind='NORMAL' WHERE goal_id=? AND feedback_id=1",id.toString());
+        doReturn(rows).when(reader).page(comment,0);
         assertTrue(inbox.refresh().values().stream().allMatch(item -> item.unread()==0));
         assertEquals(3,inbox.refresh().get(audio).comments());
         when(reader.page(comment,0)).thenThrow(new IllegalStateException("unavailable"));
