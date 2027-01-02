@@ -82,8 +82,8 @@ async function run() {
           inboxEnabled: true, followupEnabled, followups: review ? { first: review.state } : previous && note ? { first: 'PREVIOUS' } : {},
           findings: { first: '环境变量的配置步骤不清楚' },
           activity: [
-            { started: '2027-01-02 10:17:00', outcome: 'DONE', scanned: 5, pending: 0 },
-            { started: '2027-01-02 10:02:00', outcome: 'DONE', scanned: 2, pending: 0 },
+            { started: '2027-01-02 10:17:00', outcome: 'DONE', scanned: 5, pending: 0, commentThrough: "0", danmakuThrough: "0" },
+            { started: '2027-01-02 10:02:00', outcome: 'FAILED', scanned: 0, pending: 0, commentThrough: '101', danmakuThrough: null },
             { started: '2027-01-02 09:47:00', outcome: 'DONE', scanned: 8, pending: 0 }
           ]
         } : { findings: {}, activity: [] } })
@@ -342,6 +342,8 @@ async function run() {
       await button('Echo Dots 工作动态').click()
       await expect(page.getByText(/看过 5 条反馈/)).toBeVisible()
       await expect(page.locator('.timeline li')).toHaveCount(3)
+      await expect(page.locator('.timeline')).toContainText('评论已读到末页 · 弹幕已读到末页')
+      await expect(page.locator('.timeline')).toContainText('评论还需续查 · 弹幕未核对')
       await expect(page.locator('.timeline')).not.toContainText('待归类')
       await expect(page.locator('#assistant-message')).toBeHidden()
       await expect(page.getByText('那我应该在哪个位置补充说明，怎么说更清楚？')).toBeHidden()

@@ -2,7 +2,7 @@
   <section class="feed" :aria-busy="busy || working" :inert="busy || working || undefined">
     <p v-if="error" role="alert">{{ error }} <button @click="load()" :disabled="busy">刷新</button></p>
     <button v-if="!activity && collapsed" class="summary" @click="collapsed = false">
-      <span v-if="busy || error">{{ headline }}</span>
+      <span v-if="busy || incomplete">{{ headline }}</span>
       <span v-else>查看发现 · {{ pending.length }} 条待处理</span> <span v-if="ready.length"> · 有新回访</span> ›
     </button>
     <template v-else-if="!activity">
@@ -114,6 +114,9 @@
         <time>{{ localTime(item.started) }}</time>
         <strong>{{ labels[item.outcome] }}</strong>
         <span v-if="!['FAILED','RUNNING'].includes(item.outcome)">看过 {{ item.scanned }} 条反馈</span>
+        <span v-if="item.commentThrough != null || item.danmakuThrough != null">
+          评论{{ coverage(item.commentThrough) }} · 弹幕{{ coverage(item.danmakuThrough) }}
+        </span>
       </li>
     </ol>
     </div>
@@ -212,9 +215,13 @@ watch(() => props.sessionId, () => {
   detail.value = preview.value = undo.value = null
   if (timeline.value.length) collapsed.value = true
 })
+const incomplete = computed(() => error.value || props.goals.some(g => {
+  const latest = summaries.value.get(g.id)?.activity[0]
+  return latest && latest.outcome !== 'DONE'
+}))
 const headline = computed(() => busy.value ? '正在核对反馈…' : pending.value.length
-  ? (error.value ? '已发现 ' + pending.value.length + ' 个问题，部分视频尚未核对' : '有 ' + pending.value.length + ' 个问题值得看看。')
-  : error.value ? '部分视频尚未核对' : ready.value.length ? '你上次的修改有回访结果了。' : '暂时没有需要处理的问题。')
+  ? (incomplete.value ? '已发现 ' + pending.value.length + ' 个问题，部分视频尚未核对' : '有 ' + pending.value.length + ' 个问题值得看看。')
+  : incomplete.value ? '部分视频尚未核对' : ready.value.length ? '你上次的修改有回访结果了。' : '暂时没有需要处理的问题。')
 const last = computed(() => data.value?.activity[0])
 const sameDay = computed(() => last.value?.started.slice(0,10) === new Date().toISOString().slice(0,10))
 const message = computed(() => {
@@ -224,6 +231,10 @@ const message = computed(() => {
   if (data.value.inbox || Object.keys(data.value.findings).length) return ''
   return last.value.scanned ? '本次检查暂未发现需要处理的问题。' : '暂时没有新反馈。'
 })
+function coverage(through) {
+  if (through == null) return '未核对'
+  return through === '0' ? '已读到末页' : '还需续查'
+}
 function localTime(started) {
   const date = new Date(started.replace(' ', 'T') + 'Z')
   return Number.isNaN(date.getTime()) ? started : date.toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
