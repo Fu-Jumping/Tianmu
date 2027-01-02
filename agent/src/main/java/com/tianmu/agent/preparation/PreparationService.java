@@ -27,6 +27,7 @@ public class PreparationService implements AutoCloseable {
     @org.springframework.beans.factory.annotation.Autowired private com.tianmu.agent.application.ContextLifecycle contexts;
     @org.springframework.beans.factory.annotation.Autowired
     private com.tianmu.agent.application.MetricFollowUp metricFollowUp;
+    @org.springframework.beans.factory.annotation.Autowired(required=false) private CompanionGoalTask companionGoals;
     private final FaqPort faq;
     private final PreparationModelPort model;
     private final PreparationPolicy policy;
@@ -98,6 +99,10 @@ public class PreparationService implements AutoCloseable {
                 model.effectiveRevision(executionPolicy.context().projectionVersion(),features,runPolicy)))
             throw new AgentException("MODEL_REVISION_UNAVAILABLE","Pinned preparation model is unavailable");
         contexts.load(run);
+        if (companionGoals!=null) {
+            var proposal=companionGoals.prepare(run.message,run.pageContext());
+            if (proposal.isPresent()) return proposal.get();
+        }
         var memoryReply=contexts.memoryRequest(run);
         if(memoryReply.isPresent())return new Result(Route.DIRECT,new PreparedRequest(run.message,query,Emotion.UNKNOWN,Set.of(),Set.of("intent","understanding","emotion")),null,null,memoryReply.get());
         boolean enforce=features!=null && features.enforced();

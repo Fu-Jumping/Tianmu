@@ -15,7 +15,7 @@
     </template>
     <template #dock="{ focusChat, suggestions, pick, occupied, openMemory }">
       <div v-if="ideas" class="ideas">
-        <button :disabled="busy || !!error" @click="start">添加关注视频</button>
+        <button :disabled="busy || !!error" @click="start()">添加关注视频</button>
         <button v-if="openMemory" type="button" @click="ideas = false; openMemory(add)">管理个人记忆</button>
         <button v-for="item in suggestions" :key="item.text" :disabled="occupied" @click="pick(item); openTab('chat',focusChat)">{{ item.title }}</button>
       </div>
@@ -33,6 +33,18 @@
         </button>
       </nav>
     </template>
+    <template #goal-draft="{ proposal, runId }">
+      <p v-if="receipt?.runId === runId" role="status">{{ receipt.text }}</p>
+      <button v-else-if="proposal.action === 'CREATE'" type="button" class="review-task" :disabled="busy"
+        @click="start(proposal.video, runId)">{{ proposal.video ? '核对视频 ' + proposal.video + ' 的授权范围' : '选择要关注的视频' }}</button>
+      <button v-else-if="proposal.action === 'LIST'" type="button" class="review-task" @click="toggle">查看关注任务</button>
+      <div v-else-if="operations[proposal.action]" class="task-proposal">
+        <p>{{ operations[proposal.action].description }}</p>
+        <button v-for="g in candidates(proposal)" :key="g.id" type="button" class="review-task" :disabled="busy"
+          @click="confirmTask(g,proposal.action,runId)">{{ operations[proposal.action].label }} · {{ g.title }}（视频 {{ g.video }}）</button>
+        <button v-if="!candidates(proposal).length" type="button" class="review-task" @click="toggle">没有匹配的任务，查看全部</button>
+      </div>
+    </template>
     <template #opening="{ busy: chatting, sessionId, sessionPending }">
     <section ref="home" class="companion" aria-label="Echo Dots">
     <p v-if="error" role="alert">{{ error }} <button @click="refresh" :disabled="busy">刷新</button></p>
@@ -42,7 +54,7 @@
     </template>
     <div v-if="!editing && !busy && !error && (settings || !goals.length)" class="task-heading">
       <h2 v-if="settings">关注的视频</h2>
-      <el-button type="primary" @click="start">选择视频</el-button>
+      <el-button type="primary" @click="start()">选择视频</el-button>
     </div>
     <form class="panel-card" v-if="editing" @submit.prevent="!sessionPending && create(sessionId)">
       <h2>想让我关注哪期视频？</h2>
@@ -59,6 +71,7 @@
       <el-button v-if="picker.hasMore" :disabled="picker.loading" @click="videos.fetchPage(query,true)">加载更多</el-button>
       <p>授权期为 30 天。搭档会读取该视频的评论、父评论和弹幕，归纳观众遇到的问题。默认手动检查，在任务中开启自动检查后，退出登录也会继续。</p>
       <p>反馈原文片段及弹幕播放位置将发送给 DeepSeek 模型服务。暂停或撤销可阻止后续读取，已发送的数据无法收回。搭档无权回复或发布。</p>
+      <label v-if="draftRun"><input type="checkbox" v-model="automatic" @change="consent = false" /> 同时开启自动检查，每 15 分钟检查一次</label>
       <label><input type="checkbox" v-model="consent" required /> 我同意以上用途和范围</label>
       <div class="actions">
         <el-button native-type="submit" type="primary" :disabled="busy || sessionPending || !consent || !video">授权并关注</el-button>
@@ -91,7 +104,7 @@ import AgentWorkspace from '@/views/agent/AgentWorkspace.vue'
 import { nextTick, computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import CompanionFindings from './CompanionFindings.vue'
 import CompanionSchedule from './CompanionSchedule.vue'
-import { agentUser, companionGoals, getMyVideos } from '@/api/agent'
+import { agentUser, companionGoals, companionSchedule, getMyVideos } from '@/api/agent'
 import { createVideoPickerSearch } from '@/agent/video-picker.mjs'
 
 function expiry(utc) {
@@ -124,6 +137,38 @@ function toggle() {
   close()
   nextTick(() => home.value?.scrollIntoView({ block: 'start' }))
 }
+const draftRun = ref(''), automatic = ref(false), receipt = ref(null)
+const operations = {
+  PAUSED: { from: 'ACTIVE', label: '确认暂停', description: '暂停后停止读取新反馈，已有发现仍保留。' },
+  ACTIVE: { from: 'PAUSED', label: '确认恢复', description: '恢复后可以手动检查，自动检查需另行开启。' },
+  REVOKED: { label: '撤销授权', description: '撤销后停止读取，重新关注需再次授权。' },
+  ENABLE: { from: 'ACTIVE', label: '确认开启', description: '每 15 分钟检查评论和弹幕，离线时也会继续。原文片段和播放位置将发送给 DeepSeek。' },
+  DISABLE: { from: 'ACTIVE', label: '确认关闭', description: '关闭自动检查，保留手动检查权限。' }
+}
+function candidates({ action, video }) {
+  const from = operations[action].from
+  return goals.value.filter(g => (!video || g.video === video) && (from ? g.state === from : g.state !== 'REVOKED'))
+}
+async function confirmTask(goal, action, runId) {
+  if (busy.value || (action === 'REVOKED' && !window.confirm('撤销后无法恢复，需要重新授权。确认撤销？'))) return
+  if (action === 'ENABLE' || action === 'DISABLE') {
+    busy.value = true
+    controller = new AbortController()
+    const { signal } = controller
+    try {
+      const enabled = action === 'ENABLE'
+      const result = await companionSchedule(goal,signal,enabled)
+      if (result.state !== (enabled ? 'ACTIVE' : 'OFF')) throw new Error()
+      receipt.value = { runId, text: '《' + goal.title + '》已' + (enabled ? '开启' : '关闭') + '自动检查。' }
+    } catch {
+      if (!signal.aborted) error.value = '没有确认自动检查状态，请在任务里核对。'
+    } finally { if (!signal.aborted) busy.value = false }
+  } else {
+    await update({ version: goal.version, state: action },goal.id)
+    if (goals.value.some(g => g.id === goal.id && g.state === action))
+      receipt.value = { runId, text: '《' + goal.title + '》' + (labels[action] || '已恢复') + '。' }
+  }
+}
 const query = ref(''), video = ref(''), consent = ref(false)
 const picker = reactive({ items: [] })
 const videos = createVideoPickerSearch(picker, getMyVideos)
@@ -136,18 +181,26 @@ function search() {
   clearTimeout(timer)
   timer = setTimeout(() => videos.fetchPage(query.value), 250)
 }
-function start() {
+function start(target, runId) {
+  draftRun.value = runId || ''
+  automatic.value = false
   ideas.value = false
   tab.value = 'create'
   nextTick(() => home.value?.scrollIntoView({block:'start'}))
   editing.value = true
   query.value = ''
-  search()
+  consent.value = false
+  video.value = ''
+  clearTimeout(timer)
+  videos.fetchPage('').then(() => {
+    if (editing.value && draftRun.value === runId && !query.value && !video.value && target && picker.items.some(v => String(v.videoId) === target)) video.value = target
+  })
 }
 function close() {
   ideas.value = false
   clearTimeout(timer)
   videos.cancel()
+  draftRun.value = ''
   editing.value = false
   if (tab.value === 'create') tab.value = settings.value ? 'settings' : 'feed'
 }
@@ -159,8 +212,23 @@ async function update(body, id) {
   error.value = ''
   try {
     if (body) {
-      await companionGoals(body, id, signal)
+      const runId = draftRun.value
+      const schedule = automatic.value
+      const result = await companionGoals(body, id, signal)
       if (signal.aborted) return
+      if (body.consent && runId) {
+        let text = '已关注视频 ' + body.video + '，可在任务中手动检查。'
+        if (schedule) {
+          try {
+            const goal = { id: await result.json(), version: 1 }
+            const state = await companionSchedule(goal,signal,true)
+            if (state.state !== 'ACTIVE') throw new Error()
+            text = '已关注视频 ' + body.video + '，每 15 分钟自动检查一次。'
+          } catch { text = '已关注，自动检查状态未确认，请在任务中核对。' }
+        }
+        if (signal.aborted) return
+        receipt.value = { runId, text }
+      }
       if (body.consent) pendingGoal = null
       close()
     }
@@ -186,8 +254,8 @@ async function update(body, id) {
 function create(sessionId) {
   if (!consent.value || !video.value || busy.value) return
   const source = sessionId || null
-  if (pendingGoal?.video !== video.value || pendingGoal.sessionId !== source)
-    pendingGoal = { video: video.value, consent: true, sessionId: source, request: crypto.randomUUID() }
+  if (pendingGoal?.video !== video.value || pendingGoal.sessionId !== source || (draftRun.value && pendingGoal.request !== draftRun.value))
+    pendingGoal = { video: video.value, consent: true, sessionId: source, request: draftRun.value || crypto.randomUUID() }
   update(pendingGoal)
 }
 function change(goal, state) {
@@ -196,6 +264,7 @@ function change(goal, state) {
 }
 function refresh() { update() }
 function reset() {
+  receipt.value = null
   pendingGoal = null
   controller?.abort()
   settings.value = false
@@ -210,6 +279,9 @@ onBeforeUnmount(reset)
 <style scoped>
 .panel :deep(.workspace-content > :not(.companion)),
 .panel :deep(.composer-wrap > :not(.dock)) {display:none;}
+.task-proposal {display:grid;gap:10px;justify-items:start;}
+.review-task {font:inherit;color:#126ac4;background:#eef6ff;border:0;border-radius:18px;padding:10px 16px;cursor:pointer;overflow-wrap:anywhere;}
+.review-task:disabled {opacity:.55;cursor:default;}
 .head-tools,.dock,.portrait strong {background:linear-gradient(#f6f6f7,#fff);border:1px solid #dedfe1;box-shadow:inset 0 1px 3px #00000006,0 3px 13px #00000006;}
 .head-tools,.dock {display:flex;align-items:center;border-radius:40px;}
 .head-tools {justify-self:end;}

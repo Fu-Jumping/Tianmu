@@ -23,7 +23,7 @@ import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@SpringBootTest(properties={"agent.preparation.deterministic-routing=true"})
+@SpringBootTest(properties={"agent.preparation.deterministic-routing=true","companion.enabled=true"})
 @AutoConfigureMockMvc
 class CreatorInteractionTest {
     @Autowired RunService runs;
@@ -76,6 +76,31 @@ class CreatorInteractionTest {
             return Decision.tool(draft,Map.of("video_id",1001,"video_evidence_id",observed.get().evidenceId(),"items",List.of(item)));
         });
     }
+    @Test void conversationalGoalsOnlyPrepareAProposal() throws Exception {
+        for (var example : Map.of("以后帮我盯着这期视频的评论","CREATE","暂停视频1001的关注","PAUSED",
+                "恢复这期视频的任务","ACTIVE","撤销授权","REVOKED","关闭视频1001自动检查","DISABLE",
+                "查看我的关注任务","LIST","开启视频1001的自动检查","ENABLE").entrySet()) {
+            var run = videoTurn(null,example.getKey());
+            var snapshot = run.snapshot();
+            assertEquals(Status.SUCCEEDED,snapshot.status(),snapshot.errorCode());
+            assertEquals(PreparationTypes.Route.DIRECT,snapshot.route());
+            var spec = snapshot.preparation().specification();
+            assertEquals("companion.goal",spec.type());
+            assertEquals(example.getValue(),spec.conditions().get("action"));
+            if (example.getValue().equals("CREATE")) assertEquals("1001",spec.conditions().get("video"));
+        }
+        verifyNoInteractions(model,video,publications);
+    }
+
+    @Test void ambiguousGoalsDoNotGuessOrInterceptOrdinaryChat() {
+        var parser = new CompanionGoalTask();
+        var page = new RequestContext("1001");
+        for (String message : List.of("帮我分析评论","怎么暂停任务？","不要关注这期视频","暂停播放视频1001","查看视频1001的评论"))
+            assertTrue(parser.prepare(message,page).isEmpty(),message);
+        assertFalse(parser.prepare("帮我盯着评论",null).orElseThrow().request().specification().conditions().containsKey("video"));
+        assertFalse(parser.prepare("关注视频1001和视频1002的评论",page).orElseThrow().request().specification().conditions().containsKey("video"));
+    }
+
     @Test void mainSessionSupportsEmptyHistoryAndKeepsTopicsSeparate() throws Exception {
         var result = mvc.perform(put("/api/agent/sessions/main").header("Authorization","Bearer demo-alice"))
                 .andExpect(status().isOk()).andReturn();
