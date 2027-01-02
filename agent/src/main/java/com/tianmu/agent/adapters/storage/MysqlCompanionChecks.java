@@ -4,6 +4,7 @@ import com.tianmu.agent.adapters.storage.MysqlCompanionLedger.Key;
 import com.tianmu.agent.core.AgentTypes.AccessScope;
 import com.tianmu.agent.core.FeedbackAnalysis.Source;
 import com.tianmu.agent.feedback.CompanionClassifier;
+import com.tianmu.agent.feedback.CompanionReminder;
 import com.tianmu.agent.runtime.control.CallControl;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -152,6 +153,8 @@ public final class MysqlCompanionChecks {
         try {
             var pending = new LinkedHashMap<Key,CompanionClassifier.Item>();
             var isolated = new LinkedHashMap<Key,CompanionClassifier.Item>();
+            var skipped = new LinkedHashMap<Key,CompanionClassifier.Item>();
+            var previous = new HashMap<Key,String>();
             var pages = new EnumMap<Source,List<Row>>(Source.class);
             var cursors = new EnumMap<Source,Long>(Source.class);
             int scanned = 0;
@@ -165,12 +168,15 @@ public final class MysqlCompanionChecks {
                 reader.verify();
                 more |= Boolean.TRUE.equals(tx.execute(s -> {
                     lock(request);
-                    return ingest(request, source, column, after, rows, pending, isolated);
+                    return ingest(request, source, column, after, rows, pending, isolated, skipped, previous);
                 }));
                 scanned += rows.size();
             }
             String outcome = more ? "MORE" : "DONE";
             int total = pending.size()+isolated.size();
+            // Revisit uncertain rows only alongside fresh work, never on an idle or isolation pass.
+            int revisit = pending.isEmpty() ? 0 : Math.min(3, skipped.size());
+            int freshLimit = CompanionClassifier.MAX_ITEMS - revisit;
             // Retry a rejected batch one item per check, after fresh feedback.
             if (pending.isEmpty() && !isolated.isEmpty()) {
                 var first = isolated.entrySet().iterator().next();
@@ -185,18 +191,19 @@ public final class MysqlCompanionChecks {
                     // Reserve half for each source, then lend unused slots in page order.
                     for (Source source : Source.values()) {
                         pending.entrySet().stream().filter(e -> e.getKey().source()==source)
-                                .limit(CompanionClassifier.MAX_ITEMS/2).forEach(e -> batch.put(e.getKey(),e.getValue()));
+                                .limit(freshLimit/2).forEach(e -> batch.put(e.getKey(),e.getValue()));
                     }
                     for (var entry : pending.entrySet()) {
-                        if (batch.size()==CompanionClassifier.MAX_ITEMS) break;
+                        if (batch.size()==freshLimit) break;
                         batch.put(entry.getKey(),entry.getValue());
                     }
                     reader.verify();
                     int remaining = total-batch.size();
+                    skipped.entrySet().stream().limit(revisit).forEach(e -> batch.put(e.getKey(),e.getValue()));
                     int count = scanned;
                     String result = more || remaining>0 ? "MORE" : "DONE";
                     try {
-                        if (!ledger.classify(batch,model,control,() -> {
+                        if (!ledger.classify(batch,model,control,previous,() -> {
                             reader.verify();
                             for (Source source : Source.values()) {
                                 var ids = batch.keySet().stream().filter(k -> k.source()==source).map(Key::feedback).toList();
@@ -254,18 +261,20 @@ public final class MysqlCompanionChecks {
         });
     }
 
-    private record Prior(long revision,String hash,boolean pending,boolean isolated,String viewer) {}
+    private record Prior(long revision,String hash,boolean pending,boolean isolated,String viewer,String skippedBatch) {}
 
     private boolean ingest(String request,Source source,String column,long after,List<Row> rows,Map<Key,CompanionClassifier.Item> pending,
-                           Map<Key,CompanionClassifier.Item> isolated) {
+                           Map<Key,CompanionClassifier.Item> isolated, Map<Key,CompanionClassifier.Item> skipped,
+                           Map<Key,String> previous) {
         if (rows.size()>100) throw new IllegalArgumentException("Invalid page");
         long end = rows.size()==100 ? rows.get(rows.size()-1).id() : Long.MAX_VALUE;
         Map<Long,Prior> existing = new HashMap<>();
         db.query("SELECT feedback_id,revision,fingerprint,batch_id IS NULL AND finding_id IS NULL "+
-                "AND (retry_after IS NULL OR retry_after<=UTC_TIMESTAMP(6)),retry_after IS NOT NULL,viewer_hash FROM agent_companion_evidence"+
+                "AND (retry_after IS NULL OR retry_after<=UTC_TIMESTAMP(6)),retry_after IS NOT NULL,viewer_hash,"+
+                "IF(finding_id IS NULL AND (skip_count<3 OR NOT(skip_version <=> ?)),batch_id,NULL) FROM agent_companion_evidence"+
                 SCOPE+"AND source=? AND video_id=? AND feedback_id>? AND feedback_id<=? FOR UPDATE",
-                r -> { existing.put(r.getLong(1),new Prior(r.getLong(2),r.getString(3),r.getBoolean(4),r.getBoolean(5),r.getString(6))); },
-                tenant,user,goal,source.name(),video,after,end);
+                r -> { existing.put(r.getLong(1),new Prior(r.getLong(2),r.getString(3),r.getBoolean(4),r.getBoolean(5),r.getString(6),r.getString(7))); },
+                CompanionClassifier.VERSION,tenant,user,goal,source.name(),video,after,end);
         long last = after;
         boolean backlog = false;
         for (Row row : rows) {
@@ -281,10 +290,14 @@ public final class MysqlCompanionChecks {
                 db.update("UPDATE agent_companion_evidence SET fingerprint=?,viewer_hash=?"+SCOPE+
                         "AND source=? AND video_id=? AND feedback_id=?",hash,row.viewer(),tenant,user,goal,source.name(),video,last);
             }
-            if ((changed || prior.pending()) && !row.text().isBlank()) {
+            if (!CompanionReminder.substantive(row.text())) continue;
+            if (changed || prior.pending()) {
                 var queue = !changed && prior.isolated() ? isolated : pending;
                 queue.put(key,new CompanionClassifier.Item(row.text(),row.parent()));
                 backlog = true;
+            } else if (prior.skippedBatch()!=null) {
+                skipped.put(key,new CompanionClassifier.Item(row.text(),row.parent()));
+                previous.put(key,prior.skippedBatch());
             }
         }
         for (var absent : existing.entrySet()) {
