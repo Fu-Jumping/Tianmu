@@ -17,8 +17,17 @@ import java.time.*;
 @RestController
 @ConditionalOnProperty(name={"agent.bridge.enabled","companion.enabled"}, havingValue="true")
 public class CompanionController {
-    public record Goal(UUID id, String video, String title, String state, long version, String expiresUtc) {}
-    public record Create(long video, boolean consent) {}
+    public record Goal(UUID id, String video, String title, String state, long version, String expiresUtc,String objective) {}
+    public record Create(long video, boolean consent,String objective) {
+        public Create(long video,boolean consent) { this(video,consent,""); }
+    }
+    public record Edit(long version,String objective) {}
+    private static String checked(String text) {
+        if (text==null) return "";
+        if (text.length()>500 || text.chars().anyMatch(Character::isISOControl))
+            throw new BridgeException("INVALID_OBJECTIVE",400);
+        return text.strip();
+    }
     public record Change(long version, String state) {}
     public record Page(UUID id, long version, String source, long after) {}
     public record Row(String id, String text, String parent, Long playbackMs, String viewer) {}
@@ -48,14 +57,14 @@ public class CompanionController {
                     CASE WHEN g.state='REVOKED' OR a.revoked THEN 'REVOKED'
                     WHEN a.grant_id IS NULL OR o.revision<>g.version OR o.state<>g.state OR a.consent_version<>'feedback-deepseek-v1' THEN 'UNAVAILABLE'
                     WHEN LEAST(g.expires_at,a.expires_at)<=UTC_TIMESTAMP(6) THEN 'EXPIRED'
-                    WHEN v.video_id IS NULL THEN 'UNAVAILABLE' ELSE g.state END effective
+                    WHEN v.video_id IS NULL THEN 'UNAVAILABLE' ELSE g.state END effective,o.objective
                 FROM companion_goal g
                 LEFT JOIN companion_objective o ON o.watch_id=g.goal_id
                 LEFT JOIN companion_grant a ON a.watch_id=o.watch_id AND a.grant_id=o.current_grant_id
                 LEFT JOIN video v ON v.video_id=g.video_id AND v.user_id=g.owner_id AND v.is_delete=0
                 WHERE g.tenant_id=? AND g.owner_id=? ORDER BY g.created_at DESC
                 """, (r,i) -> new Goal(UUID.fromString(r.getString(1)),r.getString(2),r.getString(3),r.getString(6),
-                r.getLong(4),r.getString(5)), config.tenantId(), user.requireUserId());
+                r.getLong(4),r.getString(5),r.getString(7)), config.tenantId(), user.requireUserId());
     }
 
     @PostMapping("/creator/companion")
@@ -68,6 +77,7 @@ public class CompanionController {
     @Transactional
     public UUID create(@PathVariable UUID id,@RequestBody Create request) {
         long owner = user.requireUserId();
+        String objective = checked(request.objective());
         if (!request.consent() || request.video() <= 0) throw new BridgeException("CONSENT_REQUIRED",400);
         try {
             if (db.update("""
@@ -88,10 +98,25 @@ public class CompanionController {
                 FROM companion_goal WHERE goal_id=? AND tenant_id=? AND owner_id=?
                 """,grant,id.toString(),config.tenantId(),owner)!=1) throw missing();
         db.update("""
-                INSERT INTO companion_objective(objective_id,watch_id,revision,state,current_grant_id)
-                VALUES (?,?,1,'ACTIVE',?)
-                """,UUID.randomUUID().toString(),id.toString(),grant);
+                INSERT INTO companion_objective(objective_id,watch_id,revision,state,current_grant_id,objective)
+                VALUES (?,?,1,'ACTIVE',?,?)
+                """,UUID.randomUUID().toString(),id.toString(),grant,objective);
         return id;
+    }
+
+    @PostMapping("/creator/companion/{id}/objective")
+    @Transactional
+    public void edit(@PathVariable UUID id,@RequestBody Edit edit) {
+        if (edit.objective()==null) throw new BridgeException("INVALID_OBJECTIVE",400);
+        if (db.update("""
+                UPDATE companion_goal g JOIN companion_objective o ON o.watch_id=g.goal_id
+                JOIN companion_grant a ON a.watch_id=g.goal_id AND a.grant_id=o.current_grant_id
+                SET o.objective=?,o.revision=o.revision+1,g.version=g.version+1
+                WHERE g.goal_id=? AND g.tenant_id=? AND g.owner_id=? AND g.version=? AND o.revision=g.version
+                AND g.state IN ('ACTIVE','PAUSED') AND g.state=o.state AND NOT a.revoked
+                AND LEAST(g.expires_at,a.expires_at)>UTC_TIMESTAMP(6)
+                """,checked(edit.objective()),id.toString(),config.tenantId(),user.requireUserId(),edit.version())==0)
+            throw missing();
     }
 
     @PostMapping("/creator/companion/{id}")
@@ -112,6 +137,21 @@ public class CompanionController {
                 """,change.state(),revoke ? "ARCHIVED" : change.state(),revoke,revoke ? 1 : 0,
                 config.tenantId(),user.requireUserId(),id.toString(),change.version(),change.state(),revoke);
         if (updated==0) throw missing();
+    }
+
+    public record Snapshot(UUID objectiveId,String objective,UUID grantId,long grantVersion) {}
+
+    @PostMapping("/internal/agent/companion/snapshot")
+    @Transactional
+    public ResponseEntity<Snapshot> snapshot(@RequestHeader(value="X-Companion-Token",required=false) String token,
+                                              @RequestBody Page page) {
+        grant(token,page);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(db.queryForObject("""
+                SELECT o.objective_id,o.objective,a.grant_id,a.version FROM companion_objective o
+                JOIN companion_grant a ON a.watch_id=o.watch_id AND a.grant_id=o.current_grant_id
+                WHERE o.watch_id=? AND o.revision=? FOR SHARE
+                """,(r,i)->new Snapshot(UUID.fromString(r.getString(1)),r.getString(2),
+                UUID.fromString(r.getString(3)),r.getLong(4)),page.id().toString(),page.version()));
     }
 
     @PostMapping("/internal/agent/companion/page")
