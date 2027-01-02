@@ -1,7 +1,10 @@
 <template>
   <section class="feed" :aria-busy="busy || working" :inert="busy || working || undefined">
     <p v-if="error" role="alert">{{ error }} <button @click="load()" :disabled="busy">刷新</button></p>
-    <template v-if="!activity">
+    <button v-if="!activity && collapsed" class="summary" @click="collapsed = false">
+      查看发现 · {{ pending.length }} 条待处理 <span v-if="ready.length"> · 有新回访</span> ›
+    </button>
+    <template v-else-if="!activity">
     <div class="bar">
       <h2 aria-live="polite">{{ headline }}</h2>
       <button v-if="others.length" class="quiet" :aria-expanded="showOthers" @click="showOthers = !showOthers">
@@ -29,7 +32,7 @@
         </details>
       </div>
       <button class="finding" :aria-expanded="opened === key" @click="expand(goal,id,key,item)">{{ item.title }}</button>
-      <p v-if="key === first?.key && (item.comments || item.danmaku)" class="counts">
+      <p v-if="opened === key && (item.comments || item.danmaku)" class="counts">
         <span v-if="item.comments">{{ item.comments }} 位评论观众</span>
         <span v-if="item.danmaku">{{ item.danmaku }} 位弹幕观众</span>
       </p>
@@ -44,7 +47,6 @@
         <button v-if="opened !== key" @click="expand(goal,id,key,item)">看原话</button>
         <button v-else @click="expand(goal,id,key,item)">收起</button>
       </div>
-      <small v-if="(key === first?.key || opened === key) && item.response === 'OPEN'">查证时，模型会在新对话中读取问题和最多 3 条原话。</small>
       <div v-if="opened === key" class="quotes" aria-live="polite">
         <p v-if="item.note">修改项 · {{ item.note }}</p>
         <CompanionFollowup v-if="item.note && item.response === 'DONE' && (data.followupEnabled || (data.followups?.[id] && data.followups[id] !== 'PREVIOUS'))"
@@ -76,7 +78,7 @@
                   <option value="DANMAKU">起草作者弹幕</option>
                 </select>
                 <textarea v-if="action === 'NOTE'" v-model.trim="note" rows="2" maxlength="500" required aria-label="修改项" placeholder="下次要改什么？" />
-                <p v-else>将问题和最多 3 条原话存入独立对话并交给模型核对。不会自动发布。</p>
+                <p v-else>我会另开对话，让 AI 核对问题和最多 3 条原话。未经确认不会发布。</p>
                 <el-button native-type="submit" type="primary" size="small" :loading="working" :disabled="action === 'NOTE' ? !note : chatting">
                   {{ action === 'NOTE' ? '保存修改项' : '进入助手' }}
                 </el-button>
@@ -94,33 +96,36 @@
         :title="entry.item.title" state="READY" @dismiss="dismissed.add(entry.key)" />
     </template>
     </template>
-    <div v-if="activity || !last || error || message" class="tools">
-      <select v-if="goals.length > 1" v-model="selected" aria-label="查看哪个目标" :disabled="busy">
-        <option v-for="g in goals" :key="g.id" :value="g.id">{{ g.title }} · {{ g.video }}</option>
+    <h3 v-if="activity">工作动态</h3>
+    <div :class="{ 'panel-card': activity }">
+    <div v-if="activity || (!collapsed && (!last || error || message))" class="tools">
+      <select v-if="goals.length > 1" v-model="selected" aria-label="选择视频" :disabled="busy">
+        <option v-for="g in goals" :key="g.id" :value="g.id">{{ g.title }}{{ goals.some(other => other.id !== g.id && other.title === g.title) ? " · " + g.video : "" }}</option>
       </select>
       <span v-else>{{ goal.title }}</span>
       <button :disabled="busy || working || (last?.outcome === 'DEFERRED' && sameDay)" @click="load(true)">
         {{ retry.has(goal.id) ? '核对检查结果' : last?.outcome === 'MORE' ? '继续检查' : '立即检查' }}
       </button>
     </div>
-    <p v-if="data && message" role="status">{{ message }}</p>
-      <details v-if="activity && last" open>
-        <summary>上次检查 · {{ last.started.slice(0,16) }} UTC</summary>
-        <p v-for="item in data.activity" :key="item.started">
-          {{ item.started.slice(0,16) }} · {{ labels[item.outcome] }}
-          <template v-if="!['FAILED','RUNNING'].includes(item.outcome)"> · 本页读取 {{ item.scanned }} 条，待归类 {{ item.pending }} 条</template>
-        </p>
-      </details>
+    <p v-if="data && message && (activity || !collapsed)" role="status">{{ message }}</p>
+    <ol v-if="activity && last" class="timeline">
+      <li v-for="item in data.activity" :key="item.started">
+        <time>{{ localTime(item.started) }}</time>
+        <strong>{{ labels[item.outcome] }}</strong>
+        <span v-if="!['FAILED','RUNNING'].includes(item.outcome)">看过 {{ item.scanned }} 条反馈</span>
+      </li>
+    </ol>
+    </div>
   </section>
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import CompanionFollowup from './CompanionFollowup.vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { companionCheck, companionInbox, handleFinding } from '@/api/agent'
 
-const labels = { AUTO_LIMIT: '自动检查额度已用完，仍可手动检查', FAILED: '检查失败，请重试', RUNNING: '检查尚未确认完成', MORE: '还有反馈待核对', DEFERRED: '今日模型额度已用完，次日可继续', DONE: '本轮已完成' }
+const labels = { AUTO_LIMIT: '自动检查额度已用完，仍可手动检查', FAILED: '检查失败，请重试', RUNNING: '正在检查', MORE: '还有反馈待核对', DEFERRED: '今天的检查次数已用完，明天继续', DONE: '检查完成' }
 const props = defineProps({ goals: { type: Array, required: true }, chatting: Boolean, activity: Boolean })
 const selected = ref(props.goals[0].id)
 const goal = computed(() => props.goals.find(g => g.id === selected.value) || props.goals[0])
@@ -132,6 +137,9 @@ const previewQuote = quotes => quotes.find(q => q.playbackMs != null) || quotes[
 const detail = ref(null), opened = ref(''), detailError = ref(false)
 const busy = ref(false), retry = new Map(), error = ref('')
 const router = useRouter()
+const route = useRoute()
+const collapsed = ref(false)
+watch(() => route.query.runId, id => { collapsed.value = !!id }, { immediate: true })
 const handling = ref(false), action = ref('CHECK'), requestId = ref(''), note = ref(''), actionError = ref(''), working = ref(false)
 const session = new AbortController()
 let lookup, timer
@@ -159,12 +167,16 @@ const headline = computed(() => busy.value ? '正在核对反馈…' : pending.v
 const last = computed(() => data.value?.activity[0])
 const sameDay = computed(() => last.value?.started.slice(0,10) === new Date().toISOString().slice(0,10))
 const message = computed(() => {
-  if (data.value?.automaticPaused) return '自动检查连续失败，已暂停。可在设置中重新开启。'
+  if (data.value?.automaticPaused) return '自动检查连续失败，已暂停。可在任务中重新开启。'
   if (!last.value) return '还没有检查过。点击「立即检查」查看评论和弹幕。'
   if (last.value.outcome !== 'DONE') return labels[last.value.outcome]
   if (data.value.inbox || Object.keys(data.value.findings).length) return ''
-  return last.value.scanned ? '本次检查暂未发现需要处理的问题。' : '本页没有可读取的反馈。'
+  return last.value.scanned ? '本次检查暂未发现需要处理的问题。' : '暂时没有新反馈。'
 })
+function localTime(started) {
+  const date = new Date(started.replace(' ', 'T') + 'Z')
+  return Number.isNaN(date.getTime()) ? started : date.toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
+}
 function timestamp(ms) {
   return [Math.floor(ms/60000), Math.floor(ms/1000)%60].map(n => String(n).padStart(2,'0')).join(':')
 }
@@ -196,7 +208,7 @@ async function load(check = false, change) {
         if (!result.findings || !Array.isArray(result.activity)) throw new Error('反馈格式错误')
         next.set(g.id,result)
       } catch {
-        error.value = '检查状态未确认，请刷新或在设置中核对授权。'
+        error.value = '检查状态未确认，请刷新或在任务中核对授权。'
       }
     }
     summaries.value = next
@@ -287,6 +299,7 @@ button {background:none;border:0;cursor:pointer;border-radius:9px;padding:8px 12
 button:hover {background:var(--workbench-soft);}
 button:disabled {opacity:.55;cursor:default;}
 .bar,.line,.tools,.actions {display:flex;align-items:center;justify-content:space-between;gap:8px;}
+.summary {background:var(--workbench-soft);color:var(--workbench-muted);border-radius:18px;font-size:13px;}
 .bar {margin:0 0 5px;}
 .outcome {font-size:14px;margin:6px 0;}
 .outcome button {color:var(--workbench-accent);}
@@ -296,8 +309,7 @@ article {background:var(--workbench-raised);border:1px solid #f0f0f1;border-radi
 .meta {display:flex;align-items:center;gap:6px;}
 .meta svg {width:22px;height:22px;stroke:#191a1d;stroke-width:1.7;fill:none;stroke-linejoin:round;stroke-linecap:round;flex:none;}
 .counts {display:flex;gap:10px;margin:0 0 4px;}
-.meta,small,.quiet,.tools,details,p {color:var(--workbench-muted);font-size:13px;}
-small {display:block;font-size:12px;margin-top:9px;line-height:1.5;}
+.meta,.quiet,.tools,details,p {color:var(--workbench-muted);font-size:13px;}
 b,a,[role=alert] {color:#075fc0;margin-right:9px;}
 .finding {display:block;text-align:left;font-size:16px;font-weight:600;padding:5px 0;overflow-wrap:anywhere;max-width:100%;}
 .lead .finding {font-size:17px;}
@@ -306,6 +318,24 @@ blockquote {background:var(--workbench-soft);border-radius:15px;padding:13px 15p
 .actions button {background:var(--workbench-soft);border-radius:22px;flex:1;font-size:15px;font-weight:500;padding:7px;}
 .actions .primary {order:1;background:linear-gradient(110deg,#0065d6,#4252e8);color:white;}
 .actions button:focus-visible,.options summary:focus-visible {outline:2px solid #0065d6;outline-offset:2px;}
+h3 {font-size:22px;font-weight:650;line-height:42px;margin:0 0 18px;}
+.panel-card .tools {margin:0;font-size:17px;color:var(--workbench-ink);font-weight:600;}
+.panel-card .tools select {padding:9px 12px;background:var(--workbench-soft);border-radius:12px;max-width:70%;}
+.panel-card .tools button {border-radius:24px;background:#bceaff;color:#06496e;font-size:16px;padding:9px 20px;}
+.panel-card .tools button:hover:not(:disabled) {background:#a4e1ff;}
+.panel-card p {font-size:16px;margin:18px 0 0;}
+.timeline {list-style:none;margin:20px 0 0;padding:22px 0 0 6px;border-top:1px solid #e6e8ec;}
+.timeline li {position:relative;display:grid;gap:5px 16px;font-size:17px;padding:0 0 24px 18px;border-left:1px solid #dce0e5;}
+.timeline li:last-child {border-color:transparent;padding-bottom:0;}
+.timeline li::before {content:"";position:absolute;left:-5px;top:8px;width:9px;height:9px;border-radius:50%;background:#959ca7;}
+.timeline li:first-child::before {background:#0098db;}
+.timeline time,.timeline span {color:var(--workbench-muted);font-size:15px;}
+@media(min-width:960px) {
+  .timeline li {grid-template-columns:1fr auto;}
+  .timeline strong {font-weight:600;}
+  .timeline time {grid-column:2;grid-row:1;}
+  .timeline span {grid-column:1;}
+}
 .tools {margin:16px 0 4px;flex-wrap:wrap;}
 .tools select {border:0;background:transparent;width:auto;max-width:65%;padding:5px;}
 summary {cursor:pointer;padding:6px 0;}
@@ -314,4 +344,20 @@ summary {cursor:pointer;padding:6px 0;}
 .options div {position:absolute;right:0;top:100%;z-index:2;display:grid;background:var(--workbench-raised);box-shadow:var(--workbench-whisper);padding:6px;border:1px solid var(--workbench-border);border-radius:14px;width:128px;}
 textarea,form select {display:block;padding:8px;border:1px solid var(--workbench-border);background:var(--workbench-raised);border-radius:8px;margin:12px 0;width:100%;box-sizing:border-box;}
 @media(max-width:520px){article{padding:12px 15px;}.lead .finding{font-size:17px;}}
+@media (min-width:960px) {
+  .bar,article {max-width:640px;}
+  .bar h2 {background:none;color:var(--workbench-muted);padding:4px 0;}
+  article {box-sizing:border-box;padding:20px 24px 22px;margin:12px 0;border-color:#e6e8ec;}
+  .meta,.quiet,.summary,.counts,.options {font-size:15px;}
+  .meta {gap:10px;}
+  .meta b {margin-right:4px;white-space:nowrap;}
+  .finding,.lead .finding {font-size:20px;font-weight:650;line-height:1.45;padding:10px 0 6px;}
+  blockquote {font-size:16px;margin:14px 0;padding:14px 16px;line-height:1.6;}
+  blockquote a {text-decoration:underline;text-underline-offset:3px;}
+  .actions button {flex:none;padding:9px 20px;font-size:16px;}
+  .actions .primary {background:#bceaff;color:#06496e;}
+  .actions .primary:hover {background:#a4e1ff;}
+  .actions button:not(.primary):hover {background:#e8ebef;}
+  .actions {gap:12px;margin-top:20px;}
+}
 </style>

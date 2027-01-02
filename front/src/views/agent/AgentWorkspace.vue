@@ -1,13 +1,14 @@
 <template>
   <div class="agent-workspace" :class="{ embedded: embedded || companion, companion, 'history-open': navigationOpen, 'is-empty': !conversationTurns.length }" @keydown.esc="closeNavigation" @keydown.tab="cycleNavigation">
-    <aside ref="historyNavigation" id="assistant-conversations" class="workspace-sidebar" aria-label="会话导航" :inert="(embedded || companion) && !navigationOpen || undefined">
+    <aside ref="historyNavigation" id="assistant-conversations" class="workspace-sidebar" aria-label="会话导航" :inert="!desktop && (embedded || companion) && !navigationOpen || undefined">
       <button class="history-close" type="button" aria-label="关闭会话历史" @click="hideNavigation">×</button>
       <router-link class="workspace-brand" to="/">EchoFrame</router-link>
       <button class="new-analysis" :disabled="busy" @click="newAnalysis"><TraceIcon name="plus" :size="16" />新对话</button>
-      <div class="history-heading">
+      <slot v-if="desktop" name="navigation" :focus-chat="focusChat" />
+      <div v-if="!desktop || history.length" class="history-heading">
         最近对话 <span>{{ history.length }}</span>
       </div>
-      <p v-if="!history.length" class="history-empty">聊过的内容会留在这里，随时回来继续。</p>
+      <p v-if="!desktop && !history.length" class="history-empty">聊过的内容会留在这里，随时回来继续。</p>
       <nav aria-label="最近对话" class="history-list">
         <button
           v-for="item in history"
@@ -87,7 +88,10 @@
             class="results"
             aria-label="个人助手对话"
           >
-            <article v-for="turn in conversationTurns" :key="turn.localId || turn.runId" class="analysis-turn" :data-stream-run="turn.runId" :class="{ 'fresh-turn': turn === freshTurn }" @animationend.self="finishEntrance(turn)">
+            <article v-for="(turn, index) in conversationTurns" :key="turn.localId || turn.runId" class="analysis-turn" :data-stream-run="turn.runId" :class="{ 'fresh-turn': turn === freshTurn }" @animationend.self="finishEntrance(turn)">
+              <time v-if="desktop && startsGroup(turn, conversationTurns[index - 1])" class="message-time" :datetime="turn.snapshot.createdAt">
+                {{ messageTime.format(new Date(turn.snapshot.createdAt)) }}
+              </time>
               <div class="user-question">
                 <span>你</span>
                 <p>{{ turn.message }}<small v-if="turn.videoId && isSegmentQuestion(turn.message)" class="turn-video"> · {{ turn.videoTitle || '当前视频' }}{{ turn.playbackMs != null ? ' · ' + Math.floor(turn.playbackMs / 60000) + ':' + String(Math.floor(turn.playbackMs / 1000) % 60).padStart(2, '0') : '' }}</small></p>
@@ -232,7 +236,7 @@
         </div>
       </div>
       <div class="composer-wrap" :class="{ 'is-generating': running && !paused }">
-        <Transition name="workbench-popover"><button v-if="showJump" type="button" class="jump-to-latest" @click="jumpToLatest"><TraceIcon name="down" :size="14" />回到最新</button></Transition>
+        <Transition name="workbench-popover"><button v-if="showJump" type="button" class="jump-to-latest" @click="jumpToLatest"><TraceIcon name="down" :size="desktop ? 20 : 14" /><span :class="{ 'sr-only': desktop }">回到最新</span></button></Transition>
         <p v-if="needsInput && !pages" class="reply-hint">助手需要你补充信息</p>
         <div v-if="!companion && turns.length && !busy && (!needsInput || pages)" class="quick-suggestions" aria-label="常用提问">
           <button v-for="item in quickSuggestions" :key="item.text" type="button" @click="useSuggestion(item)">{{ item.title }}</button>
@@ -277,6 +281,7 @@
           <p v-if="modelError" class="model-error" role="alert">{{ modelError }} <button type="button" class="text-button" :disabled="modelsLoading" @click="refreshModels">重试加载</button></p>
         </form>
         <slot name="dock" :focus-chat="focusChat" :suggestions="quickSuggestions" :pick="useSuggestion" :occupied="busy || !!focus.trim()" />
+        <slot v-if="companion && !desktop" name="navigation" :focus-chat="focusChat" />
       </div>
     </main>
   </div>
@@ -341,7 +346,7 @@ const props = defineProps({
   videoId: { type: String, default: '' },
   videoTitle: { type: String, default: '' },
 });
-const emit = defineEmits(['close', 'expand']);
+const emit = defineEmits(['close', 'expand', 'show-chat']);
 const compositionGuard = createCompositionGuard();
 const navigationOpen = ref(false), historyToggle = ref(null), historyNavigation = ref(null);
 function toggleNavigation() { navigationOpen.value = !navigationOpen.value; if (navigationOpen.value) nextTick(() => historyNavigation.value?.querySelector('button')?.focus()); }
@@ -367,9 +372,14 @@ function resizeComposer() {
   input.style.height = Math.min(max, Math.max(min, input.scrollHeight)) + 'px';
 }
 let composerObserver, navigationMedia;
-function resetWideNavigation(event) { if (!event.matches) navigationOpen.value = false; }
+const desktop = ref(false);
+function resetWideNavigation(event) {
+  desktop.value = props.companion && !event.matches;
+  if (!event.matches) navigationOpen.value = false;
+}
 onMounted(() => {
-  navigationMedia = window.matchMedia('(max-width: 760px)');
+  navigationMedia = window.matchMedia(props.companion ? '(max-width: 959px)' : '(max-width: 760px)');
+  resetWideNavigation(navigationMedia);
   navigationMedia.addEventListener('change', resetWideNavigation);
   resizeComposer();
   if (composerInput.value && !CSS.supports('field-sizing', 'content')) {
@@ -517,6 +527,13 @@ function failureLabel(code) {
 const isTerminal = terminal;
 function isSegmentQuestion(message = '') {
   return /当前(?:播放|画面|片段|视频位置)|此刻|这一(?:段|帧)|这个片段|某个片段|第\s*\d+\s*(?:秒|分钟)|\d{1,2}:\d{2}|时间点|播放位置|附近的画面/i.test(message);
+}
+const messageTime = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+function startsGroup(turn, previous) {
+  const at = Date.parse(turn.snapshot?.createdAt);
+  const before = Date.parse(previous?.snapshot?.createdAt);
+  return Number.isFinite(at) && (!Number.isFinite(before) || at - before >= 15 * 60000 ||
+    new Date(at).toDateString() !== new Date(before).toDateString());
 }
 function formatDate(value) {
   return value
@@ -797,10 +814,12 @@ async function restoreRun(id) {
   }
 }
 function selectHistory(item) {
-  hideNavigation();
+  if (props.companion) emit('show-chat');
+  if (!desktop.value) hideNavigation();
   replaceRun(item.runId, item.videoId || '');
 }
 function newAnalysis() {
+  if (props.companion) emit('show-chat');
   navigationOpen.value = false;
   historyController?.abort(); loadingHistory.value = false;
   historyMessages.value = []; historyCursor.value = ''; historySession.value = '';
@@ -2001,5 +2020,32 @@ onBeforeUnmount(() => {
   .companion .composer-wrap {padding-inline:14px;}
   .companion .composer-status {font-size:12px;}
   .companion .workspace-header {box-sizing:border-box;}
+}
+@media (min-width:960px) {
+  .agent-workspace.companion {--workbench-paper:white;--workbench-soft:#f3f3f5;background:#f5f9f8;}
+  .companion .workspace-main {border:1px solid #e5e9e8;border-radius:16px 0 0 16px;overflow:hidden;}
+  .companion .workspace-sidebar {display:flex;width:clamp(220px,16.5vw,290px);box-sizing:border-box;padding:24px 12px;background:transparent;border:0;}
+  .companion .workspace-brand {font-family:inherit;font-weight:650;font-size:20px;letter-spacing:-.5px;color:var(--workbench-ink);}
+  .companion .new-analysis {margin:22px 0 2px;border-radius:12px;padding:12px 14px;gap:12px;background:transparent;border:0;box-shadow:none;font-size:15px;}
+  .companion .history-toggle,.companion .history-close,.companion .history-heading span {display:none;}
+  .companion .workspace-header,.companion .workspace-content,.companion .composer-wrap {max-width:944px;padding-inline:32px;box-sizing:border-box;}
+  .companion .workspace-header {padding-block:20px 8px;}
+  .companion .new-analysis:hover,.companion .history-list button.selected {background:#e8eeec;}
+  .companion .history-list button {border-radius:12px;}
+  .companion .message-time {display:block;text-align:center;font-size:13px;color:#737477;margin:20px 0 16px;}
+  #app .companion .user-question p,.companion .answer-text {max-width:88%;border-radius:26px;padding:10px 19px;line-height:1.48;}
+  .companion .user-question p {background:#00a4f5;color:white;font-weight:500;}
+  .companion .turn-video {color:inherit;}
+  .companion .answer-text {background:#f2f2f4;margin:0;}
+  .companion .analysis-turn {margin:0 0 16px;}
+  .companion .user-question {margin:0 0 16px;}
+  .companion .assistant-result {gap:0;}
+  .companion .jump-to-latest {width:38px;height:38px;border:1px solid #e5e5e5;padding:0;}
+  .companion .assistant-navigation {display:flex;justify-content:center;}
+  .companion .composer-wrap {padding-bottom:28px;}
+  .companion .chat-composer {padding:8px 10px;border-radius:32px;background:white;box-shadow:0 2px 14px #171c270d;}
+  .companion .chat-composer textarea {line-height:26px;}
+  .companion .composer-controls .send-button {background:#00a4f5;}
+  .companion .composer-controls .send-button:disabled {background:#83cffb;color:white;}
 }
 </style>

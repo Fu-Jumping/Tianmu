@@ -1,37 +1,33 @@
 <template>
-  <AgentWorkspace companion creator>
+  <AgentWorkspace companion creator @show-chat="openTab('feed')" :class="{ panel: settings || editing || tab === 'activity' }">
     <template #controls="{ newChat, busy: running }">
-      <button class="portrait" aria-label="设置" :aria-expanded="settings || editing" @click="toggle">
+      <button class="portrait" aria-label="Echo 工作动态" :title="tab === 'activity' ? '返回发现' : '查看动态'" :aria-expanded="tab === 'activity'" @click="openTab(tab === 'activity' ? 'feed' : 'activity')">
         <span class="face"><img src="@/assets/companion.jpg" alt="" width="78" height="78"></span>
-        <strong>Echo<small v-if="running">正在处理…</small><small v-else-if="settings || editing">返回发现</small></strong>
+        <strong>Echo<small v-if="running">正在处理…</small></strong>
       </button>
       <div class="head-tools">
-        <button aria-label="新对话" title="新对话" :disabled="running" @click="newChat(); openTab('feed')"><EditPen /></button>
-        <router-link to="/platform/manuscripts" title="创作中心" aria-label="创作中心"><VideoCamera /></router-link>
+        <button aria-label="新对话" title="新对话" :disabled="running" @click="newChat"><EditPen /></button>
       </div>
     </template>
     <template #prefix>
-      <button type="button" class="add" aria-label="添加关注视频" title="添加关注视频" :disabled="busy || !!error" @click="start"><Plus /></button>
+      <button type="button" class="add" aria-label="常用提问" :aria-expanded="ideas" title="添加视频或使用常用提问" @click="ideas = !ideas"><Plus /></button>
     </template>
     <template #dock="{ focusChat, suggestions, pick, occupied }">
-      <div v-if="tab === 'ideas'" class="ideas">
-        <button v-for="item in suggestions" :key="item.text" :disabled="occupied" @click="pick(item); tab = 'chat'">{{ item.title }}</button>
+      <div v-if="ideas" class="ideas">
+        <button :disabled="busy || !!error" @click="start">添加关注视频</button>
+        <button v-for="item in suggestions" :key="item.text" :disabled="occupied" @click="pick(item); openTab('chat',focusChat)">{{ item.title }}</button>
       </div>
+    </template>
+    <template #navigation="{ focusChat }">
       <nav class="dock" aria-label="搭档工具">
-        <button aria-label="对话" title="对话" :aria-pressed="tab === 'chat'" @click="openTab('chat',focusChat)">
-          <svg viewBox="0 0 24 24"><path d="M21.3 11.6c0 4.8-4.1 8.5-9.3 8.5-1.5 0-3-.3-4.2-.9L3 20.7l1.6-4.1a7.8 7.8 0 0 1-1.9-5C2.7 6.9 6.9 3.3 12 3.3s9.3 3.6 9.3 8.3Z"/></svg>
+        <button aria-label="对话" title="对话" :aria-pressed="tab === 'chat' || tab === 'feed'" @click="openTab('chat',focusChat)">
+          <svg viewBox="0 0 24 24"><path d="M21.3 11.6c0 4.8-4.1 8.5-9.3 8.5-1.5 0-3-.3-4.2-.9L3 20.7l1.6-4.1a7.8 7.8 0 0 1-1.9-5C2.7 6.9 6.9 3.3 12 3.3s9.3 3.6 9.3 8.3Z"/></svg>对话
         </button>
-        <button aria-label="查看发现" title="查看发现" :aria-pressed="tab === 'feed'" @click="openTab('feed')">
-          <svg viewBox="0 0 24 24"><path d="M6 8H4a1 1 0 0 0-1 1v9a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2H9a2 2 0 0 0-2 2v13a2 2 0 0 1-2 2M11 8h5m-5 4h4"/></svg>
+        <button aria-label="动态" title="检查记录" :aria-pressed="tab === 'activity'" @click="openTab('activity')">
+          <svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="4"/><path d="m8 12 3 3 5-7"/></svg>动态
         </button>
-        <button aria-label="常用提问" title="常用提问" :aria-pressed="tab === 'ideas'" @click="tab = tab === 'ideas' ? 'chat' : 'ideas'">
-          <svg viewBox="0 0 24 24"><path d="M9 16c0-3.4-3.5-3.7-3.5-8a6.5 6.5 0 0 1 13 0c0 4.3-3.5 4.6-3.5 8H9Zm.5 3h5m-4 2.5h3"/></svg>
-        </button>
-        <button aria-label="检查记录" title="检查记录" :aria-pressed="tab === 'activity'" @click="openTab('activity')">
-          <svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="4"/><path d="m8 12 3 3 5-7"/></svg>
-        </button>
-        <button aria-label="目标管理" title="目标管理" :aria-pressed="settings && !editing" @click="toggle">
-          <svg viewBox="0 0 24 24"><path d="m5 3-3 5.3a1 1 0 0 0 .9 1.5h6a1 1 0 0 0 .9-1.5L6.8 3A1 1 0 0 0 5 3Z"/><rect x="14" y="3" width="7" height="7" rx="1.5" transform="rotate(45 17.5 6.5)"/><circle cx="6" cy="17.5" r="3.8"/><rect x="14" y="14" width="7" height="7" rx="1.8"/></svg>
+        <button aria-label="任务" title="任务" :aria-pressed="settings && !editing" @click="toggle">
+          <svg viewBox="0 0 24 24"><path d="m5 3-3 5.3a1 1 0 0 0 .9 1.5h6a1 1 0 0 0 .9-1.5L6.8 3A1 1 0 0 0 5 3Z"/><rect x="14" y="3" width="7" height="7" rx="1.5" transform="rotate(45 17.5 6.5)"/><circle cx="6" cy="17.5" r="3.8"/><rect x="14" y="14" width="7" height="7" rx="1.8"/></svg>任务
         </button>
       </nav>
     </template>
@@ -40,37 +36,38 @@
     <p v-if="error" role="alert">{{ error }} <button @click="refresh" :disabled="busy">刷新</button></p>
     <template v-if="!settings && !editing && !busy && !error">
       <CompanionFindings v-if="active.length" :activity="tab === 'activity'" :goals="active" :chatting="chatting" />
-      <p v-else class="empty">{{ goals.length ? '没有可检查的目标。请在设置里恢复目标或重新授权。' : '我是 Echo，想先看哪期视频的反馈？' }}</p>
+      <p v-else class="empty">{{ goals.length ? '暂时没有关注中的视频。你可以在任务里恢复关注。' : '我是 Echo，想先看哪期视频的反馈？' }}</p>
     </template>
-    <el-button v-if="!editing && !busy && !error && (settings || !goals.length)" type="primary" @click="start">新建目标</el-button>
-    <form v-if="editing" @submit.prevent="create">
-      <h2>跟踪一个视频里的问题</h2>
-      <label for="search-video">选择自己的视频</label>
+    <div v-if="!editing && !busy && !error && (settings || !goals.length)" class="task-heading">
+      <h2 v-if="settings">关注的视频</h2>
+      <el-button type="primary" @click="start">选择视频</el-button>
+    </div>
+    <form class="panel-card" v-if="editing" @submit.prevent="create">
+      <h2>想让我关注哪期视频？</h2>
+      <label for="search-video">搜索我的视频</label>
       <input id="search-video" v-model="query" type="search" placeholder="按标题搜索" maxlength="120"
         @input="search" @keydown.enter.prevent="search" />
       <select v-model="video" aria-label="授权视频" required @change="consent = false">
         <option disabled value="">请选择视频</option>
-        <option v-for="v in picker.items" :key="v.videoId" :value="String(v.videoId)">{{ v.title }} · {{ v.videoId }}</option>
+        <option v-for="v in picker.items" :key="v.videoId" :value="String(v.videoId)">{{ v.title }}{{ picker.items.some(other => other !== v && other.title === v.title) ? " · " + v.videoId : "" }}</option>
       </select>
       <p role="status" v-if="picker.loading">正在读取视频…</p>
       <p v-else-if="picker.errorMessage" role="alert">{{ picker.errorMessage }}</p>
       <p v-else-if="!picker.items.length">没有找到视频，请更换关键词。</p>
       <el-button v-if="picker.hasMore" :disabled="picker.loading" @click="videos.fetchPage(query,true)">加载更多</el-button>
-      <p>授权期为 30 天。搭档会读取该视频的评论、父评论和弹幕，归纳观众遇到的问题。默认手动检查，在设置中开启自动检查后，退出登录也会继续。</p>
+      <p>授权期为 30 天。搭档会读取该视频的评论、父评论和弹幕，归纳观众遇到的问题。默认手动检查，在任务中开启自动检查后，退出登录也会继续。</p>
       <p>反馈原文片段及弹幕播放位置将发送给 DeepSeek 模型服务。暂停或撤销可阻止后续读取，已发送的数据无法收回。搭档无权回复或发布。</p>
       <label><input type="checkbox" v-model="consent" required /> 我同意以上用途和范围</label>
       <div class="actions">
-        <el-button native-type="submit" type="primary" :disabled="busy || !consent || !video">授权并创建</el-button>
+        <el-button native-type="submit" type="primary" :disabled="busy || !consent || !video">授权并关注</el-button>
         <el-button :disabled="busy" @click="close">取消</el-button>
       </div>
     </form>
-    <h2 v-if="settings && !editing">关注的视频 · 已授权 {{ active.length }} 期</h2>
-    <p v-if="busy" role="status">正在更新目标…</p>
-    <article v-for="g in settings && !editing ? goals : []" :key="g.id">
-      <div>
+    <p v-if="busy" role="status">正在更新…</p>
+    <article class="panel-card" v-for="g in settings && !editing ? goals : []" :key="g.id">
+      <div class="task-body">
         <h2>{{ g.title || '视频已不可用' }}</h2>
-        <p>视频 {{ g.video }} · 评论和弹幕</p>
-        <p>{{ labels[g.state] }} · 授权截止 {{ g.expiresUtc.slice(0,16) }} UTC</p>
+        <p>{{ g.state === 'ACTIVE' ? '关注至 ' + expiry(g.expiresUtc) : labels[g.state] }}</p>
         <CompanionSchedule v-if="g.state === 'ACTIVE'" :key="g.version" :goal="g" />
         <p v-if="g.state === 'PAUSED'">恢复后如需自动检查，请重新开启。</p>
       </div>
@@ -86,7 +83,8 @@
 </template>
 
 <script setup>
-import { Plus, EditPen, VideoCamera } from '@element-plus/icons-vue'
+import { useRoute } from 'vue-router'
+import { Plus, EditPen } from '@element-plus/icons-vue'
 import AgentWorkspace from '@/views/agent/AgentWorkspace.vue'
 import { nextTick, computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import CompanionFindings from './CompanionFindings.vue'
@@ -94,11 +92,22 @@ import CompanionSchedule from './CompanionSchedule.vue'
 import { agentUser, companionGoals, getMyVideos } from '@/api/agent'
 import { createVideoPickerSearch } from '@/agent/video-picker.mjs'
 
-const labels = { ACTIVE: '已授权', PAUSED: '已暂停', REVOKED: '已撤销', EXPIRED: '已过期，请重新创建', UNAVAILABLE: '不可用' }
+function expiry(utc) {
+  const date = new Date(utc.replace(' ', 'T').slice(0,19) + 'Z')
+  return date.toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
+}
+const labels = { PAUSED: '已暂停', REVOKED: '已撤销', EXPIRED: '已过期，请重新创建', UNAVAILABLE: '不可用' }
 const goals = ref([]), busy = ref(false), error = ref(''), editing = ref(false)
 const settings = ref(false), home = ref(null)
 const active = computed(() => goals.value.filter(g => g.state === 'ACTIVE'))
 const tab = ref('chat')
+const ideas = ref(false)
+const route = useRoute()
+watch(() => route.query.runId, () => {
+  settings.value = false
+  close()
+  tab.value = 'chat'
+})
 function openTab(name, focusChat) {
   settings.value = false
   close()
@@ -124,6 +133,7 @@ function search() {
   timer = setTimeout(() => videos.fetchPage(query.value), 250)
 }
 function start() {
+  ideas.value = false
   tab.value = 'create'
   nextTick(() => home.value?.scrollIntoView({block:'start'}))
   editing.value = true
@@ -131,6 +141,7 @@ function start() {
   search()
 }
 function close() {
+  ideas.value = false
   clearTimeout(timer)
   videos.cancel()
   editing.value = false
@@ -157,7 +168,7 @@ async function update(body, id) {
     if (!signal.aborted) {
       goals.value = []
       close()
-      error.value = '目标状态未确认，请刷新后核对。'
+      error.value = '没有确认关注状态，请刷新后再看。'
     }
   } finally {
     if (!signal.aborted) busy.value = false
@@ -167,7 +178,7 @@ function create() {
   if (consent.value && video.value) update({ video: video.value, consent: true })
 }
 function change(goal, state) {
-  if (state === 'REVOKED' && !window.confirm('撤销后无法恢复，需要重新创建目标。确认撤销？')) return
+  if (state === 'REVOKED' && !window.confirm('撤销后无法恢复，需要重新授权。确认撤销？')) return
   update({ version: goal.version, state }, goal.id)
 }
 function refresh() { update() }
@@ -183,11 +194,13 @@ onBeforeUnmount(reset)
 </script>
 
 <style scoped>
+.panel :deep(.workspace-content > :not(.companion)),
+.panel :deep(.composer-wrap > :not(.dock)) {display:none;}
 .head-tools,.dock,.portrait strong {background:linear-gradient(#f6f6f7,#fff);border:1px solid #dedfe1;box-shadow:inset 0 1px 3px #00000006,0 3px 13px #00000006;}
 .head-tools,.dock {display:flex;align-items:center;border-radius:40px;}
 .head-tools {justify-self:end;}
-.head-tools button,.head-tools a,.dock button,.portrait,.add,.ideas button {border:0;color:#141415;cursor:pointer;font:inherit;display:flex;align-items:center;justify-content:center;}
-.head-tools button,.head-tools a,.dock button,.add {background:none;border-radius:32px;height:42px;width:42px;}
+.head-tools button,.dock button,.portrait,.add,.ideas button {border:0;color:#141415;cursor:pointer;font:inherit;display:flex;align-items:center;justify-content:center;}
+.head-tools button,.dock button,.add {background:none;border-radius:32px;height:42px;width:42px;}
 .add {width:30px;height:36px;flex-shrink:0;}
 .head-tools svg,.add svg {width:22px;height:22px;}
 .head-tools button:disabled,.dock button:disabled,.add:disabled,.ideas button:disabled {opacity:.45;cursor:default;}
@@ -195,28 +208,44 @@ onBeforeUnmount(reset)
 .face {border-radius:50%;width:78px;height:78px;overflow:hidden;box-shadow:0 2px 11px #452e1714;z-index:1;}
 .portrait img {width:100%;height:100%;object-fit:cover;object-position:center top;transform:scale(1.34);transform-origin:50% 17%;}
 .portrait strong {font-size:14px;letter-spacing:-.2px;display:flex;flex-direction:column;border-radius:16px;margin-top:-8px;padding:10px 13px 6px;font-weight:600;}
-.portrait small {font-weight:400;font-size:11px;color:#62656b;}
-.dock {margin:9px auto 0;padding:3px;max-width:390px;}
-.dock button {flex:1;height:52px;}
-.dock svg {width:25px;height:25px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;}
-.head-tools :is(a,button):hover,.dock button:hover,.dock button[aria-pressed=true],.add:hover {background:#ecedef;}
+.portrait small {font-weight:400;font-size:15px;color:#62656b;}
+.dock {margin:9px auto 0;padding:3px;max-width:300px;}
+.dock button {flex:1;height:44px;gap:5px;font-size:14px;}
+.dock svg {width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;}
+.head-tools button:hover,.dock button:hover,.dock button[aria-pressed=true],.add:hover {background:#ecedef;}
 .ideas {display:flex;gap:6px;flex-wrap:wrap;justify-content:center;margin-top:10px;}
 .ideas button {padding:8px 12px;border-radius:18px;background:#eceef1;color:#141415;font-size:13px;}
 .companion {color:var(--workbench-ink);overflow-wrap:anywhere;line-height:1.55;margin:0 0 12px;}
 @media(max-height:720px){.face{height:52px;width:52px;}.dock button{height:39px;}}
-article,.actions {display:flex; align-items:center; gap:12px; flex-wrap:wrap;}
-article {justify-content:space-between;}
-article { border-top: 1px solid #e4e9f0; padding: 22px 0; }
-h2 { margin:0; line-height:1.4; }
-h2 { font-size: 17px; }
-p { font-size: 14px; line-height: 1.7; color: #52627a; margin: 6px 0; }
-form, .empty { border-radius: 12px; background: #f5f8fc; padding: 20px; margin-bottom: 24px; }
-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
-select, input[type=search] { width: 100%; background: white; color: inherit; border: 1px solid #abb8ca; padding: 10px; border-radius: 6px; }
+.panel .companion {max-width:640px;margin:0 auto;width:100%;}
+.companion :deep(.panel-card) {background:white;border:1px solid #e6e8ec;border-radius:22px;box-shadow:0 3px 18px #171c2709;padding:22px 24px;box-sizing:border-box;margin-bottom:16px;}
+.task-heading,.actions {display:flex;align-items:center;gap:12px;flex-wrap:wrap;}
+.task-heading {justify-content:space-between;margin-bottom:18px;}
+.task-heading h2 {font-size:22px;}
+h2 {font-size:20px;font-weight:650;line-height:1.45;margin:0;}
+p {font-size:16px;line-height:1.6;color:var(--workbench-muted);margin:6px 0;}
+.task-body {margin-bottom:20px;}
+form {display:grid;grid-template-columns:minmax(0,1fr);gap:12px;font-size:16px;}
+select,input[type=search] {width:100%;box-sizing:border-box;background:var(--workbench-soft);color:inherit;font:inherit;border:1px solid transparent;padding:12px;border-radius:12px;}
+@media(max-width:520px){.companion :deep(.panel-card){padding:16px;}}
 [role=alert] { color: #a12b2b; }
 .actions .el-button { margin:0; }
-.companion :deep(.el-button) {border-radius:24px;}
-.companion :deep(.el-button--primary) {background:#0765d5;border-color:#0765d5;}
+.companion :deep(.el-button) {border-radius:24px;font-size:16px;height:42px;padding:0 20px;}
+.companion :deep(.el-button--primary) {background:#bceaff;border:0;color:#06496e;}
+.companion :deep(.el-button--primary:hover:not(:disabled)) {background:#a4e1ff;}
+.companion :deep(.el-button:disabled) {opacity:.55;}
+.actions .el-button:not(.el-button--primary) {background:var(--workbench-soft);color:inherit;border:none;}
+.actions .el-button--danger:not(.el-button--primary) {background:transparent;color:#ac3841;}
+.actions .el-button:not(.el-button--primary):hover {background:#e8ebef;}
 .empty {width:fit-content;border-radius:19px 19px 19px 5px;padding:11px 15px;background:#ebebee;color:inherit;font-size:16px;}
-form {background:white;border:1px solid var(--workbench-border);border-radius:22px;}
+@media (min-width:960px) {
+  .head-tools {display:none;}
+  .face {width:62px;height:62px;}
+  .portrait strong {flex-direction:row;gap:6px;align-items:center;font-size:17px;border-radius:22px;margin-top:3px;padding:3px 10px 3px 13px;background:white;box-shadow:none;}
+  .portrait strong::after {content:"›";color:#83878b;}
+  .dock {flex-direction:column;border:0;box-shadow:none;background:none;border-radius:0;margin:0 0 30px;padding:0;gap:1px;}
+  .dock button {flex:none;width:100%;justify-content:flex-start;gap:12px;border-radius:12px;padding-inline:14px;}
+  .dock button[aria-pressed=true] {background:#e8eeec;font-weight:500;}
+  .panel :deep(.composer-wrap) {display:none;}
+}
 </style>
