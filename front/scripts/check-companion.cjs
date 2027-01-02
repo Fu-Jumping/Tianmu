@@ -53,7 +53,7 @@ async function run() {
         if (pathname.startsWith('/api/agent/videos/mine'))
           return route.fulfill({ json: { items: [{ videoId: '123', title: 'Java 入门 · 环境安装' }] } })
         if (pathname === '/api/agent/companion/' + draftId + '/create') {
-          expect(request.postDataJSON()).toEqual({ video: '123', sessionId: mainId, consent: true })
+          expect(request.postDataJSON()).toEqual({ video: '123', sessionId: mainId, objective: 'JDK 下载版本', consent: true })
           confirmed++
           goals.push({ id: 'goal', video: '123', title: 'Java 入门', state: 'ACTIVE', version: 1, expiresUtc: '2027-02-01 12:00' })
           return route.fulfill({ json: 'goal' })
@@ -152,11 +152,11 @@ async function run() {
         if (pathname === '/api/agent/runs' && request.method() === 'POST') {
           if (showMain) {
             const body = request.postDataJSON()
-            if (body.message === '以后帮我盯着这期视频的评论' || body.message === '暂停视频123的关注') {
+            if (body.message === '以后帮我盯着这期视频的评论，尤其是下载版本' || body.message === '暂停视频123的关注') {
               const creating = body.message.startsWith('以后')
               return route.fulfill({ json: {
                 runId: creating ? draftId : pauseId, sessionId: mainId, status: 'SUCCEEDED', route: 'DIRECT',
-                preparation: { specification: { type: 'companion.goal', conditions: { action: creating ? 'CREATE' : 'PAUSED', video: '123' } } },
+                preparation: { specification: { type: 'companion.goal', conditions: { action: creating ? 'CREATE' : 'PAUSED', video: '123', objective: creating ? '下载版本' : undefined } } },
                 answer: { text: '请确认。', evidenceIds: [] }
               } })
             }
@@ -250,8 +250,12 @@ async function run() {
         return route.fulfill({ path: file }).catch(() => route.abort())
       })
       page.on('pageerror', error => console.error(error.message))
-      await page.goto('http://localhost/platform')
       const button = name => page.getByRole('button', { name, exact: true })
+      if (width === 1440) {
+        await page.goto('http://localhost/')
+        await button('打开个人助手').click()
+        await expect(page).toHaveURL(/\/platform\/companion$/)
+      } else await page.goto('http://localhost/platform')
       await expect(page.locator('.portrait strong')).toHaveText('Echo Dots')
       await expect(button('选择视频')).toBeVisible({ timeout: 8000 })
       if (process.env.COMPANION_SHOTS) await page.screenshot({ path: path.join(process.env.COMPANION_SHOTS, 'empty-' + width + '.png') })
@@ -581,10 +585,12 @@ async function run() {
         goals.length = 0
         automatic = false
         await page.goto('http://localhost/platform/companion')
-        await input.fill('以后帮我盯着这期视频的评论')
+        await input.fill('以后帮我盯着这期视频的评论，尤其是下载版本')
         await input.press('Enter')
         await button('核对视频 123 的授权范围').click()
         await expect(page.getByLabel('授权视频')).toHaveValue('123')
+        await expect(page.locator('#goal-objective')).toHaveValue('下载版本')
+        await page.locator('#goal-objective').fill('JDK 下载版本')
         await expect(button('授权并关注')).toBeDisabled()
         expect(confirmed).toBe(0)
         await page.getByLabel(/同时开启自动检查/).check()
