@@ -73,7 +73,7 @@ class CreatorInteractionTest {
             Map<String,Object> item = kind.equals("COMMENT") ? Map.of("text","你们最喜欢哪个片段？") : Map.of("text","这里的鸭子出场啦", "playback_ms",1000);
             if (context.message().contains("附带的原话") && context.observations().stream().noneMatch(r -> r.tool().equals(draft))) {
                 item = new HashMap<>(item);
-                item.put("text","这期确实漏讲了，下一期补上。");
+                item.put("text","这期确实漏讲了，下一期补上 17 个案例。");
             }
             return Decision.tool(draft,Map.of("video_id",1001,"video_evidence_id",observed.get().evidenceId(),"items",List.of(item)));
         });
@@ -363,6 +363,7 @@ class CreatorInteractionTest {
             }
             var draft = drafts.get(run.id);
             assertTrue(run.execution().observations().stream().anyMatch(r -> r.data().toString().contains("AUTHOR_COMMITMENT")));
+            assertTrue(run.execution().observations().stream().anyMatch(r -> r.data().toString().contains("UNSUPPORTED_NUMBER")));
             assertFalse(draft.items().get(0).text().contains("下一期"));
             assertEquals("1001",draft.videoId());
             assertEquals(action.name(),draft.kind());
