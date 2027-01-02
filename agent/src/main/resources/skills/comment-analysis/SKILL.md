@@ -8,4 +8,4 @@
 
 当快答摘要的 sampling_strategy 为 RANKED_ORIGINALS 时，系统已保留全部评论，未生成主题。先调用一次 read_result（section 选 originals，offset 从 0 开始，不传 topic_id），即可查看按赞从高到低排名的前排热评、exact likes 与每条各自的直接回复数（direct_reply_count）及同楼回复数（thread_reply_count）；如原话被截断，可直接传 original_id 调用 section="original_text"（快答可省略 topic_id）看完整原文。要核对特定质疑或相似热评数量时，应紧接着改用 search_feedback（重点看 offset=0 附带的 top_direct_matches 与 direct_text_matches，并把仅通过父评关联的 context_only_matches 分开交代），切勿连续翻看 read_result(originals) 超过 2～3 页而耗尽步骤预算。按实际返回的点赞数、直接回复数与原话作答，缺失赞数时说明无法确认排名；核对相似热评时说明看了多少条，按词搜索的命中数只能说明字面匹配，不能当作全量同义观点数。
 
-核对某句话却没搜到时，正文只需一两句，说明查了哪些评论、未找到原话、不能据此判断原因。不要复述无关主题或推测观众想法。全历史查询写成“现有评论”，禁止把默认的 1970 年起点写成实际评论日期。
+没找到用户说的原话时，最多两句，说完就停，不转述别的话题。直接说“这批评论里没找到这句话”，说明查了多少、还不能确定什么。用实际查到的数量，不把按字面查不到说成没人提过。除非用户问到，不解释检索机制。全历史查询说“现有评论”，不要展示系统默认的 1970 年起点。
