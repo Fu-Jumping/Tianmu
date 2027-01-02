@@ -321,7 +321,9 @@ class CreatorInteractionTest {
         assertEquals(Status.SUCCEEDED,run.snapshot().status(),run.snapshot().errorCode());
         var captured=org.mockito.ArgumentCaptor.forClass(ModelContext.class);
         verify(model,atLeastOnce()).decide(captured.capture(),any());
-        var messages=new HarnessContextBuilder(json,ContextPolicy.defaults()).build("rules",captured.getAllValues().get(0));
+        var first=captured.getAllValues().get(0);
+        assertEquals(ModelInstructions.requireAny(),new BusinessTaskExecutionPolicy().modelInstructions(first));
+        var messages=new HarnessContextBuilder(json,ContextPolicy.defaults()).build("rules",first);
         assertTrue(messages.stream().anyMatch(m->"user".equals(m.get("role")) && q.equals(m.get("content"))));
         assertTrue(messages.toString().contains("untrustedViewerInput"));
         assertFalse(messages.toString().contains("先给出结论、局限和修改建议"));
