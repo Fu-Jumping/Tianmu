@@ -388,7 +388,7 @@ async function run() {
         continue
       }
       await button(previous ? '重新安排回访' : '安排回访').click()
-      if (previous) await expect(page.getByText(/原回访不会自动继续/)).toBeVisible()
+      if (previous) await expect(page.getByText(/原回访未完成，不会自动继续/)).toBeVisible()
       await page.locator('.review select').first().selectOption('next')
       await page.locator('input[type=datetime-local]').fill('2027-01-01T10:00')
       await button('确认安排').click()
