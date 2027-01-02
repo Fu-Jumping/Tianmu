@@ -30,7 +30,7 @@
         </button>
         <div v-if="opened === id" class="quotes" aria-live="polite">
           <p v-if="item.note">修改项 · {{ item.note }}</p>
-          <CompanionFollowup v-if="item.note && item.response === 'DONE' && (data.followupEnabled || data.followups?.[id])"
+          <CompanionFollowup v-if="item.note && item.response === 'DONE' && (data.followupEnabled || (data.followups?.[id] && data.followups[id] !== 'PREVIOUS'))"
             :goal="goal" :goals="goals" :finding="id" :state="data.followups?.[id]"
             @updated="data.followups[id] = $event" />
           <p v-if="detailError" role="alert">原话暂时无法核对，请重新展开。</p>
