@@ -63,6 +63,10 @@ async function forget(item){await act(async current=>{const path=`/memories/${it
 async function mode(value){if(value===settings.value.mode)return;await act(async current=>{const result=await request('/memory-settings',{method:'PATCH',body:JSON.stringify({expectedVersion:settings.value.version,mode:value})});if(current===generation)settings.value=result})}
 async function automatic(value){await act(async current=>{const result=await request('/memory-settings/automatic',{method:'PUT',body:JSON.stringify({expectedVersion:settings.value.version,enabled:value})});if(current===generation)settings.value=result})}
 async function reset(){await act(async current=>{await request('/memories/reset',{method:'POST',headers:{'Idempotency-Key':key('reset:'+settings.value.sequence+':'+settings.value.eraseEpoch)}});if(current!==generation)return;pending=null;resetConfirm.value=false;forgetting.value=null;cancelEdit();notice.value='已清空全部记忆。';await list(undefined,false,current)})}
+// Disabling a control during a save can drop keyboard focus outside the dialog.
+watch(busy, loading => {
+  if (!loading && document.activeElement === document.body) closeButton.value?.focus()
+}, { flush: 'post' })
 function trap(event){const controls=[...panel.value.querySelectorAll('button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled)')];const first=controls[0],last=controls.at(-1);if(event.shiftKey && document.activeElement===first){event.preventDefault();last?.focus()}else if(!event.shiftKey && document.activeElement===last){event.preventDefault();first?.focus()}}
 watch(()=>user.user?.token,()=>{generation++;controller.abort();controller=new AbortController();items.value=[];topics.value=[];settings.value=null;busy.value=false;notice.value='';forgetting.value=null;resetConfirm.value=false;cancelEdit();if(user.isLogin)load()})
 watch(()=>props.videoId,()=>{if(scopeType.value==='VIDEO'){generation++;controller.abort();controller=new AbortController();busy.value=false;items.value=[];forgetting.value=null;cancelEdit();if(!props.videoId)scopeType.value='USER';refresh()}})
