@@ -1,17 +1,15 @@
 <template>
-  <section class="companion" aria-labelledby="companion-title">
-    <header>
-      <h1 id="companion-title">{{ settings ? '目标设置' : '常驻搭档' }}</h1>
-      <el-button v-if="goals.length || editing" text @click="toggle">{{ settings || editing ? '返回发现' : '设置' }}</el-button>
-    </header>
+  <AgentWorkspace companion creator>
+    <template #controls>
+      <button class="gear" aria-label="设置" :aria-expanded="settings || editing" @click="toggle">
+        {{ settings || editing ? '返回发现' : active.length ? '已授权 · ' + active.length + ' 期' : '设置' }}
+      </button>
+    </template>
+    <template #opening="{ busy: chatting }">
+    <section ref="home" class="companion" aria-label="常驻搭档">
     <p v-if="error" role="alert">{{ error }} <button @click="refresh" :disabled="busy">刷新</button></p>
     <template v-if="!settings && !editing && !busy && !error">
-      <template v-if="active.length">
-        <select v-if="active.length > 1" v-model="selected" aria-label="查看哪个目标">
-          <option v-for="g in active" :key="g.id" :value="g.id">{{ g.title }} · {{ g.video }}</option>
-        </select>
-        <CompanionFindings :key="current.id + ':' + current.version" :goal="current" :goals="active" :show-title="active.length === 1" />
-      </template>
+      <CompanionFindings v-if="active.length" :goals="active" :chatting="chatting" />
       <p v-else class="empty">{{ goals.length ? '没有可检查的目标。请在设置里恢复目标或重新授权。' : '选择一期教程，看看观众在哪些地方遇到了问题。' }}</p>
     </template>
     <el-button v-if="!editing && !busy && !error && (settings || !goals.length)" type="primary" @click="start">新建目标</el-button>
@@ -52,10 +50,13 @@
       </div>
     </article>
   </section>
+    </template>
+  </AgentWorkspace>
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import AgentWorkspace from '@/views/agent/AgentWorkspace.vue'
+import { nextTick, computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import CompanionFindings from './CompanionFindings.vue'
 import CompanionSchedule from './CompanionSchedule.vue'
 import { agentUser, companionGoals, getMyVideos } from '@/api/agent'
@@ -63,12 +64,12 @@ import { createVideoPickerSearch } from '@/agent/video-picker.mjs'
 
 const labels = { ACTIVE: '已授权', PAUSED: '已暂停', REVOKED: '已撤销', EXPIRED: '已过期，请重新创建', UNAVAILABLE: '不可用' }
 const goals = ref([]), busy = ref(false), error = ref(''), editing = ref(false)
-const settings = ref(false), selected = ref('')
+const settings = ref(false), home = ref(null)
 const active = computed(() => goals.value.filter(g => g.state === 'ACTIVE'))
-const current = computed(() => active.value.find(g => g.id === selected.value) || active.value[0])
 function toggle() {
   settings.value = !settings.value && !editing.value
   close()
+  nextTick(() => home.value?.scrollIntoView({ block: 'start' }))
 }
 const query = ref(''), video = ref(''), consent = ref(false)
 const picker = reactive({ items: [] })
@@ -108,7 +109,6 @@ async function update(body, id) {
     if (!signal.aborted) {
       goals.value = data
       if (body?.consent) settings.value = false
-      selected.value = current.value && !body?.consent ? current.value.id : active.value[0]?.id || ''
     }
   } catch {
     if (!signal.aborted) {
@@ -140,13 +140,13 @@ onBeforeUnmount(reset)
 </script>
 
 <style scoped>
-.companion { padding: clamp(14px, 3vw, 36px); color: #25334b; overflow-wrap: anywhere; }
-header, article, .actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-header, article { justify-content: space-between; }
+.companion { color:var(--workbench-ink); overflow-wrap:anywhere; line-height:1.6; margin:12px 0 24px; }
+.gear { font:inherit; font-size:13px; background:none; border:0; cursor:pointer; padding:8px; color:var(--workbench-muted); }
+.gear:hover { color:var(--workbench-accent); }
+article,.actions {display:flex; align-items:center; gap:12px; flex-wrap:wrap;}
+article {justify-content:space-between;}
 article { border-top: 1px solid #e4e9f0; padding: 22px 0; }
-header { margin-bottom: 24px; }
-h1, h2 { margin: 0; line-height: 1.4; }
-h1 { font-size: 24px; }
+h2 { margin:0; line-height:1.4; }
 h2 { font-size: 17px; }
 p { font-size: 14px; line-height: 1.7; color: #52627a; margin: 6px 0; }
 form, .empty { border-radius: 12px; background: #f5f8fc; padding: 20px; margin-bottom: 24px; }

@@ -12,12 +12,16 @@ async function run() {
       { width: 1280, previous: false, followupEnabled: true }
     ]) {
       const page = await browser.newPage({ viewport: { width, height: 900 } })
+      page.setDefaultTimeout(6000)
       await page.addInitScript(() => localStorage.setItem('TIANMU_USER', JSON.stringify({ userId: '9', token: 'fixture', nickname: '测试创作者' })))
       const goals = []
       let response = 'OPEN', unread = 1, failOnce = true
       let review
       let checked = false, note = '', sends = 0, queried = false
       const runId = '12345678-1234-4234-8234-123456789123'
+      const checkRun = '22345678-1234-4234-8234-123456789123'
+      const sessionId = '32345678-1234-4234-8234-123456789123'
+      const replyRun = '42345678-1234-4234-8234-123456789123'
       const draft = { runId, videoId: '123', kind: 'COMMENT', version: 2, state: 'DRAFT',
         items: [{ id: '42', text: '设置环境变量后请重新打开终端。', playbackMs: null }] }
       let automatic = false
@@ -39,6 +43,7 @@ async function run() {
           checked = true
           return route.fulfill({ status: 200, body: '' })
         }
+        if (pathname === '/api/agent/companion/next') return route.fulfill({ json: { findings: {}, activity: [] } })
         if (pathname === '/api/agent/companion/goal') return route.fulfill({ json: checked ? {
           inboxEnabled: true, followupEnabled, followups: review ? { first: review.state } : previous && note ? { first: 'PREVIOUS' } : {},
           findings: { first: '环境变量的配置步骤不清楚' },
@@ -72,10 +77,24 @@ async function run() {
         }
         if (pathname.endsWith('/inbox/first/runs')) {
           const params = new URL(request.url()).searchParams
+          if (params.get('action') === 'CHECK') {
+            expect(params.get('request')).toBeTruthy()
+            return route.fulfill({ json: { runId: checkRun } })
+          }
           expect(params.get('action')).toBe('COMMENT')
           expect(params.get('request')).toBeTruthy()
           expect(params.get('version')).toBe('1')
           return route.fulfill({ json: { runId } })
+        }
+        if (pathname === '/api/agent/runs/' + checkRun) return route.fulfill({ json: {
+          runId: checkRun, sessionId, status: 'SUCCEEDED', task: { originalQuery: '查证视频123中的问题' },
+          answer: { text: '没有展示重启终端的步骤。', evidenceIds: [] }
+        } })
+        if (pathname === '/api/agent/sessions/' + sessionId + '/messages') return route.fulfill({ json: [] })
+        if (pathname === '/api/agent/runs' && request.method() === 'POST') {
+          expect(request.postDataJSON()).toMatchObject({ sessionId, context: { videoId: '123' } })
+          return route.fulfill({ json: { runId: replyRun, sessionId, status: 'SUCCEEDED',
+            answer: { text: '建议补充重启说明。', evidenceIds: [] } } })
         }
         if (pathname === '/api/agent/runs/' + runId) return route.fulfill({ json: {
           runId, status: 'SUCCEEDED', task: { originalQuery: '为视频123生成评论草稿', specification: { type: 'creator.draft', conditions: { video_id: 123 } } },
@@ -138,7 +157,7 @@ async function run() {
       await page.getByLabel('授权视频').selectOption('123', { timeout: 6000 })
       await expect(button('授权并创建')).toBeDisabled()
       await page.getByRole('checkbox').check()
-      await expect(page.locator('.companion')).toContainText('DeepSeek')
+      await expect(page.locator('section.companion')).toContainText('DeepSeek')
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
       if (process.env.COMPANION_SHOTS) await page.screenshot({ path: path.join(process.env.COMPANION_SHOTS, 'grant-' + width + '.png') })
       await button('授权并创建').click()
@@ -146,8 +165,18 @@ async function run() {
       await expect(page.getByText(/检查状态未确认/)).toBeVisible()
       await button('刷新').click()
       await expect(page.getByText('新提醒')).toBeVisible()
+      if (process.env.COMPANION_SHOTS) await page.screenshot({ path: path.join(process.env.COMPANION_SHOTS, 'home-' + width + '.png') })
+      expect(unread).toBe(1)
+      await button('帮我查一下').click()
+      await expect(page.getByText('没有展示重启终端的步骤。')).toBeVisible()
+      await page.locator('#assistant-message').fill('怎么改？')
+      await page.locator('#assistant-message').press('Enter')
+      await expect(page.getByText('建议补充重启说明。')).toBeVisible()
+      await expect(page).toHaveURL(new RegExp('/platform/companion.*' + replyRun))
+      if (process.env.COMPANION_SHOTS) await page.screenshot({ path: path.join(process.env.COMPANION_SHOTS, 'chat-' + width + '.png') })
+      await button('还有 1 条待处理').click()
       await expect(page.getByText('待核实')).toBeVisible()
-      const audio = page.getByRole('button', { name: /环境变量/ })
+      const audio = page.locator('.finding').filter({ hasText: '环境变量' })
       await audio.press('Enter')
       await expect(page.getByText('新提醒')).toHaveCount(0)
       await expect(page.getByText('02:05 附近')).toHaveAttribute('href','/video/123?t=125')
@@ -156,11 +185,13 @@ async function run() {
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
       if (process.env.COMPANION_SHOTS) await page.screenshot({ path: path.join(process.env.COMPANION_SHOTS, 'inbox-' + width + '.png') })
       for (const [name, state] of [['别再提醒', 'MUTED'], ['不准确', 'INACCURATE'], ['已处理', 'DONE']]) {
+        await audio.locator('..').locator('summary').first().click()
         await button(name).click()
         await expect(page.getByText('待处理 1')).toBeVisible()
         expect(response).toBe(state)
         await button('其他发现 1').click()
         await audio.click()
+        await audio.locator('..').locator('summary').first().click()
         await button('恢复待办').click()
         await expect(page.getByText('待处理 2')).toBeVisible()
         expect(response).toBe('OPEN')
@@ -194,13 +225,14 @@ async function run() {
       await expect(result).toContainText('环境变量还是不会配')
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
       if (process.env.COMPANION_SHOTS) await result.screenshot({ path: path.join(process.env.COMPANION_SHOTS, 'review-' + width + '.png') })
+      await audio.locator('..').locator('summary').first().click()
       await button('恢复待办').click()
       await audio.click()
       await button('处理').click()
       await page.getByLabel('处理方式').selectOption('COMMENT')
       if (process.env.COMPANION_SHOTS) await page.screenshot({ path: path.join(process.env.COMPANION_SHOTS, 'action-' + width + '.png') })
       await button('进入助手').click()
-      await expect(page).toHaveURL(new RegExp('/agent.*' + runId))
+      await expect(page).toHaveURL(new RegExp('/platform/companion.*' + runId))
       const editor = page.locator('.creator-draft textarea')
       await editor.fill('请重启终端。', { timeout: 8000 })
       await page.locator('.creator-draft input[type=checkbox]').check()

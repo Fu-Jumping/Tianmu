@@ -1,6 +1,6 @@
 <template>
-  <div class="agent-workspace" :class="{ embedded, 'history-open': navigationOpen, 'is-empty': !conversationTurns.length }" @keydown.esc="closeNavigation" @keydown.tab="cycleNavigation">
-    <aside ref="historyNavigation" id="assistant-conversations" class="workspace-sidebar" aria-label="会话导航" :inert="embedded && !navigationOpen || undefined">
+  <div class="agent-workspace" :class="{ embedded: embedded || companion, companion, 'history-open': navigationOpen, 'is-empty': !conversationTurns.length }" @keydown.esc="closeNavigation" @keydown.tab="cycleNavigation">
+    <aside ref="historyNavigation" id="assistant-conversations" class="workspace-sidebar" aria-label="会话导航" :inert="(embedded || companion) && !navigationOpen || undefined">
       <button class="history-close" type="button" aria-label="关闭会话历史" @click="hideNavigation">×</button>
       <router-link class="workspace-brand" to="/">EchoFrame</router-link>
       <button class="new-analysis" :disabled="busy" @click="newAnalysis"><TraceIcon name="plus" :size="16" />新对话</button>
@@ -28,27 +28,30 @@
     <main class="workspace-main" :inert="navigationOpen || undefined">
       <header class="workspace-header">
         <div class="workspace-header-leading">
-          <div class="assistant-identity"><span class="brand-symbol"><EchoMark /></span><strong>个人助手</strong><span v-if="pages" class="replay-caption">示例回放</span></div>
+          <div class="assistant-identity"><span class="brand-symbol"><EchoMark /></span><strong>{{ companion ? 'EchoFrame / 搭档' : '个人助手' }}</strong><span v-if="pages" class="replay-caption">示例回放</span></div>
           <nav class="assistant-navigation" aria-label="助手功能">
-            <button v-if="memoryEnabled" ref="memoryToggle" type="button" class="header-action labeled-action" aria-label="管理个人记忆" @click="memoryOpen = true"><TraceIcon name="layers" :size="16" /><span>记忆</span></button>
+            <slot name="controls" />
+            <button v-if="memoryEnabled && !companion" ref="memoryToggle" type="button" class="header-action labeled-action" aria-label="管理个人记忆" @click="memoryOpen = true"><TraceIcon name="layers" :size="16" /><span>记忆</span></button>
             <button ref="historyToggle" type="button" class="history-toggle labeled-action" aria-label="打开会话历史" aria-controls="assistant-conversations" :aria-expanded="navigationOpen" @click="toggleNavigation"><TraceIcon name="list" :size="16" /><span>历史</span></button>
-            <button type="button" class="header-action labeled-action mobile-new" aria-label="新对话" :disabled="busy" @click="newAnalysis"><TraceIcon name="plus" :size="16" /><span>新建</span></button>
+            <button v-if="!companion || conversationTurns.length" type="button" class="header-action labeled-action mobile-new" aria-label="新对话" :disabled="busy" @click="newAnalysis"><TraceIcon name="plus" :size="16" /><span>新建</span></button>
           </nav>
         </div>
         <div class="workspace-header-actions">
           <router-link v-if="pages" class="back-video trace-shortcut" to="/trace">运行追踪</router-link>
+          <router-link v-if="companion" class="back-video" to="/platform/manuscripts">创作中心</router-link>
           <button v-if="embedded" type="button" class="header-action" aria-label="展开个人助手" title="展开助手" @click="$emit('expand')"><TraceIcon name="fit" :size="18" /></button>
           <button v-if="embedded" type="button" class="header-action close-assistant" aria-label="关闭个人助手" @click="$emit('close')">×</button>
-          <router-link v-else class="back-video" :to="form.videoId ? '/video/' + form.videoId : '/'">返回{{ form.videoId ? '视频' : '网站' }} ↗</router-link>
+          <router-link v-else-if="!companion" class="back-video" :to="form.videoId ? '/video/' + form.videoId : '/'">返回{{ form.videoId ? '视频' : '网站' }} ↗</router-link>
         </div>
       </header>
       <MemoryManager v-if="memoryOpen" :video-id="form.videoId" @close="closeMemory" />
-      <VideoContentIndex v-if="form.videoId && !contextPending" :key="form.videoId" :video-id="form.videoId" :video-title="contextTitle" @remove="form.videoId = ''" />
-      <VideoNotes v-if="form.videoId && !contextPending" :key="form.videoId" :video-id="form.videoId" />
+      <VideoContentIndex v-if="!companion && form.videoId && !contextPending" :key="form.videoId" :video-id="form.videoId" :video-title="contextTitle" @remove="form.videoId = ''" />
+      <VideoNotes v-if="!companion && form.videoId && !contextPending" :key="form.videoId" :video-id="form.videoId" />
       <div ref="conversationElement" class="conversation-scroll" :style="fadeStyle" @scroll.passive="trackConversationScroll" @wheel.passive="markConversationIntent" @touchstart.passive="markConversationIntent" @keydown="markConversationIntent">
         <div ref="conversationContent" class="workspace-content">
+          <slot name="opening" :busy="busy || !!focus.trim()" />
           <button v-if="historyCursor" class="text-button" :disabled="loadingHistory" @click="loadOlderMessages">{{ loadingHistory ? '正在读取…' : '加载更早的消息' }}</button>
-          <section v-if="!conversationTurns.length" class="workspace-intro" :class="{ 'general-intro': !form.videoId && !contextPending }">
+          <section v-if="!companion && !conversationTurns.length" class="workspace-intro" :class="{ 'general-intro': !form.videoId && !contextPending }">
             <div class="welcome-symbol" aria-hidden="true"><EchoMark /></div>
             <h1>{{ contextPending ? '正在确认视频访问权限' : form.videoId ? '了解这条视频' : '今天想聊什么？' }}</h1>
             <p v-if="contextPending || form.videoId">{{ contextPending ? '确认后展示当前可用的功能。' : creator ? '查看观众反馈，或起草评论和弹幕。' : '可以从当前播放位置开始提问。' }}</p>
@@ -232,7 +235,7 @@
       <div class="composer-wrap" :class="{ 'is-generating': running && !paused }">
         <Transition name="workbench-popover"><button v-if="showJump" type="button" class="jump-to-latest" @click="jumpToLatest"><TraceIcon name="down" :size="14" />回到最新</button></Transition>
         <p v-if="needsInput && !pages" class="reply-hint">助手需要你补充信息</p>
-        <div v-if="turns.length && !busy && (!needsInput || pages)" class="quick-suggestions" aria-label="常用提问">
+        <div v-if="!companion && turns.length && !busy && (!needsInput || pages)" class="quick-suggestions" aria-label="常用提问">
           <button v-for="item in quickSuggestions" :key="item.text" type="button" @click="useSuggestion(item)">{{ item.title }}</button>
         </div>
         <form class="chat-composer" @submit.prevent="submit">
@@ -248,7 +251,7 @@
             :placeholder="
               pages ? '选择示例，或输入「长镜头」「弹幕数量」…' : needsInput
                 ? '补充信息…'
-                : form.videoId ? '哪里没看懂？可以直接问我。' : '输入问题或想法…'
+                : companion ? (turns.length ? '继续追问…' : '和搭档聊聊…') : form.videoId ? '哪里没看懂？可以直接问我。' : '输入问题或想法…'
             "
             @compositionstart="compositionGuard.start"
             @compositionend="compositionGuard.end"
@@ -258,7 +261,7 @@
           <div class="composer-actions">
             <div class="composer-controls">
               <span v-if="pages" class="replay-caption">DeepSeek Flash · 录制于 2026.12.19</span>
-              <ModelPicker v-if="modelChoices.length" v-model="selectedModel" :models="modelChoices" :disabled="submitting || running" :refreshing="modelsLoading" @refresh="refreshModels" />
+              <ModelPicker v-if="!companion && modelChoices.length" v-model="selectedModel" :models="modelChoices" :disabled="submitting || running" :refreshing="modelsLoading" @refresh="refreshModels" />
               <span v-if="paused || running" class="composer-status" role="status">{{ paused ? '等待登录验证' : '正在处理…' }}</span>
               <button v-if="running && !paused" type="button" class="send-button stop-button" aria-label="停止生成" :disabled="cancelling" @click="cancel"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" /></svg></button>
               <button v-else
@@ -283,7 +286,7 @@ import { mergeMessages, historicalTurns, foldConversationTurns } from '@/agent/s
 import { extractVideoPicker } from '@/agent/video-picker.mjs';
 import VideoPickerCard from '@/components/agent/VideoPickerCard.vue';
 import { storeToRefs } from 'pinia';
-import { useAssistantStore } from '@/store/assistant';
+import { assistantState, useAssistantStore } from '@/store/assistant';
 import { assistantSuggestionGroups } from '@/agent/suggestions.mjs';
 import EchoMark from '@/components/agent/EchoMark.vue';
 import TraceIcon from '@/components/trace/TraceIcon.vue';
@@ -293,7 +296,7 @@ import { isolatedReportReader, reportDocumentHtml, reportScriptHash, resizeIsola
 import VideoContentIndex from '@/components/agent/VideoContentIndex.vue';
 import VideoNotes from '@/components/agent/VideoNotes.vue';
 import { getAssistantModels } from '@/api/agent';
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue';
+import { computed, toRefs, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue';
 import MemoryManager from '@/components/agent/MemoryManager.vue';
 import AnswerContent from '@/components/agent/AnswerContent.vue';
 import MemoryUsage from '@/components/agent/MemoryUsage.vue';
@@ -328,6 +331,7 @@ const pages = process.env.VUE_APP_PAGES === 'true';
 const recordings = process.env.VUE_APP_PAGES === 'true' ? require('@/pages/cases.json') : null;
 const replay = process.env.VUE_APP_PAGES === 'true' ? require('@/pages/replay.mjs') : null;
 const props = defineProps({
+  companion: Boolean,
   managed: { type: Boolean, default: false },
   creator: { type: Boolean, default: false },
   contextPending: { type: Boolean, default: false },
@@ -379,7 +383,7 @@ async function refreshModels() {
   catch (error) { modelError.value = error.message; }
   finally { modelsLoading.value = false; }
 }
-refreshModels();
+if (!props.companion) refreshModels();
 const memoryEnabled = process.env.VUE_APP_AGENT_MEMORY_ENABLED !== 'false';
 const memoryOpen=ref(false), memoryToggle=ref(null);
 function closeMemory(){memoryOpen.value=false;nextTick(()=>memoryToggle.value?.focus());}
@@ -397,8 +401,9 @@ const currentQueryRun = computed(() =>
   props.managed ? assistant.runId : props.embedded ? route.query.assistantRunId : route.query.runId
 );
 const messageLimit = 2000;
+// The creator conversation must not replace an open viewer draft or its monitored run.
 const assistant = useAssistantStore();
-const { focus, turns, history, notice, commandReplies, historyMessages, historyCursor, historySession } = storeToRefs(assistant);
+const { focus, turns, history, notice, commandReplies, historyMessages, historyCursor, historySession } = props.companion ? toRefs(reactive(assistantState())) : storeToRefs(assistant);
 const submitting = ref(false),
   cancelling = ref(false),
   loadingRun = ref(false),
@@ -594,7 +599,7 @@ function replaceRun(id, videoId = form.videoId) {
   return props.embedded
     ? router.replace({ query: { ...route.query, assistant: '1', assistantRunId: id || undefined } })
     : router.replace({
-        name: 'AgentWorkspace',
+        name: props.companion ? 'Companion' : 'AgentWorkspace',
         query: { runId: id || undefined, videoId: videoId || undefined },
       });
 }
@@ -776,6 +781,7 @@ async function restoreRun(id) {
     if (controller.signal.aborted) return;
     applySnapshot(turn, snapshot);
     runMonitor.start(turn);
+    if (props.companion) { await nextTick(); jumpToLatest(); }
   } catch (error) {
     if (error.name !== 'AbortError') {
       notice.value = error.message;
@@ -799,7 +805,7 @@ function newAnalysis() {
   focus.value = '';
   notice.value = '';
   pendingRequest = null;
-  form.videoId = props.managed ? props.videoId : props.videoId || form.videoId;
+  form.videoId = props.managed || props.companion ? props.videoId : props.videoId || form.videoId;
   replaceRun();
 }
 function resume() {
@@ -875,6 +881,7 @@ watch(() => route.query.runId || route.query.assistantRunId, id => { if (props.m
 watch(
   () => [currentQueryRun.value, props.videoId || route.query.videoId],
   ([id, videoId]) => {
+    if (props.companion && !videoId) form.videoId = '';
     if (!props.managed && typeof videoId === 'string' && /^\d{1,19}$/.test(videoId)) form.videoId = videoId;
     if (validRunId(id) && id !== activeRunId.value) restoreRun(id);
     else if (id && !validRunId(id)) notice.value = '任务链接不正确，请从最近任务重新打开。';
@@ -1956,4 +1963,23 @@ onBeforeUnmount(() => {
 .agent-workspace .new-analysis:hover {color:var(--workbench-accent-hover);}
 .agent-workspace .history-list button.selected {background:var(--workbench-raised);}
 
+.agent-workspace.companion {height:100dvh;position:relative;}
+.companion .workspace-content {justify-content:flex-start;max-width:728px;}
+.companion .composer-wrap {max-width:728px;}
+.companion .workspace-header {min-height:60px;height:auto;padding:8px clamp(12px,3vw,40px);gap:6px;}
+.companion .workspace-header-leading {flex:1;justify-content:space-between;}
+.companion .assistant-navigation {flex-basis:auto;}
+.companion .composer-controls {display:flex;width:auto;justify-content:flex-end;}
+.companion .chat-composer {display:flex;align-items:flex-end;gap:6px;}
+.companion .chat-composer textarea {min-width:0;min-height:36px;flex:1;}
+.companion .composer-actions {margin:0;}
+.companion .mobile-new {display:inline-flex;}
+@media(max-width:620px){
+  .companion .assistant-identity strong {font-size:14px;}
+  .companion .assistant-navigation .labeled-action span {display:none;}
+  .companion .assistant-navigation .labeled-action {padding:5px;width:32px;}
+  .companion .assistant-identity {gap:4px;}
+  .companion .workspace-header-actions {margin:auto 0;}
+  .companion .back-video {font-size:12px;}
+}
 </style>

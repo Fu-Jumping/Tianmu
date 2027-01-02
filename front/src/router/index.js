@@ -4,7 +4,11 @@ import { hasAuthToken } from '@/lib/auth'
 
 
 const pages = process.env.VUE_APP_PAGES === 'true'
+const companion = process.env.VUE_APP_COMPANION === 'true' && !pages
 const routes = [
+  ...(companion ? [
+    { path: '/platform/companion', name: 'Companion', component: () => import('@/views/platform/children/CompanionPage.vue'), meta: { requestAuth: true } },
+  ] : []),
   { path: '/trace', name: 'TraceWorkspace', component: () => import('@/views/trace/TraceWorkspace.vue'), meta: { requestAuth: false } },
   { path: '/agent', name: 'AgentWorkspace', component: () => import('@/views/agent/AssistantPage.vue'), meta: { requestAuth: true } },
   { path: '/', redirect: '' },
@@ -15,12 +19,9 @@ const routes = [
   // 创作中心、投稿路由
   {
     path: '/platform',
-    redirect: '/platform/home',
+    redirect: companion ? '/platform/companion' : '/platform/home',
     component: () => import('@/views/platform/PlatformView.vue'),
     children: [
-      ...(process.env.VUE_APP_COMPANION === 'true' && !pages ? [
-        { path: '/platform/companion', component: () => import('@/views/platform/children/CompanionPage.vue'), meta: { requestAuth: true } },
-      ] : []),
       { path: '/platform/manuscripts', component: () => import('@/views/platform/children/PlatformManage.vue'), props: { kind: 'videos' }, meta: { requestAuth: true } },
       { path: '/platform/comment', name: 'CommentManage', component: () => import('@/views/platform/children/CommentManagePortal.vue'), meta: { requestAuth: true } },
       { path: '/platform/admin/comment-watch', name: 'CommentWatchAdmin', component: () => import('@/views/platform/children/CommentWatchAdminPage.vue'), meta: { requestAuth: true } },
@@ -95,7 +96,6 @@ router.beforeEach(async (to, from, next) => {
 router.afterEach((to) => {
   document.documentElement.classList.toggle(
     'creator-workspace-page',
-      to.path === '/platform/companion' ||
     to.name === 'CommentWatch' ||
       to.name === 'CommentManage' ||
       to.name === 'CommentWatchAdmin' ||
@@ -103,7 +103,7 @@ router.afterEach((to) => {
       ['/history', '/platform/home', '/platform/manuscripts', '/platform/comment', '/platform/comment-watch/settings', '/platform/admin/comment-watch', '/platform/danmu'].includes(to.path)
   )
   document.documentElement.classList.toggle('home-page', to.name === 'Index')
-  document.documentElement.classList.toggle('agent-workspace-page', to.name === 'AgentWorkspace')
+  document.documentElement.classList.toggle('agent-workspace-page', to.name === 'AgentWorkspace' || to.name === 'Companion')
   document.documentElement.classList.toggle('trace-workspace-page', to.name === 'TraceWorkspace')
 })
 export default router
