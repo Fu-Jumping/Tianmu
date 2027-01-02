@@ -4,7 +4,7 @@
       <button class="history-close" type="button" aria-label="关闭会话历史" @click="hideNavigation">×</button>
       <router-link class="workspace-brand" to="/">EchoFrame</router-link>
       <button class="new-analysis" :disabled="busy" @click="newAnalysis"><TraceIcon name="plus" :size="16" />新对话</button>
-      <slot v-if="desktop" name="navigation" :focus-chat="focusChat" />
+      <slot v-if="desktop" name="navigation" :focus-chat="returnToMain" />
       <div v-if="!desktop || history.length" class="history-heading">
         最近对话 <span>{{ history.length }}</span>
       </div>
@@ -315,6 +315,7 @@ import { useAgentRunMonitor } from '@/composables/useAgentRunMonitor';
 import { useAgentHistory } from '@/composables/useAgentHistory';
 import { runWaitClock, formatRunWait } from '@/agent/run-clock.mjs';
 import {
+  ensureMainSession,
   getSessionMessages,
   cancelAgentRun,
   createAgentRun,
@@ -612,7 +613,7 @@ function composerEnter(event) {
   event.preventDefault();
   submit();
 }
-function replaceRun(id, videoId = form.videoId) {
+function replaceRun(id, videoId = form.videoId, topic = false) {
   if (props.managed) {
     assistant.runId = id || '';
     try { sessionStorage.setItem(`assistant_run_${ownerId.value}`, id || ''); } catch { /* storage is optional */ }
@@ -622,7 +623,7 @@ function replaceRun(id, videoId = form.videoId) {
     ? router.replace({ query: { ...route.query, assistant: '1', assistantRunId: id || undefined } })
     : router.replace({
         name: props.companion ? 'Companion' : 'AgentWorkspace',
-        query: { runId: id || undefined, videoId: videoId || undefined },
+        query: { runId: id || undefined, videoId: videoId || undefined, topic: topic ? 'new' : undefined },
       });
 }
 async function submit() {
@@ -645,7 +646,13 @@ async function submit() {
     return;
   }
   if (selectedModel.value) body.modelId = selectedModel.value;
-  if (activeTurn.value?.snapshot?.sessionId) body.sessionId = activeTurn.value.snapshot.sessionId;
+  const session = activeTurn.value?.snapshot?.sessionId || (props.companion && historySession.value);
+  if (session) body.sessionId = session;
+  else if (mainRoute.value) {
+    await openMain();
+    if (!mainRoute.value || !historySession.value) return;
+    body.sessionId = historySession.value;
+  }
   if (needsInput.value) body.replyToRunId = activeRunId.value;
   const fingerprint = JSON.stringify(body);
   if (!pendingRequest || pendingRequest.fingerprint !== fingerprint)
@@ -683,7 +690,12 @@ async function submit() {
     await nextTick();
     jumpToLatest();
   } catch (error) {
-    if (error.name !== 'AbortError') notice.value = error.message;
+    if (mainRoute.value && error.code === 'SESSION_NOT_FOUND') {
+      historySession.value = ''; historyMessages.value = []; historyCursor.value = '';
+      pendingRequest = null;
+      await openMain();
+      if (mainRoute.value && historySession.value) notice.value = '原对话已失效，已重新打开主会话。请确认后再发送。';
+    } else if (error.name !== 'AbortError') notice.value = error.message;
   } finally {
     submitting.value = false;
   }
@@ -739,14 +751,14 @@ async function pickVideo(turn, item) {
 }
 
 async function loadOlderMessages(reset = false) {
-  const session = activeTurn.value?.snapshot?.sessionId;
+  const session = activeTurn.value?.snapshot?.sessionId || historySession.value;
   if (!session || loadingHistory.value) return;
   loadingHistory.value = true;
   historyController = new AbortController();
   const controller = historyController;
   try {
     const messages = await getSessionMessages(session, reset ? '' : historyCursor.value, controller.signal);
-    if (controller.signal.aborted || activeTurn.value?.snapshot?.sessionId !== session) return;
+    if (controller.signal.aborted || (activeTurn.value?.snapshot?.sessionId || historySession.value) !== session) return;
     historyMessages.value = mergeMessages(reset ? [] : historyMessages.value, messages);
     historySession.value = session;
     historyCursor.value = messages.length ? String(Math.min(...messages.map(message => message.sequence))) : '';
@@ -830,7 +842,31 @@ function newAnalysis() {
   notice.value = '';
   pendingRequest = null;
   form.videoId = props.managed || props.companion ? props.videoId : props.videoId || form.videoId;
-  replaceRun();
+  replaceRun(undefined, form.videoId, props.companion);
+}
+const mainRoute = computed(() => props.companion && !pages && !currentQueryRun.value && route.query.topic !== 'new');
+async function openMain() {
+  stopMonitoring();
+  const controller = new AbortController();
+  restoreTicket = controller;
+  loadingRun.value = true;
+  try {
+    const session = await ensureMainSession(controller.signal);
+    if (controller.signal.aborted || !mainRoute.value) return;
+    historySession.value = session;
+    await loadOlderMessages(true);
+    if (!controller.signal.aborted) await nextTick(jumpToLatest);
+  } catch (error) {
+    if (!controller.signal.aborted) notice.value = error.message;
+  } finally {
+    if (restoreTicket === controller) loadingRun.value = false;
+  }
+}
+function returnToMain() {
+  if (busy.value) return;
+  if (!mainRoute.value && !pages) replaceRun(undefined, '');
+  else if (!pages && !historySession.value) openMain();
+  focusChat();
 }
 function resume() {
   notice.value = '';
@@ -903,18 +939,21 @@ if (props.managed) {
 watch(() => props.videoId, id => { if (props.managed) form.videoId = id || ''; }, { immediate: true, flush: 'sync' });
 watch(() => route.query.runId || route.query.assistantRunId, id => { if (props.managed && validRunId(id)) assistant.runId = id; });
 watch(
-  () => [currentQueryRun.value, props.videoId || route.query.videoId],
+  () => [currentQueryRun.value, props.videoId || route.query.videoId, mainRoute.value],
   ([id, videoId]) => {
     if (props.companion && !videoId) form.videoId = '';
     if (!props.managed && typeof videoId === 'string' && /^\d{1,19}$/.test(videoId)) form.videoId = videoId;
     if (validRunId(id) && id !== activeRunId.value) restoreRun(id);
     else if (id && !validRunId(id)) notice.value = '任务链接不正确，请从最近任务重新打开。';
-    else if (!id && activeTurn.value) {
+    else if (!id && (activeTurn.value || mainRoute.value || historySession.value)) {
+      historyController?.abort(); loadingHistory.value = false;
+      historyMessages.value = []; historyCursor.value = ''; historySession.value = '';
       commandReplies.value = [];
       stopMonitoring();
       turns.value = [];
       focus.value = '';
       notice.value = '';
+      if (mainRoute.value) openMain();
     }
   },
   { immediate: true }

@@ -221,6 +221,12 @@ export async function getAssistantCapabilities(videoId, signal) {
   return (await request(`/api/agent/capabilities${query}`, { signal })).json()
 }
 
+export async function ensureMainSession(signal) {
+  const { sessionId } = await (await request('/api/agent/sessions/main', { method: 'PUT', signal })).json()
+  if (!validRunId(sessionId)) throw new Error('主会话暂时不可用')
+  return sessionId
+}
+
 export async function getSessionMessages(sessionId, before, signal) {
   if (!validRunId(sessionId)) throw new Error('无效的会话 ID')
   const query = before ? `?before=${encodeURIComponent(before)}` : ''

@@ -23,6 +23,8 @@ async function run() {
       const checkRun = '22345678-1234-4234-8234-123456789123'
       const sessionId = '32345678-1234-4234-8234-123456789123'
       const replyRun = '42345678-1234-4234-8234-123456789123'
+      const mainId = '52345678-1234-4234-8234-123456789123'
+      let showMain = false, expired = false
       const draft = { runId, videoId: '123', kind: 'COMMENT', version: 2, state: 'DRAFT',
         items: [{ id: '42', text: '设置环境变量后请重新打开终端。', playbackMs: null }] }
       let automatic = false
@@ -106,8 +108,24 @@ async function run() {
           runId: checkRun, sessionId, createdAt: '2027-01-02T08:41:00Z', status: 'SUCCEEDED', task: { originalQuery: '帮我看一下这期 Java 入门教程里，为什么这么多人配置完环境变量后还是不能正常运行？' },
           answer: { text: '视频里配置好环境变量后就直接执行了命令，没有展示重启终端的步骤。观众如果沿用之前打开的终端，可能会看到旧的环境变量。', evidenceIds: [] }
         } })
+        if (pathname === '/api/agent/sessions/main' && request.method() === 'PUT')
+          return route.fulfill({ json: { sessionId: mainId } })
+        if (pathname === '/api/agent/sessions/' + mainId + '/messages')
+          return route.fulfill({ json: showMain ? [{ id: 'first', sequence: 1, role: 'user', runId, text: '主会话的第一条消息', at: '2027-01-01T01:00:00Z' }] : [] })
         if (pathname === '/api/agent/sessions/' + sessionId + '/messages') return route.fulfill({ json: [] })
         if (pathname === '/api/agent/runs' && request.method() === 'POST') {
+          if (showMain) {
+            const body = request.postDataJSON()
+            if (body.message === '新的专题') expect(body.sessionId).toBeUndefined()
+            else {
+              expect(body.sessionId).toBe(mainId)
+              if (!expired) {
+                expired = true
+                return route.fulfill({ status: 404, json: { code: 'SESSION_NOT_FOUND' } })
+              }
+            }
+            return route.fulfill({ json: { runId: replyRun, sessionId: body.sessionId || sessionId, status: 'SUCCEEDED', answer: { text: '已收到', evidenceIds: [] } } })
+          }
           expect(request.postDataJSON()).toMatchObject({ sessionId, context: { videoId: '123' } })
           return route.fulfill({ json: { runId: replyRun, sessionId, createdAt: '2027-01-02T08:42:00Z', status: 'SUCCEEDED',
             answer: { text: '可以在 02:05 附近补一句提醒，告诉观众先关闭原来的终端，再打开一个新窗口，输入 java -version 检查是否生效。', evidenceIds: [] } } })
@@ -269,7 +287,29 @@ async function run() {
       await expect(page.getByText('修改项 · 补充环境变量配置步骤')).toBeVisible()
       if (!followupEnabled) {
         await expect(page.getByRole('button', { name: /回访/ })).toHaveCount(0)
-        await page.close()
+        if (width === 1440) {
+        showMain = true
+        await page.goto('http://localhost/platform/companion')
+        const prior = page.getByText('主会话的第一条消息', { exact: true })
+        await expect(prior).toBeVisible()
+        await page.reload()
+        await expect(prior).toBeVisible()
+        await button('新对话').click()
+        await expect(prior).toHaveCount(0)
+        const input = page.locator('#assistant-message')
+        await input.fill('新的专题')
+        await input.press('Enter')
+        await expect(page).toHaveURL(new RegExp(replyRun))
+        await button('对话').click()
+        await expect(prior).toBeVisible()
+        await input.fill('继续主会话')
+        await input.press('Enter')
+        await expect(page.getByText(/原对话已失效/)).toBeVisible()
+        await expect(input).toHaveValue('继续主会话')
+        await input.press('Enter')
+        await expect(page).toHaveURL(new RegExp(replyRun))
+      }
+      await page.close()
         continue
       }
       await button(previous ? '重新安排回访' : '安排回访').click()
