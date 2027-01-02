@@ -19,6 +19,7 @@ async function run() {
       const goals = []
       let response = 'OPEN', unread = 1, failOnce = true
       let review
+      let summaryOverride, removed = false
       let checked = false, note = '', sends = 0, queried = false
       const runId = '12345678-1234-4234-8234-123456789123'
       const checkRun = '22345678-1234-4234-8234-123456789123'
@@ -78,7 +79,7 @@ async function run() {
         if (pathname === '/api/agent/companion/next/evidence/bug') return route.fulfill({ json: {
           quotes: [{ source: 'COMMENT', text: '示例报错了' }], comments: 1, danmaku: 0
         } })
-        if (pathname === '/api/agent/companion/goal') return route.fulfill({ json: checked ? {
+        if (pathname === '/api/agent/companion/goal') return route.fulfill({ json: summaryOverride || (checked ? {
           inboxEnabled: true, followupEnabled, followups: review ? { first: review.state } : previous && note ? { first: 'PREVIOUS' } : {},
           findings: { first: '环境变量的配置步骤不清楚' },
           activity: [
@@ -86,7 +87,7 @@ async function run() {
             { started: '2027-01-02 10:02:00', outcome: 'FAILED', scanned: 0, pending: 0, commentThrough: '101', danmakuThrough: null },
             { started: '2027-01-02 09:47:00', outcome: 'DONE', scanned: 8, pending: 0 }
           ]
-        } : { findings: {}, activity: [] } })
+        } : { findings: {}, activity: [] }) })
         if (pathname === '/api/agent/companion/goal/inbox') {
           expect(request.method()).toBe('POST')
           if (failOnce) {
@@ -202,6 +203,9 @@ async function run() {
           } else response = params.get('response')
           return route.fulfill({ status: 204 })
         }
+        if (removed && pathname === '/api/agent/companion/goal/evidence/first') return route.fulfill({ json: {
+          quotes: [{ source: 'COMMENT', text: '只剩这条评论' }], comments: 1, danmaku: 0, incomplete: true
+        } })
         if (pathname === '/api/agent/companion/goal/evidence/first') return route.fulfill({ json: {
           quotes: [{ source: 'COMMENT', text: 'JAVA_HOME 应该填什么？', playbackMs: null },
             { source: 'COMMENT', text: '配置完要重新开终端吗？', playbackMs: null },
@@ -330,6 +334,18 @@ async function run() {
       await expect(page.locator('blockquote').first()).toContainText('JAVA_HOME')
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
       if (process.env.COMPANION_SHOTS) await page.screenshot({ path: path.join(process.env.COMPANION_SHOTS, 'inbox-' + width + '.png') })
+      await audio.click()
+      removed = true
+      await audio.click()
+      await expect(page.getByText('只剩这条评论', { exact: false })).toBeVisible()
+      await expect(page.getByText('1 位评论观众')).toBeVisible()
+      await expect(page.getByText('3 位评论观众')).toHaveCount(0)
+      await expect(page.locator('blockquote a')).toHaveCount(0)
+      await audio.click()
+      await expect(page.getByText('1 位评论观众')).toBeVisible()
+      removed = false
+      await audio.click()
+      await expect(page.getByText('3 位评论观众')).toBeVisible()
       for (const [name, state] of [['别再提醒', 'MUTED'], ['不准确', 'INACCURATE'], ['已处理', 'DONE']]) {
         await audio.locator('..').locator('summary').first().click()
         await button(name).click()
@@ -436,8 +452,32 @@ async function run() {
       await button('恢复').click()
       await expect(button('暂停')).toBeVisible()
       await expect(auto).not.toBeChecked()
+      if (followupEnabled) {
+        const latest = { started: new Date().toISOString().slice(0,19).replace('T',' '), outcome: 'DONE', scanned: 0 }
+        for (const [activity, automaticPaused, message] of [
+          [[], false, '还没有检查过'],
+          [[latest], false, '暂时没有新反馈'],
+          [[{ ...latest, scanned: 2 }], false, '本次只看到 2 条反馈'],
+          [[{ ...latest, outcome: 'DEFERRED' }], false, '今天的检查次数已用完'],
+          [[{ ...latest, outcome: 'FAILED' }], true, '自动检查连续失败']
+        ]) {
+          summaryOverride = { findings: {}, activity, automaticPaused, inboxEnabled: false }
+          await page.reload()
+          await expect(page.locator('section.companion')).toContainText(message)
+          if (activity[0]?.outcome === 'DEFERRED') await expect(button('立即检查')).toBeDisabled()
+          expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+        }
+        summaryOverride = { findings: { first: '未开启提醒的发现' }, activity: [latest], inboxEnabled: false }
+        await page.reload()
+        await button('未开启提醒的发现').click()
+        await expect(page.getByRole('link', { name: '02:05 附近' })).toBeVisible()
+        await button('Echo Dots 工作动态').click()
+        await expect(page.locator('.timeline')).toContainText('检查完成')
+        summaryOverride = undefined
+      }
       goals[0].state = 'EXPIRED'
       await page.reload()
+      await expect(page.locator('section.companion')).toContainText('授权已到期，检查已停止')
       await button('任务').click()
       await button('重新授权').click()
       expect(goals[0].state).toBe('EXPIRED')
