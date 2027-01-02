@@ -93,12 +93,23 @@ class BusinessIntegrationTest {
             assertEquals("installation",edited.objective());
             assertEquals(snapshot.grantId(),edited.grantId());
             assertEquals(snapshot.grantVersion(),edited.grantVersion());
+            assertThrows(BridgeException.class,()->api.renew(id,new CompanionController.Renewal(4,true)));
+            assertEquals(edited,api.snapshot(secret,new CompanionController.Page(id,4,"COMMENT",0)).getBody());
             db.update("UPDATE companion_grant SET expires_at=UTC_TIMESTAMP(6) WHERE watch_id=?",id.toString());
             assertEquals("EXPIRED",api.list().stream().filter(g->g.id().equals(id)).findFirst().orElseThrow().state());
             assertThrows(BridgeException.class,()->api.page(secret,new CompanionController.Page(id,4,"COMMENT",0)));
-            api.change(id,new CompanionController.Change(4,"REVOKED"));
+            assertThrows(BridgeException.class,()->api.renew(id,new CompanionController.Renewal(4,false)));
+            api.renew(id,new CompanionController.Renewal(4,true));
+            assertThrows(BridgeException.class,()->api.renew(id,new CompanionController.Renewal(4,true)));
+            assertThrows(BridgeException.class,()->api.page(secret,new CompanionController.Page(id,4,"COMMENT",0)));
+            var renewed = api.snapshot(secret,new CompanionController.Page(id,5,"COMMENT",0)).getBody();
+            assertNotEquals(edited.grantId(),renewed.grantId());
+            assertEquals(edited.objectiveId(),renewed.objectiveId());
+            assertEquals(edited.objective(),renewed.objective());
             assertEquals(2L,db.queryForObject("SELECT version FROM companion_grant WHERE watch_id=? AND revoked",Long.class,id.toString()));
-            assertThrows(BridgeException.class, () -> api.change(id,new CompanionController.Change(5,"ACTIVE")));
+            api.change(id,new CompanionController.Change(5,"REVOKED"));
+            assertThrows(BridgeException.class,()->api.renew(id,new CompanionController.Renewal(6,true)));
+            assertThrows(BridgeException.class, () -> api.change(id,new CompanionController.Change(6,"ACTIVE")));
             assertThrows(BridgeException.class, () -> api.page(secret,new CompanionController.Page(id,5,"COMMENT",0)));
         } finally {
             db.update("UPDATE video SET status=1,create_time=NOW() WHERE video_id=1001");

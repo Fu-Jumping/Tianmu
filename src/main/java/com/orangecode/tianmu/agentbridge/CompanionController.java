@@ -104,6 +104,31 @@ public class CompanionController {
         return id;
     }
 
+    public record Renewal(long version,boolean renewConsent) {}
+
+    @PostMapping("/creator/companion/{id}/renew")
+    @Transactional
+    public void renew(@PathVariable UUID id,@RequestBody Renewal request) {
+        long owner = user.requireUserId();
+        if (!request.renewConsent()) throw new BridgeException("CONSENT_REQUIRED",400);
+        String watch = id.toString(), grant = UUID.randomUUID().toString();
+        if (db.update("""
+                UPDATE companion_goal g JOIN companion_objective o ON o.watch_id=g.goal_id
+                JOIN companion_grant a ON a.watch_id=g.goal_id AND a.grant_id=o.current_grant_id
+                JOIN video v ON v.video_id=g.video_id AND v.user_id=g.owner_id AND v.is_delete=0
+                SET a.revoked=true,a.version=a.version+1,g.version=g.version+1,g.expires_at=UTC_TIMESTAMP(6)+INTERVAL 30 DAY
+                WHERE g.goal_id=? AND g.tenant_id=? AND g.owner_id=? AND g.version=? AND o.revision=g.version
+                AND g.state IN ('ACTIVE','PAUSED') AND o.state=g.state AND NOT a.revoked
+                AND LEAST(g.expires_at,a.expires_at)<=UTC_TIMESTAMP(6)
+                """,watch,config.tenantId(),owner,request.version())==0) throw missing();
+        db.update("""
+                INSERT INTO companion_grant(watch_id,grant_id,consent_version,expires_at,revoked)
+                SELECT goal_id,?,'feedback-deepseek-v1',expires_at,false FROM companion_goal WHERE goal_id=?
+                """,grant,watch);
+        if (db.update("UPDATE companion_objective SET current_grant_id=?,revision=revision+1 WHERE watch_id=?",
+                grant,watch)!=1) throw missing();
+    }
+
     @PostMapping("/creator/companion/{id}/objective")
     @Transactional
     public void edit(@PathVariable UUID id,@RequestBody Edit edit) {

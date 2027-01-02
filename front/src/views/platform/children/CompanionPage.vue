@@ -93,6 +93,12 @@
           <button type="button" @click="editingId = ''">取消</button>
         </form>
         <p v-else-if="g.objective" style="overflow-wrap:anywhere">{{ g.objective }}</p>
+        <form v-if="g.state === 'EXPIRED' && g.title" :key="g.version"
+          @submit.prevent="update({ version: g.version, renewConsent: true }, g.id)">
+          <p>续期 30 天，搭档将读取本视频的评论、父评论和弹幕，归纳观众遇到的问题。关注重点、反馈原文片段和弹幕位置将发给 DeepSeek，已发送的数据无法收回。仅限读取，自动检查需重新开启。</p>
+          <label><input type="checkbox" required /> 我同意以上用途和范围</label>
+          <button type="submit" :disabled="busy">重新授权</button>
+        </form>
         <CompanionSchedule v-if="g.state === 'ACTIVE'" :key="g.version" :goal="g" />
         <p v-if="g.state === 'PAUSED'">恢复后如需自动检查，请重新开启。</p>
       </div>
@@ -123,7 +129,7 @@ function expiry(utc) {
   const date = new Date(utc.replace(' ', 'T').slice(0,19) + 'Z')
   return date.toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
 }
-const labels = { PAUSED: '已暂停', REVOKED: '已撤销', EXPIRED: '已过期，请重新创建', UNAVAILABLE: '不可用' }
+const labels = { PAUSED: '已暂停', REVOKED: '已撤销', EXPIRED: '授权已到期', UNAVAILABLE: '不可用' }
 const findings = ref(null)
 const goals = ref([]), busy = ref(false), error = ref(''), editing = ref(false)
 const settings = ref(false), home = ref(null)
