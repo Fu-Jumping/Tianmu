@@ -11,11 +11,12 @@
       </div>
     </template>
     <template #prefix>
-      <button type="button" class="add" aria-label="常用提问" :aria-expanded="ideas" title="添加视频或使用常用提问" @click="ideas = !ideas"><Plus /></button>
+      <button ref="add" type="button" class="add" aria-label="常用提问" :aria-expanded="ideas" title="添加视频或使用常用提问" @click="ideas = !ideas"><Plus /></button>
     </template>
-    <template #dock="{ focusChat, suggestions, pick, occupied }">
+    <template #dock="{ focusChat, suggestions, pick, occupied, openMemory }">
       <div v-if="ideas" class="ideas">
         <button :disabled="busy || !!error" @click="start">添加关注视频</button>
+        <button v-if="openMemory" type="button" @click="ideas = false; openMemory(add)">管理个人记忆</button>
         <button v-for="item in suggestions" :key="item.text" :disabled="occupied" @click="pick(item); openTab('chat',focusChat)">{{ item.title }}</button>
       </div>
     </template>
@@ -103,6 +104,7 @@ const goals = ref([]), busy = ref(false), error = ref(''), editing = ref(false)
 const settings = ref(false), home = ref(null)
 const active = computed(() => goals.value.filter(g => g.state === 'ACTIVE'))
 const tab = ref('chat')
+const add = ref(null)
 const ideas = ref(false)
 const route = useRoute()
 watch(() => route.query.runId, () => {

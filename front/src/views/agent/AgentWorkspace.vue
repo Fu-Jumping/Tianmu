@@ -287,7 +287,7 @@
           </div>
           <p v-if="modelError" class="model-error" role="alert">{{ modelError }} <button type="button" class="text-button" :disabled="modelsLoading" @click="refreshModels">重试加载</button></p>
         </form>
-        <slot name="dock" :focus-chat="focusChat" :suggestions="quickSuggestions" :pick="useSuggestion" :occupied="busy || !!focus.trim()" />
+        <slot name="dock" :open-memory="memoryEnabled ? openMemory : null" :focus-chat="focusChat" :suggestions="quickSuggestions" :pick="useSuggestion" :occupied="busy || !!focus.trim()" />
         <slot v-if="companion && !desktop" name="navigation" :focus-chat="focusChat" />
       </div>
     </main>
@@ -412,6 +412,10 @@ async function refreshModels() {
 if (!props.companion) refreshModels();
 const memoryEnabled = process.env.VUE_APP_AGENT_MEMORY_ENABLED !== 'false';
 const memoryOpen=ref(false), memoryToggle=ref(null);
+function openMemory(trigger) {
+  memoryToggle.value = trigger;
+  memoryOpen.value = true;
+}
 function closeMemory(){memoryOpen.value=false;nextTick(()=>memoryToggle.value?.focus());}
 
 const router = useRouter(),

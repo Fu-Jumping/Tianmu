@@ -15,6 +15,7 @@ async function run() {
       const page = await browser.newPage({ viewport: { width, height: width === 1280 ? 720 : 900 } })
       page.setDefaultTimeout(6000)
       await page.addInitScript(() => localStorage.setItem('TIANMU_USER', JSON.stringify({ userId: '9', token: 'fixture', nickname: '测试创作者' })))
+      let memory = { mode: 'ON', version: 1, autoExtract: true }
       const goals = []
       let response = 'OPEN', unread = 1, failOnce = true
       let review
@@ -31,6 +32,18 @@ async function run() {
       await page.route('**/*', async route => {
         const request = route.request()
         const { pathname, hostname } = new URL(request.url())
+        if (pathname === '/api/agent/memory-settings') {
+          if (request.method() === 'PATCH') {
+            expect(request.postDataJSON()).toEqual({ expectedVersion: 1, mode: 'READ_ONLY' })
+            memory = { ...memory, mode: 'READ_ONLY', version: 2 }
+          }
+          return route.fulfill({ json: memory })
+        }
+        if (pathname === '/api/agent/memory-topics') return route.fulfill({ json: [] })
+        if (pathname === '/api/agent/memories') {
+          expect(new URL(request.url()).searchParams.get('scopeType')).toBe('USER')
+          return route.fulfill({ json: { items: [], moreAvailable: false } })
+        }
         if (hostname !== 'localhost') return route.abort()
         if (pathname.startsWith('/api/agent/videos/mine'))
           return route.fulfill({ json: { items: [{ videoId: '123', title: 'Java 入门 · 环境安装' }] } })
@@ -247,8 +260,14 @@ async function run() {
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
       }
       await button('常用提问').click()
-      await expect(page.locator('.ideas button').first()).toBeVisible()
-      await button('常用提问').click()
+      await button('管理个人记忆').click()
+      const manager = page.getByRole('dialog', { name: '记忆管理' })
+      await expect(manager).toBeVisible()
+      await manager.getByRole('button', { name: /^只使用/ }).click()
+      await expect(manager.getByText('仅使用已有记录', { exact: true })).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(manager).toHaveCount(0)
+      await expect(button('常用提问')).toBeFocused()
       await button('帮我查一下').click()
       await expect(page.getByText('视频里配置好环境变量后就直接执行了命令，没有展示重启终端的步骤。观众如果沿用之前打开的终端，可能会看到旧的环境变量。')).toBeVisible()
       await page.locator('#assistant-message').fill('那我应该在哪个位置补充说明，怎么说更清楚？')
