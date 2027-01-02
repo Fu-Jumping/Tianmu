@@ -2,7 +2,8 @@
   <section class="feed" :aria-busy="busy || working" :inert="busy || working || undefined">
     <p v-if="error" role="alert">{{ error }} <button @click="load()" :disabled="busy">刷新</button></p>
     <button v-if="!activity && collapsed" class="summary" @click="collapsed = false">
-      查看发现 · {{ pending.length }} 条待处理 <span v-if="ready.length"> · 有新回访</span> ›
+      <span v-if="busy || error">{{ headline }}</span>
+      <span v-else>查看发现 · {{ pending.length }} 条待处理</span> <span v-if="ready.length"> · 有新回访</span> ›
     </button>
     <template v-else-if="!activity">
     <div class="bar">
@@ -147,7 +148,7 @@ const responses = { DONE: '已处理', INACCURATE: '不准确', MUTED: '已静�
 const showOthers = ref(false), showAll = ref(false)
 const entries = computed(() => props.goals.flatMap(goal => {
   const data = summaries.value.get(goal.id)
-  if (!data || (data.sessionId && data.sessionId !== props.sessionId)) return []
+  if (!data) return []
   const findings = Object.fromEntries(Object.entries(data.findings).map(([id,title]) => [id,{ title }]))
   return Object.entries({ ...findings, ...data.inbox }).map(([id,item]) => ({
     goal, data, id, item, key: goal.id + ':' + id
@@ -163,7 +164,9 @@ const visible = computed(() => [
   ...(showAll.value ? pending.value : first.value ? [first.value] : []),
   ...(showOthers.value ? others.value : [])
 ])
-const timeline = computed(() => props.activity ? [] : entries.value.flatMap(({ goal, data, id, item, key }) =>
+const timeline = computed(() => props.activity || !props.sessionId ? [] : entries.value
+  .filter(e => e.data.sessionId === props.sessionId)
+  .flatMap(({ goal, data, id, item, key }) =>
   (data.deliveries || []).filter(d => d.finding === id).map(d => ({
     goal, id, sequence: d.sequence, sessionId: data.sessionId, canReply: item.response === 'OPEN',
     delivery: true, key: [key, goal.version, d.sequence].join(':'), finding: key, at: d.at,
@@ -209,7 +212,8 @@ watch(() => props.sessionId, () => {
   detail.value = preview.value = undo.value = null
   if (timeline.value.length) collapsed.value = true
 })
-const headline = computed(() => busy.value ? '正在核对反馈…' : pending.value.length ? '有 ' + pending.value.length + ' 个问题值得看看。'
+const headline = computed(() => busy.value ? '正在核对反馈…' : pending.value.length
+  ? (error.value ? '已发现 ' + pending.value.length + ' 个问题，部分视频尚未核对' : '有 ' + pending.value.length + ' 个问题值得看看。')
   : error.value ? '部分视频尚未核对' : ready.value.length ? '你上次的修改有回访结果了。' : '暂时没有需要处理的问题。')
 const last = computed(() => data.value?.activity[0])
 const sameDay = computed(() => last.value?.started.slice(0,10) === new Date().toISOString().slice(0,10))
