@@ -1,6 +1,9 @@
 package com.tianmu.agent;
 
 import com.tianmu.agent.adapters.storage.*;
+import com.tianmu.agent.interaction.CreatorDraft;
+import com.tianmu.agent.interaction.CreatorPublicationPort;
+import com.tianmu.agent.interaction.CreatorPublicationService;
 import com.tianmu.agent.feedback.FeedbackReview;
 import com.tianmu.agent.feedback.CompanionClassifier;
 import com.tianmu.agent.core.*;
@@ -1398,6 +1401,42 @@ class MysqlStorageIntegrationTest {
         assertEquals(2L,db.queryForObject("SELECT turn_seq FROM agent_conversation_focus WHERE tenant_id=? AND session_id=?",Long.class,owner.tenantId(),run.sessionId.toString()));
         faq(next);
     }
+    @Test void creatorConfirmationHasOneWriterAcrossRestartAndLostResponse() throws Exception {
+        var run = create("creator confirmation");
+        var store = new MysqlCreatorDraftStore(source,mapper);
+        var draft = new CreatorDraft(run.id,owner.tenantId(),owner.userId(),"1001","COMMENT","DRAFT",
+                List.of(new CreatorDraft.Item("123","draft",null)));
+        store.create(draft);
+        var edited = List.of(new CreatorDraft.Item("123","confirmed",null));
+        var frozen = draft.with("PUBLISHING",edited);
+        var port = mock(CreatorPublicationPort.class);
+        var beans = new org.springframework.beans.factory.support.StaticListableBeanFactory();
+        beans.addBean("port",port);
+        var provider = beans.getBeanProvider(CreatorPublicationPort.class);
+        var first = new CreatorPublicationService(store,provider);
+        var second = new CreatorPublicationService(new MysqlCreatorDraftStore(source,mapper),provider);
+        var started = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        doAnswer(call -> {
+            started.countDown();
+            assertTrue(release.await(10,java.util.concurrent.TimeUnit.SECONDS));
+            throw new AgentException("BUSINESS_TIMEOUT","lost response");
+        }).when(port).publish(frozen,owner);
+        var writer = java.util.concurrent.CompletableFuture.runAsync(() ->
+                assertThrows(AgentException.class,()->first.confirm(run.id,"1001",0L,edited,owner)));
+        try {
+            assertTrue(started.await(10,java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(frozen,second.confirm(run.id,"1001",0L,edited,owner));
+        } finally { release.countDown(); }
+        writer.get();
+        assertEquals(frozen,second.status(run.id,owner));
+        assertThrows(AgentException.class,()->second.confirm(run.id,"1001",0L,draft.items(),owner));
+        when(port.published(frozen,owner)).thenReturn(true);
+        assertEquals("PUBLISHED",second.status(run.id,owner).state());
+        assertEquals("PUBLISHED",first.confirm(run.id,"1001",0L,edited,owner).state());
+        verify(port,times(1)).publish(any(),any());
+    }
+
     @Test void creatorDraftCasSurvivesReloadAndSessionDeletionRemovesIt() {
         var run = create("creator draft");
         var store = new MysqlCreatorDraftStore(source,mapper);
