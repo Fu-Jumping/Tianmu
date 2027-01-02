@@ -58,6 +58,7 @@ public final class MysqlCompanionLedger {
                 VALUES (?,?,?,?,?,?,?,?,?) AS incoming
                 ON DUPLICATE KEY UPDATE
                 fingerprint=IF(incoming.revision>agent_companion_evidence.revision,NULL,agent_companion_evidence.fingerprint),
+                retry_after=IF(incoming.revision>agent_companion_evidence.revision,NULL,agent_companion_evidence.retry_after),
                 batch_id=IF(incoming.revision>agent_companion_evidence.revision,NULL,agent_companion_evidence.batch_id),
                 finding_id=IF(incoming.revision>agent_companion_evidence.revision,NULL,agent_companion_evidence.finding_id),
                 viewer_hash=IF(incoming.revision>agent_companion_evidence.revision,incoming.viewer_hash,agent_companion_evidence.viewer_hash),

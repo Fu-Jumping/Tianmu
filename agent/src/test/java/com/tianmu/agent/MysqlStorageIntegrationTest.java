@@ -629,6 +629,41 @@ class MysqlStorageIntegrationTest {
         verify(model,times(3)).infer(anyString(),anyMap(),any());
     }
 
+    @Test void companionRejectedRowsAreIsolatedAcrossRestarts() throws Exception {
+        var goal = UUID.randomUUID();
+        var reader = mock(MysqlCompanionChecks.Reader.class);
+        var model = mock(CompanionClassifier.Model.class);
+        var control = new CallControl(Instant.now().plusSeconds(60),new CancellationToken());
+        var checks = new MysqlCompanionChecks(source,owner,goal,1001,reader);
+        var rows = new ArrayList<MysqlCompanionChecks.Row>();
+        rows.add(new MysqlCompanionChecks.Row(1,"bad",null,null,"a".repeat(64)));
+        rows.add(new MysqlCompanionChecks.Row(2,"good",null,null,"b".repeat(64)));
+        when(reader.page(FeedbackAnalysis.Source.COMMENT,0)).thenReturn(rows);
+        when(model.name()).thenReturn("fixture");
+        var seen = new ArrayList<String>();
+        when(model.infer(anyString(),anyMap(),any())).thenAnswer(call -> {
+            Map<String,?> input = call.getArgument(1);
+            var texts = mapper.valueToTree(input.get("items")).findValuesAsText("text");
+            seen.add(String.join(",",texts));
+            if (texts.contains("bad")) return mapper.readTree("{\"groups\":[],\"skip\":[99]}");
+            return mapper.readTree("""
+                    {"groups":[{"title":"issue","signal":"NORMAL","prior":null,"ids":[1]}],"skip":[]}
+                    """);
+        });
+        assertThrows(CompanionClassifier.InvalidBatch.class,()->checks.run(UUID.randomUUID(),1,model,control));
+        var resumed = new MysqlCompanionChecks(source,owner,goal,1001,reader);
+        rows.add(new MysqlCompanionChecks.Row(3,"fresh",null,null,"c".repeat(64)));
+        resumed.run(UUID.randomUUID(),1,model,control);
+        assertThrows(CompanionClassifier.InvalidBatch.class,()->resumed.run(UUID.randomUUID(),1,model,control));
+        resumed.run(UUID.randomUUID(),1,model,control);
+        resumed.run(UUID.randomUUID(),1,model,control);
+        assertEquals(List.of("bad,good","fresh","bad","good"),seen);
+        assertEquals(2,resumed.findings().size());
+        rows.set(0,new MysqlCompanionChecks.Row(1,"edited",null,null,"a".repeat(64)));
+        resumed.run(UUID.randomUUID(),1,model,control);
+        assertEquals("edited",seen.get(4));
+    }
+
     @Test void companionBackgroundReservesLastDailyCallAndSharesManualAdmission() throws Exception {
         var goal = UUID.randomUUID();
         var reader = mock(MysqlCompanionChecks.Reader.class);
