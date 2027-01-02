@@ -97,7 +97,7 @@ public final class MysqlCompanionFollowup {
                 for (var sample : List.of(a,b)) {
                     sha.update((sample.video()+":").getBytes(StandardCharsets.UTF_8));
                     for (Row row : sample.rows())
-                        sha.update((row.id()+":"+row.fingerprint()).getBytes(StandardCharsets.UTF_8));
+                        sha.update((row.id()+":"+row.digest(row.viewer())).getBytes(StandardCharsets.UTF_8));
                 }
                 return HexFormat.of().formatHex(sha.digest());
             } catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }

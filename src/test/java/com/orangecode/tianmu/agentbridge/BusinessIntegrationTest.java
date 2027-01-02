@@ -27,7 +27,10 @@ class BusinessIntegrationTest {
         var user = org.mockito.Mockito.mock(com.orangecode.tianmu.application.CurrentUser.class);
         org.mockito.Mockito.when(user.requireUserId()).thenReturn(881L);
         String secret = UUID.randomUUID().toString();
-        var api = new CompanionController(db,user,new BridgeProperties("tianmu",Set.of("normal"),"Asia/Shanghai",2),secret);
+        var config = new BridgeProperties("tianmu",Set.of("normal"),"Asia/Shanghai",2);
+        String viewerKey = UUID.randomUUID().toString();
+        assertThrows(IllegalArgumentException.class,()->new CompanionController(db,user,config,secret,secret));
+        var api = new CompanionController(db,user,config,secret,viewerKey);
         assertThrows(BridgeException.class, () -> api.create(new CompanionController.Create(1002,true)));
         assertThrows(BridgeException.class, () -> api.create(new CompanionController.Create(1001,false)));
         var id = api.create(new CompanionController.Create(1001,true));
@@ -39,6 +42,10 @@ class BusinessIntegrationTest {
             db.update("INSERT INTO comment(comment_id,video_id,user_id,content,create_time) VALUES(990001,1001,882,'fixture',NOW())");
             assertThrows(BridgeException.class, () -> api.page(null,page));
             var rows = api.page(secret,page).getBody();
+            String rotated = UUID.randomUUID().toString();
+            var restarted = new CompanionController(db,user,config,rotated,viewerKey);
+            assertThrows(BridgeException.class,()->restarted.page(secret,page));
+            assertEquals(rows,restarted.page(rotated,page).getBody());
             assertTrue(rows.stream().anyMatch(r -> r.id().equals("990001") && r.viewer().length()==64));
             db.update("UPDATE video SET status=2,create_time='2026-03-01 08:00:00' WHERE video_id=1001");
             db.update("UPDATE comment SET create_time='2026-03-01 09:00:00' WHERE comment_id=990001");
