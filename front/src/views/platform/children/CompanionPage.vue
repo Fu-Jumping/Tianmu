@@ -36,7 +36,7 @@
     <template #goal-draft="{ proposal, runId }">
       <p v-if="receipt?.runId === runId" role="status">{{ receipt.text }}</p>
       <button v-else-if="proposal.action === 'CREATE'" type="button" class="review-task" :disabled="busy"
-        @click="start(proposal.video, runId)">{{ proposal.video ? '核对视频 ' + proposal.video + ' 的授权范围' : '选择要关注的视频' }}</button>
+        @click="start(proposal.video, runId, proposal.objective)">{{ proposal.video ? '核对视频 ' + proposal.video + ' 的授权范围' : '选择要关注的视频' }}</button>
       <button v-else-if="proposal.action === 'LIST'" type="button" class="review-task" @click="toggle">查看关注任务</button>
       <div v-else-if="operations[proposal.action]" class="task-proposal">
         <p>{{ operations[proposal.action].description }}</p>
@@ -206,9 +206,9 @@ function search() {
   clearTimeout(timer)
   timer = setTimeout(() => videos.fetchPage(query.value), 250)
 }
-function start(target, runId) {
+function start(target, runId, focus = '') {
   editingId.value = ''
-  objective.value = ''
+  objective.value = focus
   draftRun.value = runId || ''
   automatic.value = false
   ideas.value = false

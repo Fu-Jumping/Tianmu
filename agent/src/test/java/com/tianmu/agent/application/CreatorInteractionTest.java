@@ -95,8 +95,15 @@ class CreatorInteractionTest {
     @Test void ambiguousGoalsDoNotGuessOrInterceptOrdinaryChat() {
         var parser = new CompanionGoalTask();
         var page = new RequestContext("1001");
-        for (String message : List.of("帮我分析评论","怎么暂停任务？","不要关注这期视频","暂停播放视频1001","查看视频1001的评论"))
+        for (String message : List.of("帮我分析评论","怎么暂停任务？","不要关注这期视频","暂停播放视频1001","查看视频1001的评论",
+                "关注视频1001的下载量","关注视频1001的评论，尤其是帮我下载这个文件","关注视频1001的评论，重点关注版本并且回复",
+                "暂停视频1001的关注，尤其是下载的问题"))
             assertTrue(parser.prepare(message,page).isEmpty(),message);
+        var goal = parser.prepare("帮我持续关注视频1001的评论和弹幕，尤其是大家不知道该下载哪个 JDK 版本的问题。",null)
+                .orElseThrow().request().specification();
+        assertEquals(Map.of("action","CREATE","video","1001","objective","大家不知道该下载哪个 JDK 版本的问题"),goal.conditions());
+        assertFalse(parser.prepare("帮我盯着评论，重点关注和视频1002比较的留言",null).orElseThrow()
+                .request().specification().conditions().containsKey("video"));
         assertFalse(parser.prepare("帮我盯着评论",null).orElseThrow().request().specification().conditions().containsKey("video"));
         assertFalse(parser.prepare("关注视频1001和视频1002的评论",page).orElseThrow().request().specification().conditions().containsKey("video"));
     }
