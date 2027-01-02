@@ -214,9 +214,17 @@ public final class CompanionCheckService {
     private MysqlCompanionFollowup.Sample window(Goal goal,Source source,long offsetMs,int hours) {
         var data = call("/internal/agent/companion/window",null,Map.of("id",goal.id(),"version",goal.version(),
                 "source",source,"offsetMs",offsetMs,"hours",hours));
-        if (!data.path("rows").isArray() || !data.path("publishedMs").isIntegralNumber()
-                || !data.path("expiresMs").isIntegralNumber()) throw unavailable();
+        if (!data.path("rows").isArray() || !positiveMillis(data.path("publishedMs"))
+                || !positiveMillis(data.path("expiresMs"))) throw unavailable();
         return json.convertValue(data,MysqlCompanionFollowup.Sample.class);
+    }
+
+    // The business service serializes longs as decimal strings, older responses use JSON integers.
+    private static boolean positiveMillis(JsonNode value) {
+        if (value.isIntegralNumber()) return value.canConvertToLong() && value.longValue()>0;
+        if (!value.isTextual() || !value.textValue().matches("[1-9][0-9]{0,18}")) return false;
+        try { return Long.parseLong(value.textValue())>0; }
+        catch (NumberFormatException overflow) { return false; }
     }
 
     public Object evidence(UUID id,UUID finding,
