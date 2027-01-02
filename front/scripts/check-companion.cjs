@@ -250,8 +250,12 @@ async function run() {
         return route.fulfill({ path: file }).catch(() => route.abort())
       })
       page.on('pageerror', error => console.error(error.message))
-      await page.goto('http://localhost/platform')
       const button = name => page.getByRole('button', { name, exact: true })
+      if (width === 1440) {
+        await page.goto('http://localhost/')
+        await button('打开个人助手').click()
+        await expect(page).toHaveURL(/\/platform\/companion$/)
+      } else await page.goto('http://localhost/platform')
       await expect(page.locator('.portrait strong')).toHaveText('Echo Dots')
       await expect(button('选择视频')).toBeVisible({ timeout: 8000 })
       if (process.env.COMPANION_SHOTS) await page.screenshot({ path: path.join(process.env.COMPANION_SHOTS, 'empty-' + width + '.png') })
