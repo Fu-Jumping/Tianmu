@@ -1,9 +1,9 @@
 <template>
   <AgentWorkspace companion creator>
     <template #controls="{ newChat, busy: running }">
-      <button class="portrait" aria-label="设置" :aria-expanded="settings || editing" @click="toggle">
+      <button class="portrait" aria-label="Echo 工作动态" :aria-expanded="tab === 'activity'" @click="openTab(tab === 'activity' ? 'feed' : 'activity')">
         <span class="face"><img src="@/assets/companion.jpg" alt="" width="78" height="78"></span>
-        <strong>Echo<small v-if="running">正在处理…</small><small v-else-if="settings || editing">返回发现</small></strong>
+        <strong>Echo<small v-if="running">正在处理…</small><small v-else-if="tab === 'activity'">返回发现</small></strong>
       </button>
       <div class="head-tools">
         <button aria-label="新对话" title="新对话" :disabled="running" @click="newChat(); openTab('feed')"><EditPen /></button>
@@ -11,27 +11,22 @@
       </div>
     </template>
     <template #prefix>
-      <button type="button" class="add" aria-label="添加关注视频" title="添加关注视频" :disabled="busy || !!error" @click="start"><Plus /></button>
+      <button type="button" class="add" aria-label="常用提问" :aria-expanded="ideas" title="添加视频或使用常用提问" @click="ideas = !ideas"><Plus /></button>
     </template>
     <template #dock="{ focusChat, suggestions, pick, occupied }">
-      <div v-if="tab === 'ideas'" class="ideas">
-        <button v-for="item in suggestions" :key="item.text" :disabled="occupied" @click="pick(item); tab = 'chat'">{{ item.title }}</button>
+      <div v-if="ideas" class="ideas">
+        <button :disabled="busy || !!error" @click="start">添加关注视频</button>
+        <button v-for="item in suggestions" :key="item.text" :disabled="occupied" @click="pick(item); openTab('chat',focusChat)">{{ item.title }}</button>
       </div>
       <nav class="dock" aria-label="搭档工具">
-        <button aria-label="对话" title="对话" :aria-pressed="tab === 'chat'" @click="openTab('chat',focusChat)">
-          <svg viewBox="0 0 24 24"><path d="M21.3 11.6c0 4.8-4.1 8.5-9.3 8.5-1.5 0-3-.3-4.2-.9L3 20.7l1.6-4.1a7.8 7.8 0 0 1-1.9-5C2.7 6.9 6.9 3.3 12 3.3s9.3 3.6 9.3 8.3Z"/></svg>
-        </button>
-        <button aria-label="查看发现" title="查看发现" :aria-pressed="tab === 'feed'" @click="openTab('feed')">
-          <svg viewBox="0 0 24 24"><path d="M6 8H4a1 1 0 0 0-1 1v9a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2H9a2 2 0 0 0-2 2v13a2 2 0 0 1-2 2M11 8h5m-5 4h4"/></svg>
-        </button>
-        <button aria-label="常用提问" title="常用提问" :aria-pressed="tab === 'ideas'" @click="tab = tab === 'ideas' ? 'chat' : 'ideas'">
-          <svg viewBox="0 0 24 24"><path d="M9 16c0-3.4-3.5-3.7-3.5-8a6.5 6.5 0 0 1 13 0c0 4.3-3.5 4.6-3.5 8H9Zm.5 3h5m-4 2.5h3"/></svg>
+        <button aria-label="对话" title="对话" :aria-pressed="tab === 'chat' || tab === 'feed'" @click="openTab('chat',focusChat)">
+          <svg viewBox="0 0 24 24"><path d="M21.3 11.6c0 4.8-4.1 8.5-9.3 8.5-1.5 0-3-.3-4.2-.9L3 20.7l1.6-4.1a7.8 7.8 0 0 1-1.9-5C2.7 6.9 6.9 3.3 12 3.3s9.3 3.6 9.3 8.3Z"/></svg>对话
         </button>
         <button aria-label="检查记录" title="检查记录" :aria-pressed="tab === 'activity'" @click="openTab('activity')">
-          <svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="4"/><path d="m8 12 3 3 5-7"/></svg>
+          <svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="4"/><path d="m8 12 3 3 5-7"/></svg>动态
         </button>
         <button aria-label="目标管理" title="目标管理" :aria-pressed="settings && !editing" @click="toggle">
-          <svg viewBox="0 0 24 24"><path d="m5 3-3 5.3a1 1 0 0 0 .9 1.5h6a1 1 0 0 0 .9-1.5L6.8 3A1 1 0 0 0 5 3Z"/><rect x="14" y="3" width="7" height="7" rx="1.5" transform="rotate(45 17.5 6.5)"/><circle cx="6" cy="17.5" r="3.8"/><rect x="14" y="14" width="7" height="7" rx="1.8"/></svg>
+          <svg viewBox="0 0 24 24"><path d="m5 3-3 5.3a1 1 0 0 0 .9 1.5h6a1 1 0 0 0 .9-1.5L6.8 3A1 1 0 0 0 5 3Z"/><rect x="14" y="3" width="7" height="7" rx="1.5" transform="rotate(45 17.5 6.5)"/><circle cx="6" cy="17.5" r="3.8"/><rect x="14" y="14" width="7" height="7" rx="1.8"/></svg>任务
         </button>
       </nav>
     </template>
@@ -99,6 +94,7 @@ const goals = ref([]), busy = ref(false), error = ref(''), editing = ref(false)
 const settings = ref(false), home = ref(null)
 const active = computed(() => goals.value.filter(g => g.state === 'ACTIVE'))
 const tab = ref('chat')
+const ideas = ref(false)
 function openTab(name, focusChat) {
   settings.value = false
   close()
@@ -124,6 +120,7 @@ function search() {
   timer = setTimeout(() => videos.fetchPage(query.value), 250)
 }
 function start() {
+  ideas.value = false
   tab.value = 'create'
   nextTick(() => home.value?.scrollIntoView({block:'start'}))
   editing.value = true
@@ -131,6 +128,7 @@ function start() {
   search()
 }
 function close() {
+  ideas.value = false
   clearTimeout(timer)
   videos.cancel()
   editing.value = false
@@ -196,9 +194,9 @@ onBeforeUnmount(reset)
 .portrait img {width:100%;height:100%;object-fit:cover;object-position:center top;transform:scale(1.34);transform-origin:50% 17%;}
 .portrait strong {font-size:14px;letter-spacing:-.2px;display:flex;flex-direction:column;border-radius:16px;margin-top:-8px;padding:10px 13px 6px;font-weight:600;}
 .portrait small {font-weight:400;font-size:11px;color:#62656b;}
-.dock {margin:9px auto 0;padding:3px;max-width:390px;}
-.dock button {flex:1;height:52px;}
-.dock svg {width:25px;height:25px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;}
+.dock {margin:9px auto 0;padding:3px;max-width:300px;}
+.dock button {flex:1;height:44px;gap:5px;font-size:14px;}
+.dock svg {width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;}
 .head-tools :is(a,button):hover,.dock button:hover,.dock button[aria-pressed=true],.add:hover {background:#ecedef;}
 .ideas {display:flex;gap:6px;flex-wrap:wrap;justify-content:center;margin-top:10px;}
 .ideas button {padding:8px 12px;border-radius:18px;background:#eceef1;color:#141415;font-size:13px;}

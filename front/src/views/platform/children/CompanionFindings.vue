@@ -94,6 +94,7 @@
         :title="entry.item.title" state="READY" @dismiss="dismissed.add(entry.key)" />
     </template>
     </template>
+    <h3 v-if="activity">工作动态 <small>正在关注 {{ goals.length }} 期视频</small></h3>
     <div v-if="activity || !last || error || message" class="tools">
       <select v-if="goals.length > 1" v-model="selected" aria-label="查看哪个目标" :disabled="busy">
         <option v-for="g in goals" :key="g.id" :value="g.id">{{ g.title }} · {{ g.video }}</option>
@@ -104,13 +105,13 @@
       </button>
     </div>
     <p v-if="data && message" role="status">{{ message }}</p>
-      <details v-if="activity && last" open>
-        <summary>上次检查 · {{ last.started.slice(0,16) }} UTC</summary>
-        <p v-for="item in data.activity" :key="item.started">
-          {{ item.started.slice(0,16) }} · {{ labels[item.outcome] }}
-          <template v-if="!['FAILED','RUNNING'].includes(item.outcome)"> · 本页读取 {{ item.scanned }} 条，待归类 {{ item.pending }} 条</template>
-        </p>
-      </details>
+    <ol v-if="activity && last" class="timeline">
+      <li v-for="item in data.activity" :key="item.started">
+        <time>{{ localTime(item.started) }}</time>
+        <strong>{{ labels[item.outcome] }}</strong>
+        <span v-if="!['FAILED','RUNNING'].includes(item.outcome)">读取 {{ item.scanned }} 条反馈 · 待归类 {{ item.pending }} 条</span>
+      </li>
+    </ol>
   </section>
 </template>
 
@@ -165,6 +166,10 @@ const message = computed(() => {
   if (data.value.inbox || Object.keys(data.value.findings).length) return ''
   return last.value.scanned ? '本次检查暂未发现需要处理的问题。' : '本页没有可读取的反馈。'
 })
+function localTime(started) {
+  const date = new Date(started.replace(' ', 'T') + 'Z')
+  return Number.isNaN(date.getTime()) ? started : date.toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
+}
 function timestamp(ms) {
   return [Math.floor(ms/60000), Math.floor(ms/1000)%60].map(n => String(n).padStart(2,'0')).join(':')
 }
@@ -306,6 +311,14 @@ blockquote {background:var(--workbench-soft);border-radius:15px;padding:13px 15p
 .actions button {background:var(--workbench-soft);border-radius:22px;flex:1;font-size:15px;font-weight:500;padding:7px;}
 .actions .primary {order:1;background:linear-gradient(110deg,#0065d6,#4252e8);color:white;}
 .actions button:focus-visible,.options summary:focus-visible {outline:2px solid #0065d6;outline-offset:2px;}
+h3 {font-size:18px;margin:0;}
+h3 small {display:inline;margin-left:8px;font-weight:400;}
+.timeline {list-style:none;margin:20px 10px;padding:0;}
+.timeline li {position:relative;display:grid;gap:4px;padding:0 0 20px 20px;border-left:1px solid #dce0e5;}
+.timeline li:last-child {border-color:transparent;}
+.timeline li::before {content:"";position:absolute;left:-5px;top:5px;width:9px;height:9px;border-radius:50%;background:#959ca7;}
+.timeline li:first-child::before {background:#0969dd;}
+.timeline time,.timeline span {color:var(--workbench-muted);font-size:13px;}
 .tools {margin:16px 0 4px;flex-wrap:wrap;}
 .tools select {border:0;background:transparent;width:auto;max-width:65%;padding:5px;}
 summary {cursor:pointer;padding:6px 0;}
