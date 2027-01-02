@@ -110,13 +110,18 @@ public final class CompanionCheckService {
                 return read(goal,source,after);
             }
             public void complete() {
-                if (inboxEnabled) new MysqlCompanionInbox(db,goal,this,Clock.systemUTC()).refresh();
-                schedule.complete(job);
+                if (inboxEnabled) schedule.requireRefresh(job);
+                else schedule.complete(job);
             }
         };
         try {
-            new MysqlCompanionChecks(db,goal.owner(),goal.id(),goal.video(),reader)
-                    .run(job.request(),goal.version(),model,control(cancellation));
+            if (!job.refreshPending()) {
+                new MysqlCompanionChecks(db,goal.owner(),goal.id(),goal.video(),reader)
+                        .run(job.request(),goal.version(),model,control(cancellation));
+                if (!inboxEnabled) return;
+            }
+            if (inboxEnabled) new MysqlCompanionInbox(db,goal,reader,Clock.systemUTC()).refresh();
+            schedule.complete(job);
         } catch (RuntimeException ex) {
             try {
                 schedule.retry(job,ex instanceof MysqlCompanionChecks.Busy || cancellation.cancelled());

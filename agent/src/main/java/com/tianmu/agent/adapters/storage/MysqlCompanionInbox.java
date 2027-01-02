@@ -42,7 +42,7 @@ public final class MysqlCompanionInbox {
     }
 
     // The two sources use unrelated viewer pseudonyms. Never combine their counts.
-    private int collect(Source source, Map<UUID,Votes> votes,long start) {
+    private Map<Long,Link> links(Source source) {
         Map<Long,Link> links = new HashMap<>();
         db.query("""
                 SELECT feedback_id,finding_id,fingerprint,signal_kind FROM agent_companion_evidence
@@ -50,6 +50,10 @@ public final class MysqlCompanionInbox {
                 AND finding_id IS NOT NULL AND signal_kind IS NOT NULL
                 """, r -> { links.put(r.getLong(1),new Link(UUID.fromString(r.getString(2)),r.getString(3),r.getString(4))); },
                 scope[0],scope[1],scope[2],goal.video(),source.name());
+        return links;
+    }
+
+    private int collect(Source source,Map<Long,Link> links,Map<UUID,Votes> votes,long start) {
         if (links.isEmpty()) return 0;
         Set<String> audience = new HashSet<>();
         long cursor = 0;
@@ -79,14 +83,18 @@ public final class MysqlCompanionInbox {
 
     public Map<UUID,Item> refresh() {
         reader.verify();
+        var commentLinks = links(Source.COMMENT);
+        var danmakuLinks = links(Source.DANMAKU);
+        Map<UUID,Votes> votes = new HashMap<>();
+        long start = System.nanoTime();
+        int comments = collect(Source.COMMENT,commentLinks,votes,start);
+        int danmaku = collect(Source.DANMAKU,danmakuLinks,votes,start);
+        reader.verify();
         return tx.execute(s -> {
             Map<UUID,Item> result = new LinkedHashMap<>();
             if (!lock()) return result;
-            Map<UUID,Votes> votes = new HashMap<>();
-            long start = System.nanoTime();
-            int comments = collect(Source.COMMENT,votes,start);
-            int danmaku = collect(Source.DANMAKU,votes,start);
-            reader.verify();
+            if (!commentLinks.equals(links(Source.COMMENT)) || !danmakuLinks.equals(links(Source.DANMAKU)))
+                throw new ConcurrentModificationException("Evidence changed during inbox refresh");
             if (goal.version()>1) restoreDecisions();
             Map<UUID,Response> responses = new HashMap<>();
             Map<UUID,String> notes = new HashMap<>();
