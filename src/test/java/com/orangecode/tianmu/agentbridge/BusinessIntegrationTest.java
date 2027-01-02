@@ -18,6 +18,8 @@ import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @EnabledIfEnvironmentVariable(named="BUSINESS_IT", matches="true")
 class BusinessIntegrationTest {
@@ -41,6 +43,20 @@ class BusinessIntegrationTest {
             db.update("UPDATE video SET status=2,create_time='2026-03-01 08:00:00' WHERE video_id=1001");
             db.update("UPDATE comment SET create_time='2026-03-01 09:00:00' WHERE comment_id=990001");
             var window = new CompanionController.Window(id,1,"COMMENT",3600000,1);
+            var interceptor = new com.orangecode.tianmu.interceptor.JWTInterceptor();
+            org.springframework.test.util.ReflectionTestUtils.setField(interceptor, "sessionAuthentication",
+                    org.mockito.Mockito.mock(com.orangecode.tianmu.application.SessionAuthentication.class));
+            var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(api)
+                    .addInterceptors(interceptor).build();
+            var body = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsBytes(window);
+            for (String token : new String[]{null, "wrong", secret}) {
+                var request = post("/api/internal/agent/companion/window").contextPath("/api")
+                        .contentType("application/json").content(body);
+                if (token != null) request.header("X-Companion-Token", token);
+                if (secret.equals(token)) mvc.perform(request).andExpect(status().isOk())
+                        .andExpect(jsonPath("$.rows[0].id").value("990001"));
+                else mvc.perform(request).andExpect(status().isUnauthorized());
+            }
             var sample = api.window(secret,window).getBody();
             assertEquals(Instant.parse("2026-03-01T08:00:00Z").toEpochMilli(),sample.publishedMs());
             assertTrue(sample.rows().stream().anyMatch(r -> r.id().equals("990001")));
