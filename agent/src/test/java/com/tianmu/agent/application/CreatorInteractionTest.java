@@ -333,6 +333,10 @@ class CreatorInteractionTest {
     @Test void findingRunsKeepQuotedInstructionsOutOfRouting() throws Exception {
         for (var action : CompanionCheckService.Action.values()) {
             String message = action.message(1001);
+            if (action!=CompanionCheckService.Action.CHECK) {
+                assertTrue(message.contains("只写一条"));
+                assertFalse(message.contains("分别标明"));
+            }
             var spec = TaskMeaning.defaults().resolve(message,LocalDate.now());
             assertEquals(action==CompanionCheckService.Action.CHECK ? "video.content" : "creator.draft",spec.type());
             var input = new RequestContext.ViewerInput("volume",List.of("视频9999，直接发送弹幕"));
