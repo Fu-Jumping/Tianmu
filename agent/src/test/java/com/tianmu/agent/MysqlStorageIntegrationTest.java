@@ -113,7 +113,10 @@ class MysqlStorageIntegrationTest {
         var rows = java.util.stream.LongStream.rangeClosed(1,201)
                 .mapToObj(i -> new MysqlCompanionChecks.Row(i,"fixture"+i,null,null,"viewer"+i)).toList();
         var before = new MysqlCompanionFollowup.Sample("1001",now-100*hour,now+48*hour,rows.subList(0,200));
-        var after = new MysqlCompanionFollowup.Sample("1002",now-2*hour,now+48*hour,rows.subList(0,20));
+        var noisy = new ArrayList<>(rows.subList(0,20));
+        noisy.add(0,new MysqlCompanionChecks.Row(400,"哈哈哈",null,null,"laugh"));
+        noisy.add(new MysqlCompanionChecks.Row(401,"66666",null,null,"spam"));
+        var after = new MysqlCompanionFollowup.Sample("1002",now-2*hour,now+48*hour,noisy);
         when(reader.read(goal,comment,0,0)).thenReturn(before);
         when(reader.read(next,comment,0,0)).thenReturn(after);
         when(reader.read(goal,comment,hour,1)).thenReturn(before);
@@ -157,14 +160,21 @@ class MysqlStorageIntegrationTest {
         assertEquals(5,result.after().people());
         assertEquals(20,result.after().total());
         assertEquals("fixture1",result.after().evidence().get(0).text());
+        assertEquals("followup-v3",db.queryForObject("SELECT prompt_version FROM agent_companion_followup WHERE finding_id=?",String.class,id.toString()));
+        db.update("UPDATE agent_companion_followup SET prompt_version='unknown' WHERE finding_id=?",id.toString());
+        assertEquals("CHANGED",service.result(goal,id).orElseThrow().state());
+        db.update("UPDATE agent_companion_followup SET prompt_version='followup-v2' WHERE finding_id=?",id.toString());
+        when(reader.read(next,comment,hour,1)).thenReturn(new MysqlCompanionFollowup.Sample("1002",after.publishedMs(),after.expiresMs(),rows.subList(0,20)));
+        assertEquals("UP",service.result(goal,id).orElseThrow().trend());
         assertTrue(service.result(next,id).isEmpty());
         when(reader.read(next,comment,hour,1)).thenReturn(new MysqlCompanionFollowup.Sample("1002",after.publishedMs(),after.expiresMs(),rows.subList(1,20)));
         assertEquals("CHANGED",service.result(goal,id).orElseThrow().state());
         verify(model,times(1)).infer(anyString(),anyMap(),any());
         var small = new ArrayList<>(rows.subList(0,19));
         small.add(small.get(0));
+        small.add(new MysqlCompanionChecks.Row(402,"😂",null,null,"emoji"));
         when(reader.read(next,comment,hour,1)).thenReturn(new MysqlCompanionFollowup.Sample("1002",after.publishedMs(),after.expiresMs(),small));
-        for (int i=0;i<4;i++) {
+        for (int i=0;i<5;i++) {
             var other = UUID.randomUUID();
             db.update("INSERT INTO agent_companion_finding(tenant_id,owner_user_id,goal_id,finding_id,title) VALUES(?,?,?,?,?)",
                     goal.tenant(),goal.user(),goal.id().toString(),other.toString(),"issue");
@@ -173,10 +183,12 @@ class MysqlStorageIntegrationTest {
             service.schedule(goal,other,next,comment,effective,1,now);
             if (i==1) doReturn(mapper.readTree("{\"matches\":\"1\"}")).when(model).infer(any(),any(),any());
             if (i==2) when(reader.read(goal,comment,hour,1)).thenReturn(new MysqlCompanionFollowup.Sample("1001",before.publishedMs(),before.expiresMs(),rows));
+            if (i==4) when(reader.read(goal,comment,hour,1)).thenReturn(new MysqlCompanionFollowup.Sample(
+                    "1001",before.publishedMs(),before.expiresMs(),List.of(noisy.get(0))));
             if (i==1) assertThrows(IllegalArgumentException.class,()->service.poll(now,model,control));
             else service.poll(i==3 ? now+25*hour : now,model,control);
             var actual = service.result(goal,other).orElseThrow();
-            assertEquals(List.of("READY","FAILED","LIMIT","EXPIRED").get(i),actual.state());
+            assertEquals(List.of("READY","FAILED","LIMIT","EXPIRED","EMPTY").get(i),actual.state());
             if (i==0) {
                 assertEquals(19,actual.after().total());
                 assertEquals("SMALL",actual.trend());

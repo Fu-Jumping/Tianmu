@@ -113,7 +113,7 @@ async function run() {
               effectiveMs: new Date('2027-01-01T10:00').getTime() })
             review = { state: 'WAITING', video: '456', source: 'COMMENT', hours: 24, offsetMs: 0,
               dueMs: Date.now() + 3600000, deadlineMs: Date.now() + 90000000 }
-          } else Object.assign(review, { state: 'READY', trend: 'UP',
+          } else if (review.state === 'WAITING') Object.assign(review, { state: 'READY', trend: 'UP',
             before: { people: 20, total: 200, evidence: [{ text: '环境变量填什么？' }] },
             after: { people: 5, total: 20, evidence: [{ text: '环境变量还是不会配' }] } })
           return route.fulfill({ json: review })
@@ -388,11 +388,15 @@ async function run() {
       await page.locator('.review select').first().selectOption('next')
       await page.locator('input[type=datetime-local]').fill('2027-01-01T10:00')
       await button('确认安排').click()
+      await expect(page.locator('.review')).toContainText('回访截止')
       await button('刷新回访').click()
       const result = page.locator('.review')
+      await expect(result).toContainText('20 / 200 人')
+      await expect(result).toContainText('5 / 20 人')
+      await expect(result).toContainText('不能据此判断是否由改动引起')
       await expect(result).toContainText('10%')
       await expect(result).toContainText('25%')
-      await expect(result).toContainText('上升')
+      await expect(result).toContainText('反映问题的人数减少，但占比上升')
       await page.getByText('查看两期依据').click()
       await expect(result).toContainText('环境变量还是不会配')
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
@@ -400,6 +404,18 @@ async function run() {
       await button('收起其他发现').click()
       await page.locator('.review.card .summary').click()
       await expect(page.locator('.review.card')).toContainText('25%')
+      const card = page.locator('.review.card')
+      await expect(card.getByText('查看两期依据')).toBeVisible()
+      for (const [state, text] of [['READY','样本不足'], ['CHANGED','原结果不再适用'], ['EXPIRED','已超过回访时限']]) {
+        await card.locator('.summary').click()
+        Object.assign(review, { state, trend: 'SMALL', after: { people: 5, total: 19, evidence: [] } })
+        await card.locator('.summary').click()
+        await expect(card).toContainText(text)
+        await expect(card).not.toContainText('人数减少')
+        await expect(card).not.toContainText('占比上升')
+        await expect(card).not.toContainText('占比下降')
+        if (state !== 'READY') await expect(card).not.toContainText('5 / 19 人')
+      }
       await button('知道了').click()
       await expect(page.locator('.review.card')).toHaveCount(0)
       await button('其他发现 1').click()
