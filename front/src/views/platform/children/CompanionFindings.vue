@@ -1,15 +1,17 @@
 <template>
   <section class="feed" :aria-busy="busy || working" :inert="busy || working || undefined">
+    <p v-if="error" role="alert">{{ error }} <button @click="load()" :disabled="busy">刷新</button></p>
+    <template v-if="!activity">
     <div class="bar">
-      <h2 aria-live="polite"><EchoMark />{{ headline }}</h2>
+      <h2 aria-live="polite">{{ headline }}</h2>
       <button v-if="others.length" class="quiet" :aria-expanded="showOthers" @click="showOthers = !showOthers">
         {{ showOthers ? '收起其他发现' : '其他发现 ' + others.length }}
       </button>
     </div>
-    <p v-if="error" role="alert">{{ error }} <button @click="load()" :disabled="busy">刷新</button></p>
+
     <article v-for="{ id, item, goal, data, key } in visible" :key="key" :class="{ lead: key === first?.key }">
       <div class="line">
-        <span class="meta"><b v-if="item.unread">新提醒</b><b v-else-if="item.verifyOnly && item.response === 'OPEN'">待核实</b>
+        <span class="meta"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 13a4 4 0 0 1-4 4h-6l-6 4V7a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4zM8 8h8m-8 4h5"/></svg><b v-if="item.unread">新提醒</b><b v-else-if="item.verifyOnly && item.response === 'OPEN'">待核实</b>
           <b v-else-if="item.response !== 'OPEN'">{{ responses[item.response] }}</b>{{ goal.title }}</span>
         <details v-if="item.response && !busy" class="options">
           <summary :aria-label="item.title + ' 的更多操作'">•••</summary>
@@ -24,18 +26,22 @@
         </details>
       </div>
       <button class="finding" :aria-expanded="opened === key" @click="expand(goal,id,key,item)">{{ item.title }}</button>
+      <p v-if="key === first?.key && (item.comments || item.danmaku)" class="counts">
+        <span v-if="item.comments">{{ item.comments }} 位评论观众</span>
+        <span v-if="item.danmaku">{{ item.danmaku }} 位弹幕观众</span>
+      </p>
       <template v-if="!opened && key === first?.key && preview">
         <blockquote>
           <router-link v-if="preview.playbackMs != null" :to="'/video/' + goal.video + '?t=' + Math.floor(preview.playbackMs/1000)">{{ timestamp(preview.playbackMs) }} 附近</router-link>
-          {{ preview.text }}
+          “{{ preview.text }}”
         </blockquote>
       </template>
       <div v-if="item.response === 'OPEN' && (key === first?.key || opened === key)" class="actions">
-        <button class="primary" aria-label="帮我查一下" :disabled="chatting || working || busy || (opened === key && action === 'NOTE' && !!note)" @click="checkFinding(goal,id,key,item)">帮我查一下 →</button>
+        <button class="primary" :disabled="chatting || working || busy || (opened === key && action === 'NOTE' && !!note)" @click="checkFinding(goal,id,key,item)">帮我查一下</button>
         <button v-if="opened !== key" @click="expand(goal,id,key,item)">看原话</button>
         <button v-else @click="expand(goal,id,key,item)">收起</button>
       </div>
-      <small v-if="(key === first?.key || opened === key) && item.response === 'OPEN'">查证会将问题与最多 3 条原话存入独立对话，交给模型核对。</small>
+      <small v-if="(key === first?.key || opened === key) && item.response === 'OPEN'">查证时，模型会在新对话中读取问题和最多 3 条原话。</small>
       <div v-if="opened === key" class="quotes" aria-live="polite">
         <p v-if="item.note">修改项 · {{ item.note }}</p>
         <CompanionFollowup v-if="item.note && item.response === 'DONE' && (data.followupEnabled || (data.followups?.[id] && data.followups[id] !== 'PREVIOUS'))"
@@ -84,7 +90,8 @@
       <CompanionFollowup v-for="entry in ready" :key="entry.key" :goal="entry.goal" :goals="goals" :finding="entry.id"
         :title="entry.item.title" state="READY" />
     </template>
-    <div class="tools">
+    </template>
+    <div v-if="activity || !last || error || message" class="tools">
       <select v-if="goals.length > 1" v-model="selected" aria-label="查看哪个目标" :disabled="busy">
         <option v-for="g in goals" :key="g.id" :value="g.id">{{ g.title }} · {{ g.video }}</option>
       </select>
@@ -94,7 +101,7 @@
       </button>
     </div>
     <p v-if="data && message" role="status">{{ message }}</p>
-      <details v-if="last">
+      <details v-if="activity && last" open>
         <summary>上次检查 · {{ last.started.slice(0,16) }} UTC</summary>
         <p v-for="item in data.activity" :key="item.started">
           {{ item.started.slice(0,16) }} · {{ labels[item.outcome] }}
@@ -106,13 +113,12 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import EchoMark from '@/components/agent/EchoMark.vue'
 import CompanionFollowup from './CompanionFollowup.vue'
 import { useRouter } from 'vue-router'
 import { companionCheck, companionInbox, handleFinding } from '@/api/agent'
 
 const labels = { AUTO_LIMIT: '自动检查额度已用完，仍可手动检查', FAILED: '检查失败，请重试', RUNNING: '检查尚未确认完成', MORE: '还有反馈待核对', DEFERRED: '今日模型额度已用完，次日可继续', DONE: '本轮已完成' }
-const props = defineProps({ goals: { type: Array, required: true }, chatting: Boolean })
+const props = defineProps({ goals: { type: Array, required: true }, chatting: Boolean, activity: Boolean })
 const selected = ref(props.goals[0].id)
 const goal = computed(() => props.goals.find(g => g.id === selected.value) || props.goals[0])
 const summaries = ref(new Map())
@@ -144,8 +150,8 @@ const visible = computed(() => [
   ...(showAll.value ? pending.value : pending.value.slice(0,1)),
   ...(showOthers.value ? others.value : [])
 ])
-const headline = computed(() => busy.value ? '正在核对反馈…' : pending.value.length ? '待处理 ' + pending.value.length
-  : error.value ? '部分视频尚未核对' : ready.value.length ? '有新的回访结果' : '暂无待处理')
+const headline = computed(() => busy.value ? '正在核对反馈…' : pending.value.length ? '有 ' + pending.value.length + ' 个问题值得看看。'
+  : error.value ? '部分视频尚未核对' : ready.value.length ? '你上次的修改有回访结果了。' : '暂时没有需要处理的问题。')
 const last = computed(() => data.value?.activity[0])
 const sameDay = computed(() => last.value?.started.slice(0,10) === new Date().toISOString().slice(0,10))
 const message = computed(() => {
@@ -273,24 +279,28 @@ button {background:none;border:0;cursor:pointer;border-radius:9px;padding:8px 12
 button:hover {background:var(--workbench-soft);}
 button:disabled {opacity:.55;cursor:default;}
 .bar,.line,.tools,.actions {display:flex;align-items:center;justify-content:space-between;gap:8px;}
-.bar {margin:0 0 14px;}
-h2 svg {font-size:27px;color:var(--workbench-accent);}
-h2 {display:flex;align-items:center;gap:9px;font-weight:500;margin:0;font-size:17px;}
-article {background:var(--workbench-raised);border:1px solid var(--workbench-border);border-radius:17px;padding:16px 21px;margin:10px 0;}
+.bar {margin:0 0 5px;}
+h2 {font-weight:400;margin:0;font-size:16px;border-radius:20px 20px 20px 5px;background:#ebebee;padding:10px 15px;line-height:1.45;}
+article {background:var(--workbench-raised);border:1px solid #f0f0f1;border-radius:22px;padding:14px 16px;margin:4px 0 9px;max-width:468px;box-shadow:0 3px 18px #171c2709;}
+.meta {display:flex;align-items:center;gap:6px;}
+.meta svg {width:22px;height:22px;stroke:#191a1d;stroke-width:1.7;fill:none;stroke-linejoin:round;stroke-linecap:round;flex:none;}
+.counts {display:flex;gap:10px;margin:0 0 4px;}
 .meta,small,.quiet,.tools,details,p {color:var(--workbench-muted);font-size:13px;}
-small {display:block;font-size:12px;margin-top:8px;}
-b,a,[role=alert] {color:var(--workbench-accent);margin-right:9px;}
-.finding {display:block;text-align:left;font-size:16px;font-weight:600;padding:4px 0;overflow-wrap:anywhere;max-width:100%;}
-.lead .finding {font-size:20px;}
-blockquote {border-left:2px solid var(--workbench-accent);padding-left:12px;margin:12px 0;white-space:pre-wrap;}
-.actions {flex-wrap:wrap;justify-content:flex-start;margin-top:14px;}
-.primary,.primary:hover {color:var(--workbench-paper);background:var(--workbench-ink);padding:9px 16px;}
+small {display:block;font-size:12px;margin-top:9px;line-height:1.5;}
+b,a,[role=alert] {color:#075fc0;margin-right:9px;}
+.finding {display:block;text-align:left;font-size:16px;font-weight:600;padding:5px 0;overflow-wrap:anywhere;max-width:100%;}
+.lead .finding {font-size:17px;}
+blockquote {background:var(--workbench-soft);border-radius:15px;padding:13px 15px;margin:10px 0;white-space:pre-wrap;font-size:15px;}
+.actions {flex-wrap:wrap;justify-content:flex-start;margin-top:13px;}
+.actions button {background:var(--workbench-soft);border-radius:22px;flex:1;font-size:15px;font-weight:500;padding:7px;}
+.actions .primary {order:1;background:linear-gradient(110deg,#0065d6,#4252e8);color:white;}
+.actions button:focus-visible,.options summary:focus-visible {outline:2px solid #0065d6;outline-offset:2px;}
 .tools {margin:16px 0 4px;flex-wrap:wrap;}
 .tools select {border:0;background:transparent;width:auto;max-width:65%;padding:5px;}
 summary {cursor:pointer;padding:6px 0;}
 .options {position:relative;}
 .options summary {list-style:none;padding:6px 9px;}
-.options div {position:absolute;right:0;top:100%;z-index:2;display:grid;background:var(--workbench-raised);box-shadow:var(--workbench-whisper);padding:6px;border:1px solid var(--workbench-border);border-radius:10px;width:128px;}
+.options div {position:absolute;right:0;top:100%;z-index:2;display:grid;background:var(--workbench-raised);box-shadow:var(--workbench-whisper);padding:6px;border:1px solid var(--workbench-border);border-radius:14px;width:128px;}
 textarea,form select {display:block;padding:8px;border:1px solid var(--workbench-border);background:var(--workbench-raised);border-radius:8px;margin:12px 0;width:100%;box-sizing:border-box;}
-@media(max-width:520px){article{padding:12px 15px;}.lead .finding{font-size:18px;}}
+@media(max-width:520px){article{padding:12px 15px;}.lead .finding{font-size:17px;}}
 </style>

@@ -28,20 +28,19 @@
     <main class="workspace-main" :inert="navigationOpen || undefined">
       <header class="workspace-header">
         <div class="workspace-header-leading">
-          <div class="assistant-identity"><span class="brand-symbol"><EchoMark /></span><strong>{{ companion ? 'EchoFrame / 搭档' : '个人助手' }}</strong><span v-if="pages" class="replay-caption">示例回放</span></div>
+          <div v-if="!companion" class="assistant-identity"><span class="brand-symbol"><EchoMark /></span><strong>个人助手</strong><span v-if="pages" class="replay-caption">示例回放</span></div>
           <nav class="assistant-navigation" aria-label="助手功能">
-            <slot name="controls" />
             <button v-if="memoryEnabled && !companion" ref="memoryToggle" type="button" class="header-action labeled-action" aria-label="管理个人记忆" @click="memoryOpen = true"><TraceIcon name="layers" :size="16" /><span>记忆</span></button>
-            <button ref="historyToggle" type="button" class="history-toggle labeled-action" aria-label="打开会话历史" aria-controls="assistant-conversations" :aria-expanded="navigationOpen" @click="toggleNavigation"><TraceIcon name="list" :size="16" /><span>历史</span></button>
-            <button v-if="!companion || conversationTurns.length" type="button" class="header-action labeled-action mobile-new" aria-label="新对话" :disabled="busy" @click="newAnalysis"><TraceIcon name="plus" :size="16" /><span>新建</span></button>
+            <button ref="historyToggle" type="button" class="history-toggle labeled-action" aria-label="打开会话历史" aria-controls="assistant-conversations" :aria-expanded="navigationOpen" @click="toggleNavigation"><svg v-if="companion" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 9h16M4 15h16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><TraceIcon v-else name="list" :size="16" /><span>历史</span></button>
+            <slot name="controls" :new-chat="newAnalysis" :busy="busy" />
+            <button v-if="!companion" type="button" class="header-action labeled-action mobile-new" aria-label="新对话" :disabled="busy" @click="newAnalysis"><TraceIcon name="plus" :size="16" /><span>新建</span></button>
           </nav>
         </div>
-        <div class="workspace-header-actions">
+        <div v-if="!companion" class="workspace-header-actions">
           <router-link v-if="pages" class="back-video trace-shortcut" to="/trace">运行追踪</router-link>
-          <router-link v-if="companion" class="back-video" to="/platform/manuscripts">创作中心</router-link>
           <button v-if="embedded" type="button" class="header-action" aria-label="展开个人助手" title="展开助手" @click="$emit('expand')"><TraceIcon name="fit" :size="18" /></button>
           <button v-if="embedded" type="button" class="header-action close-assistant" aria-label="关闭个人助手" @click="$emit('close')">×</button>
-          <router-link v-else-if="!companion" class="back-video" :to="form.videoId ? '/video/' + form.videoId : '/'">返回{{ form.videoId ? '视频' : '网站' }} ↗</router-link>
+          <router-link v-else class="back-video" :to="form.videoId ? '/video/' + form.videoId : '/'">返回{{ form.videoId ? '视频' : '网站' }} ↗</router-link>
         </div>
       </header>
       <MemoryManager v-if="memoryOpen" :video-id="form.videoId" @close="closeMemory" />
@@ -239,6 +238,7 @@
           <button v-for="item in quickSuggestions" :key="item.text" type="button" @click="useSuggestion(item)">{{ item.title }}</button>
         </div>
         <form class="chat-composer" @submit.prevent="submit">
+          <slot name="prefix" />
           <label class="sr-only" for="assistant-message">给个人助手发消息</label>
           <textarea
             id="assistant-message"
@@ -247,11 +247,11 @@
             :disabled="submitting || loadingRun"
             :maxlength="messageLimit"
             title="Enter 发送，Shift + Enter 换行"
-            rows="2"
+            :rows="companion ? 1 : 2"
             :placeholder="
               pages ? '选择示例，或输入「长镜头」「弹幕数量」…' : needsInput
                 ? '补充信息…'
-                : companion ? (turns.length ? '继续追问…' : '和搭档聊聊…') : form.videoId ? '哪里没看懂？可以直接问我。' : '输入问题或想法…'
+                : companion ? (turns.length ? '继续追问…' : '发消息') : form.videoId ? '哪里没看懂？可以直接问我。' : '输入问题或想法…'
             "
             @compositionstart="compositionGuard.start"
             @compositionend="compositionGuard.end"
@@ -276,6 +276,7 @@
           </div>
           <p v-if="modelError" class="model-error" role="alert">{{ modelError }} <button type="button" class="text-button" :disabled="modelsLoading" @click="refreshModels">重试加载</button></p>
         </form>
+        <slot name="dock" :focus-chat="focusChat" :suggestions="quickSuggestions" :pick="useSuggestion" :occupied="busy || !!focus.trim()" />
       </div>
     </main>
   </div>
@@ -353,6 +354,10 @@ function cycleNavigation(event) {
 }
 function hideNavigation() { navigationOpen.value = false; nextTick(() => historyToggle.value?.focus()); }
 function closeNavigation(event) { if (navigationOpen.value) { event.stopPropagation(); hideNavigation(); } }
+function focusChat() {
+  jumpToLatest();
+  composerInput.value?.focus();
+}
 function resizeComposer() {
   const input = composerInput.value;
   if (!input || CSS.supports('field-sizing', 'content')) return;
@@ -1963,23 +1968,36 @@ onBeforeUnmount(() => {
 .agent-workspace .new-analysis:hover {color:var(--workbench-accent-hover);}
 .agent-workspace .history-list button.selected {background:var(--workbench-raised);}
 
-.agent-workspace.companion {height:100dvh;position:relative;}
-.companion .workspace-content {justify-content:flex-start;max-width:728px;}
-.companion .composer-wrap {max-width:728px;}
-.companion .workspace-header {min-height:60px;height:auto;padding:8px clamp(12px,3vw,40px);gap:6px;}
-.companion .workspace-header-leading {flex:1;justify-content:space-between;}
-.companion .assistant-navigation {flex-basis:auto;}
+.agent-workspace.companion {
+  --workbench-paper:#fbfbfc; --workbench-raised:white; --workbench-border:#e3e4e7;
+  --workbench-soft:#f2f3f5; --workbench-ink:#161719; --workbench-muted:#62656b;
+  --workbench-accent:#0064d5; --workbench-focus:#0064d5; --workbench-sidebar:#eceef1;
+  height:100dvh;position:fixed;inset:0;overflow:hidden;font-family:system-ui,"Microsoft YaHei",sans-serif;
+}
+.companion .workspace-content {justify-content:flex-start;max-width:704px;padding:8px 20px;}
+.companion .workspace-header {height:auto;min-height:0;padding:16px 20px 6px;border:none;}
+.companion .workspace-header-leading,.companion .assistant-navigation {width:100%;flex:1;gap:0;}
+.companion .assistant-navigation {display:grid;grid-template-columns:1fr auto 1fr;align-items:start;}
+.companion .history-toggle {background:linear-gradient(#f6f6f7,#fff);border:1px solid #dedfe1;border-radius:50%;width:42px;height:42px;justify-self:start;box-shadow:0 2px 8px #15182909;}
+.companion .history-toggle span {display:none;}
+.companion .composer-wrap {max-width:704px;padding:8px 16px max(12px,env(safe-area-inset-bottom));}
 .companion .composer-controls {display:flex;width:auto;justify-content:flex-end;}
-.companion .chat-composer {display:flex;align-items:flex-end;gap:6px;}
-.companion .chat-composer textarea {min-width:0;min-height:36px;flex:1;}
+.companion .chat-composer {display:flex;align-items:flex-end;gap:6px;border-radius:26px;padding:4px 6px 4px 8px;background:#f6f6f7;border:1px solid #e8e8e9;box-shadow:inset 0 1px 3px #00000005;}
+.companion .chat-composer:focus-within {border-color:#9ec8f5;}
+.companion .chat-composer textarea {min-width:0;min-height:36px;line-height:24px;padding:6px 0;flex:1;font-size:16px;}
 .companion .composer-actions {margin:0;}
-.companion .mobile-new {display:inline-flex;}
-@media(max-width:620px){
-  .companion .assistant-identity strong {font-size:14px;}
-  .companion .assistant-navigation .labeled-action span {display:none;}
-  .companion .assistant-navigation .labeled-action {padding:5px;width:32px;}
-  .companion .assistant-identity {gap:4px;}
-  .companion .workspace-header-actions {margin:auto 0;}
-  .companion .back-video {font-size:12px;}
+.companion .composer-controls .send-button {border-radius:50%;background:#0064d5;color:#fff;width:34px;height:34px;}
+.companion .send-button:disabled {background:transparent;color:#74767b;}
+.companion .user-question > span,.companion .result-heading > strong,.companion .assistant-avatar {display:none;}
+.companion .user-question {display:flex;justify-content:flex-end;margin:10px 0;}
+.companion .user-question p {width:fit-content;max-width:86%;background:#cee7ff;border-radius:20px 20px 5px 20px;padding:10px 15px;line-height:1.5;font-size:16px;}
+.companion .result-heading {min-height:0;height:auto;margin:0;}
+.companion .assistant-result {padding:0;border:none;}
+.companion .answer-text {width:fit-content;max-width:94%;box-sizing:border-box;background:#ecedf0;border-radius:20px 20px 20px 5px;padding:10px 15px;line-height:1.55;font-size:16px;}
+.companion .analysis-turn {margin:0 0 18px;padding:0;}
+@media(max-width:520px){
+  .companion .workspace-header {padding:14px 17px 4px;}
+  .companion .workspace-content {padding:10px 14px;}
+  .companion .composer-wrap {padding-inline:14px;}
 }
 </style>

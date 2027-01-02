@@ -55,7 +55,7 @@ async function run() {
             failOnce = false
             return route.fulfill({ status: 503, json: { code: 'BUSINESS_UNAVAILABLE' } })
           }
-          return route.fulfill({ json: { first: { title: '环境变量的配置步骤不清楚', response, unread, note },
+          return route.fulfill({ json: { first: { title: '环境变量的配置步骤不清楚', comments: 3, danmaku: 1, response, unread, note },
             bug: { title: '示例代码可能有误', response: 'OPEN', verifyOnly: true, unread: 0 } } })
         }
         if (pathname.endsWith('/inbox/first/followup')) {
@@ -86,6 +86,10 @@ async function run() {
           expect(params.get('version')).toBe('1')
           return route.fulfill({ json: { runId } })
         }
+        if (pathname.endsWith('/events')) return route.fulfill({ contentType: 'text/event-stream', body: ': end\n\n' })
+        if (pathname === '/api/agent/runs/' + replyRun) return route.fulfill({ json: {
+          runId: replyRun, sessionId, status: 'SUCCEEDED', answer: { text: '建议补充重启说明。', evidenceIds: [] }
+        } })
         if (pathname === '/api/agent/runs/' + checkRun) return route.fulfill({ json: {
           runId: checkRun, sessionId, status: 'SUCCEEDED', task: { originalQuery: '查证视频123中的问题' },
           answer: { text: '没有展示重启终端的步骤。', evidenceIds: [] }
@@ -151,7 +155,7 @@ async function run() {
         return route.fulfill({ path: file }).catch(() => route.abort())
       })
       page.on('pageerror', error => console.error(error.message))
-      await page.goto('http://localhost/platform/companion')
+      await page.goto('http://localhost/platform')
       const button = name => page.getByRole('button', { name, exact: true })
       await button('新建目标').click({ timeout: 8000 })
       await page.getByLabel('授权视频').selectOption('123', { timeout: 6000 })
@@ -165,14 +169,21 @@ async function run() {
       await expect(page.getByText(/检查状态未确认/)).toBeVisible()
       await button('刷新').click()
       await expect(page.getByText('新提醒')).toBeVisible()
+      await expect(page.getByText('02:05 附近')).toBeVisible()
       if (process.env.COMPANION_SHOTS) await page.screenshot({ path: path.join(process.env.COMPANION_SHOTS, 'home-' + width + '.png') })
       expect(unread).toBe(1)
+      expect((await page.locator('.portrait').boundingBox()).y).toBeGreaterThanOrEqual(0)
+      await button('常用提问').click()
+      await expect(page.locator('.ideas button').first()).toBeVisible()
+      await button('常用提问').click()
       await button('帮我查一下').click()
       await expect(page.getByText('没有展示重启终端的步骤。')).toBeVisible()
       await page.locator('#assistant-message').fill('怎么改？')
       await page.locator('#assistant-message').press('Enter')
       await expect(page.getByText('建议补充重启说明。')).toBeVisible()
       await expect(page).toHaveURL(new RegExp('/platform/companion.*' + replyRun))
+      await expect(page.locator('.fresh-turn')).toHaveCount(0)
+      await expect(page.locator('.workspace-notice')).toHaveCount(0)
       if (process.env.COMPANION_SHOTS) await page.screenshot({ path: path.join(process.env.COMPANION_SHOTS, 'chat-' + width + '.png') })
       await button('还有 1 条待处理').click()
       await expect(page.getByText('待核实')).toBeVisible()
@@ -187,23 +198,24 @@ async function run() {
       for (const [name, state] of [['别再提醒', 'MUTED'], ['不准确', 'INACCURATE'], ['已处理', 'DONE']]) {
         await audio.locator('..').locator('summary').first().click()
         await button(name).click()
-        await expect(page.getByText('待处理 1')).toBeVisible()
+        await expect(page.getByText('有 1 个问题值得看看。')).toBeVisible()
         expect(response).toBe(state)
         await button('其他发现 1').click()
         await audio.click()
         await audio.locator('..').locator('summary').first().click()
         await button('恢复待办').click()
-        await expect(page.getByText('待处理 2')).toBeVisible()
+        await expect(page.getByText('有 2 个问题值得看看。')).toBeVisible()
         expect(response).toBe('OPEN')
         await audio.click()
       }
-      await page.locator('summary').filter({ hasText: '上次检查' }).click()
+      await button('检查记录').click()
       await expect(page.getByText(/本页读取 5 条/)).toBeVisible()
+      await button('查看发现').click()
       await button('处理').click()
       await page.getByLabel('处理方式').selectOption('NOTE')
       await page.getByRole('textbox', { name: '修改项' }).fill('补充环境变量配置步骤')
       await button('保存修改项').click()
-      await expect(page.getByText('待处理 1')).toBeVisible()
+      await expect(page.getByText('有 1 个问题值得看看。')).toBeVisible()
       await audio.click()
       await expect(page.getByText('修改项 · 补充环境变量配置步骤')).toBeVisible()
       if (!followupEnabled) {

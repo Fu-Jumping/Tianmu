@@ -131,7 +131,7 @@ select,input { display:block; margin-top:5px; padding:7px; width:100%; min-width
 p,blockquote { margin:8px 0; line-height:1.6; color:#52627a; }
 button,summary { background:none; border:none; padding:0; cursor:pointer; color:#255e95; }
 [role=alert] { color:#a12b2b; }
-.review.card {background:var(--workbench-soft);padding:12px 16px;border-radius:13px;border:0;}
+.review.card {max-width:490px;background:var(--workbench-soft);padding:12px 16px;border-radius:13px;border:0;}
 .card .summary {display:flex;gap:10px;justify-content:space-between;text-align:left;background:none;color:var(--workbench-ink);border:0;width:100%;padding:0;}
 .summary span:last-child,.summary strong {white-space:nowrap;color:var(--workbench-muted);}
 .summary span:first-child {min-width:0;overflow-wrap:anywhere;}
