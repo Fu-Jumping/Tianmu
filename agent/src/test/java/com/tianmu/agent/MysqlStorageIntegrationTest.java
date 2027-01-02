@@ -560,6 +560,47 @@ class MysqlStorageIntegrationTest {
         }
     }
 
+    @Test void companionCommittedRefreshSurvivesPauseButNotReplacement() {
+        var db = new JdbcTemplate(source);
+        var queue = new MysqlCompanionSchedule(source);
+        var goal = new MysqlCompanionSchedule.Goal(UUID.randomUUID(),1,1001,owner.tenantId(),owner.userId());
+        String id = goal.id().toString();
+        try {
+            queue.set(goal,true);
+            var tx = new org.springframework.transaction.support.TransactionTemplate(
+                    new org.springframework.jdbc.datasource.DataSourceTransactionManager(source));
+            assertThrows(IllegalStateException.class,()->tx.executeWithoutResult(status -> {
+                queue.enqueue();
+                throw new IllegalStateException("stop before enqueue commit");
+            }));
+            assertTrue(queue.claim().isEmpty());
+            queue.enqueue();
+            var first = queue.claim().orElseThrow();
+            queue.requireRefresh(first);
+            for (int crash=0;crash<4;crash++) {
+                db.update("UPDATE agent_companion_event SET available_at=UTC_TIMESTAMP(6) WHERE goal_id=?",id);
+                var next = new MysqlCompanionSchedule(source).claim();
+                if (crash<3) assertTrue(next.orElseThrow().refreshPending());
+                else assertTrue(next.isEmpty());
+            }
+            assertEquals(MysqlCompanionSchedule.State.PAUSED,queue.state(goal));
+            assertThrows(ConcurrentModificationException.class,()->queue.requireRefresh(first));
+            queue.set(goal,true);
+            queue.enqueue();
+            var resumed = queue.claim().orElseThrow();
+            assertTrue(resumed.refreshPending());
+            assertNotEquals(first.request(),resumed.request());
+            queue.retry(resumed,true);
+            assertEquals(0,db.queryForObject("SELECT failures FROM agent_companion_timer WHERE goal_id=?",Integer.class,id));
+            var revised = new MysqlCompanionSchedule.Goal(goal.id(),2,1001,owner.tenantId(),owner.userId());
+            queue.set(revised,true);
+            queue.enqueue();
+            assertFalse(queue.claim().orElseThrow().refreshPending());
+        } finally {
+            db.update("DELETE FROM agent_companion_timer WHERE goal_id=?",id);
+        }
+    }
+
     @Test void companionTimerCoalescesAndFencesExpiredWorkers() {
         var queue = new MysqlCompanionSchedule(source);
         var goal = new MysqlCompanionSchedule.Goal(UUID.randomUUID(),1,1001,owner.tenantId(),owner.userId());
