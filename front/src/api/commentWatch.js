@@ -1200,6 +1200,22 @@ export function retryCommentWatchItem(videoId, commentId, text, options = {}) {
   });
 }
 
+export function fetchCommentWatchDelivery(videoId, commentId, options = {}) {
+  return request({
+    url: `/creator/videos/${encodeId(videoId)}/comment-watch/items/${encodeId(commentId)}/delivery`,
+    method: "GET",
+    ...reqOptions(options),
+  });
+}
+
+export function retractCommentWatchItem(videoId, commentId, options = {}) {
+  return request({
+    url: "/creator/videos/" + encodeId(videoId) + "/comment-watch/items/" + encodeId(commentId) + "/retract",
+    method: "POST",
+    ...reqOptions(options),
+  });
+}
+
 export function archiveWatchItem(videoId, commentId, signalOrOptions = {}) {
   const opts =
     signalOrOptions &&

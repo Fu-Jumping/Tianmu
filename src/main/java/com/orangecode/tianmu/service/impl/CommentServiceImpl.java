@@ -174,6 +174,11 @@ public class CommentServiceImpl extends ServiceImpl<CommentMapper, Comment> impl
         return workspace.deleteFeedback(actor,"COMMENT",input.getId(),input.getVideoId());
     }
 
+    @Override
+    public int deleteCreatorReply(long actor, long videoId, long replyId) {
+        return workspace.deleteFeedback(actor, "COMMENT", replyId, videoId);
+    }
+
 
 
     @Override
