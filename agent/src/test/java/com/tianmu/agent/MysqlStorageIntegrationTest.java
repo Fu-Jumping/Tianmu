@@ -629,6 +629,27 @@ class MysqlStorageIntegrationTest {
         verify(model,times(3)).infer(anyString(),anyMap(),any());
     }
 
+    @Test void companionCopiedTitleStillCountsDistinctViewers() throws Exception {
+        var reader = mock(MysqlCompanionChecks.Reader.class);
+        var checks = new MysqlCompanionChecks(source,owner,UUID.randomUUID(),1001,reader);
+        when(reader.page(FeedbackAnalysis.Source.DANMAKU,0)).thenReturn(List.of(
+                new MysqlCompanionChecks.Row(1,"声音太小",null,1000L,"a".repeat(64)),
+                new MysqlCompanionChecks.Row(2,"听不清",null,2000L,"b".repeat(64)),
+                new MysqlCompanionChecks.Row(3,"人声大点",null,3000L,"c".repeat(64))));
+        var model = mock(CompanionClassifier.Model.class);
+        when(model.name()).thenReturn("fixture");
+        when(model.infer(anyString(),anyMap(),any())).thenReturn(mapper.readTree("""
+                {"groups":[{"title":"声音太小","signal":"NORMAL","prior":null,"ids":[1,2,3]}],"skip":[]}
+                """));
+        checks.run(UUID.randomUUID(),1,model,new CallControl(Instant.now().plusSeconds(60),new CancellationToken()));
+        var findings = checks.findings();
+        assertEquals(1,findings.size());
+        var id = findings.keySet().iterator().next();
+        assertEquals("观众反馈音频清晰度问题",findings.get(id));
+        assertEquals(3,db.queryForObject("SELECT COUNT(DISTINCT viewer_hash) FROM agent_companion_evidence WHERE finding_id=?",
+                Integer.class,id.toString()));
+    }
+
     @Test void companionRejectedRowsAreIsolatedAcrossRestarts() throws Exception {
         var goal = UUID.randomUUID();
         var reader = mock(MysqlCompanionChecks.Reader.class);
