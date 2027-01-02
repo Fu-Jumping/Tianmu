@@ -108,6 +108,16 @@ class MysqlStorageIntegrationTest {
             } else assertNull(actual.trend());
         }
         verify(model,times(3)).infer(any(),any(),any());
+        var inbox = new MysqlCompanionInbox(source,goal,mock(MysqlCompanionChecks.Reader.class),Clock.systemUTC());
+        inbox.respond(id,MysqlCompanionInbox.Response.OPEN,0);
+        inbox.note(id,"new change");
+        assertFalse(service.states(goal).containsKey(id));
+        for (int i=0;i<2;i++) service.schedule(goal,id,next,comment,effective,1,now);
+        assertEquals("WAITING",service.states(goal).get(id));
+        service.poll(now+25*hour,model,control);
+        assertEquals("EXPIRED",service.states(goal).get(id));
+        assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM agent_companion_followup WHERE finding_id=?",Integer.class,id.toString()));
+        assertEquals(1,db.queryForObject("SELECT COUNT(*) FROM agent_companion_followup WHERE finding_id=? AND started_ms IS NOT NULL",Integer.class,id.toString()));
     }
 
     @Test void companionHttpUsesSeparateCredentialsAndSkipsEmptyPages() throws Exception {

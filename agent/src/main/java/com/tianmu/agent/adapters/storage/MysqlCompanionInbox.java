@@ -184,7 +184,7 @@ public final class MysqlCompanionInbox {
         tx.executeWithoutResult(s -> {
             if (!lock()) throw new ConcurrentModificationException();
             reader.verify();
-            if (db.update("UPDATE agent_companion_todo SET response='DONE',change_note=?"+SCOPE+
+            if (db.update("UPDATE agent_companion_todo SET response='DONE',change_no=change_no+1,change_note=?"+SCOPE+
                     "AND finding_id=? AND response='OPEN'",text.strip(),scope[0],scope[1],scope[2],scope[3],id.toString())!=1)
                 throw new ConcurrentModificationException("Refresh finding");
             cancel(id);
