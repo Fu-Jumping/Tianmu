@@ -436,6 +436,37 @@ class MysqlStorageIntegrationTest {
         }
     }
 
+    @Test void companionBatchSharesSlotsAndLendsUnusedCapacity() throws Exception {
+        var reader = mock(MysqlCompanionChecks.Reader.class);
+        var model = mock(CompanionClassifier.Model.class);
+        var control = new CallControl(Instant.now().plusSeconds(60),new CancellationToken());
+        when(model.name()).thenReturn("fixture");
+        var skipped = mapper.readTree("""
+                {"groups":[],"skip":[1,2,3,4,5,6,7,8,9,10,11,12]}
+                """);
+        for (int bullets : List.of(12,1,0)) {
+            var checks = new MysqlCompanionChecks(source,owner,UUID.randomUUID(),1001,reader);
+            var comments = new ArrayList<MysqlCompanionChecks.Row>();
+            var danmaku = new ArrayList<MysqlCompanionChecks.Row>();
+            for (int i=1;i<=12;i++) {
+                comments.add(new MysqlCompanionChecks.Row(i,"comment"+i,null,null,"a".repeat(64)));
+                if (i<=bullets) danmaku.add(new MysqlCompanionChecks.Row(i,"bullet"+i,null,(long)i,"b".repeat(64)));
+            }
+            when(reader.page(FeedbackAnalysis.Source.COMMENT,0)).thenReturn(comments);
+            when(reader.page(FeedbackAnalysis.Source.DANMAKU,0)).thenReturn(danmaku);
+            doAnswer(call -> {
+                Map<String,?> input = call.getArgument(1);
+                var items = mapper.valueToTree(input.get("items"));
+                assertEquals(12,items.size());
+                assertEquals(Math.min(6,bullets),items.findValues("playbackMs").size());
+                return skipped;
+            }).when(model).infer(anyString(),anyMap(),any());
+            checks.run(UUID.randomUUID(),1,model,control);
+            assertEquals(bullets,checks.activity().get(0).pending());
+        }
+        verify(model,times(3)).infer(anyString(),anyMap(),any());
+    }
+
     @Test void companionBackgroundReservesLastDailyCallAndSharesManualAdmission() throws Exception {
         var goal = UUID.randomUUID();
         var reader = mock(MysqlCompanionChecks.Reader.class);
