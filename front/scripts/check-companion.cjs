@@ -25,6 +25,9 @@ async function run() {
       const sessionId = '32345678-1234-4234-8234-123456789123'
       const replyRun = '42345678-1234-4234-8234-123456789123'
       const mainId = '52345678-1234-4234-8234-123456789123'
+      const draftId = '62345678-1234-4234-8234-123456789123'
+      const pauseId = '72345678-1234-4234-8234-123456789123'
+      let confirmed = 0
       let showMain = false, expired = false, goalRequest
       const draft = { runId, videoId: '123', kind: 'COMMENT', version: 2, state: 'DRAFT',
         items: [{ id: '42', text: '设置环境变量后请重新打开终端。', playbackMs: null }] }
@@ -47,6 +50,12 @@ async function run() {
         if (hostname !== 'localhost') return route.abort()
         if (pathname.startsWith('/api/agent/videos/mine'))
           return route.fulfill({ json: { items: [{ videoId: '123', title: 'Java 入门 · 环境安装' }] } })
+        if (pathname === '/api/agent/companion/' + draftId + '/create') {
+          expect(request.postDataJSON()).toEqual({ video: '123', sessionId: mainId, consent: true })
+          confirmed++
+          goals.push({ id: 'goal', video: '123', title: 'Java 入门', state: 'ACTIVE', version: 1, expiresUtc: '2027-02-01 12:00' })
+          return route.fulfill({ json: 'goal' })
+        }
         if (pathname === '/api/agent/companion/goal/schedule') {
           const params = new URL(request.url()).searchParams
           expect(params.get('version')).toBe(String(goals[0].version))
@@ -139,6 +148,14 @@ async function run() {
         if (pathname === '/api/agent/runs' && request.method() === 'POST') {
           if (showMain) {
             const body = request.postDataJSON()
+            if (body.message === '以后帮我盯着这期视频的评论' || body.message === '暂停视频123的关注') {
+              const creating = body.message.startsWith('以后')
+              return route.fulfill({ json: {
+                runId: creating ? draftId : pauseId, sessionId: mainId, status: 'SUCCEEDED', route: 'DIRECT',
+                preparation: { specification: { type: 'companion.goal', conditions: { action: creating ? 'CREATE' : 'PAUSED', video: '123' } } },
+                answer: { text: '请确认。', evidenceIds: [] }
+              } })
+            }
             if (body.message === '新的专题') expect(body.sessionId).toBeUndefined()
             else {
               expect(body.sessionId).toBe(mainId)
@@ -437,6 +454,29 @@ async function run() {
         await expect(input).toHaveValue('继续主会话')
         await input.press('Enter')
         await expect(page).toHaveURL(new RegExp(replyRun))
+        goals.length = 0
+        automatic = false
+        await page.goto('http://localhost/platform/companion')
+        await input.fill('以后帮我盯着这期视频的评论')
+        await input.press('Enter')
+        await button('核对视频 123 的授权范围').click()
+        await expect(page.getByLabel('授权视频')).toHaveValue('123')
+        await expect(button('授权并关注')).toBeDisabled()
+        expect(confirmed).toBe(0)
+        await page.getByLabel(/同时开启自动检查/).check()
+        await page.getByLabel(/我同意以上用途/).check()
+        await button('授权并关注').click()
+        await expect(page.getByText(/已关注视频 123，每 15 分钟/)).toBeVisible()
+        expect(confirmed).toBe(1)
+        expect(automatic).toBe(true)
+        await input.fill('暂停视频123的关注')
+        await input.press('Enter')
+        const pause = page.getByRole('button', { name: /确认暂停 · Java 入门/ })
+        await expect(pause).toBeVisible()
+        expect(goals[0].state).toBe('ACTIVE')
+        await pause.click()
+        await expect(page.getByText('《Java 入门》已暂停。')).toBeVisible()
+        expect(goals[0].state).toBe('PAUSED')
       }
       await page.close()
     }

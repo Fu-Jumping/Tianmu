@@ -149,6 +149,9 @@
                   @select="item => pickVideo(turn, item)"
                 />
                 <AnswerContent v-if="turn.snapshot?.answer" class="answer-text" :text="displayReportAnswer(turn.runId, answerPresentation(turn.snapshot.answer).text)" />
+                <slot v-if="companion && turn.runId === activeRunId && turn.snapshot?.status === 'SUCCEEDED'
+                      && turn.snapshot.route === 'DIRECT' && turn.snapshot.preparation?.specification?.type === 'companion.goal'"
+                  name="goal-draft" :proposal="turn.snapshot.preparation.specification.conditions" :run-id="turn.runId" />
                 <router-link v-if="pages && turn.snapshot?.traceId && ['SUCCEEDED','NEEDS_INPUT'].includes(turn.snapshot.status)" class="replay-link" :to="{path:'/trace',query:{traceId:turn.snapshot.traceId}}">
                   <TraceIcon name="route" :size="15" />查看执行过程 ↗
                 </router-link>
