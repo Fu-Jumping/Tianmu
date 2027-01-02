@@ -40,7 +40,7 @@ public final class MysqlCompanionChecks {
         default boolean background() { return false; }
     }
     public static final class Busy extends ConcurrentModificationException {}
-    public record Activity(String started, String outcome, int scanned, int pending) {}
+    public record Activity(String started, String outcome, int scanned, int pending, String commentThrough, String danmakuThrough) {}
     public record Quote(Source source, String text, Long playbackMs) {}
     public record Detail(List<Quote> quotes, int comments, int danmaku, boolean incomplete) {}
     private final JdbcTemplate db;
@@ -65,9 +65,9 @@ public final class MysqlCompanionChecks {
 
     public List<Activity> activity() {
         reader.verify();
-        return db.query("SELECT started_at,outcome,scanned,pending FROM agent_companion_check" + SCOPE +
+        return db.query("SELECT started_at,outcome,scanned,pending,comment_through,danmaku_through FROM agent_companion_check" + SCOPE +
                 "ORDER BY started_at DESC LIMIT 10", (r,i) -> new Activity(r.getString(1),r.getString(2),
-                r.getInt(3),r.getInt(4)),tenant,user,goal);
+                r.getInt(3),r.getInt(4),r.getString(5),r.getString(6)),tenant,user,goal);
     }
 
     public Map<UUID,String> findings() {
@@ -133,9 +133,10 @@ public final class MysqlCompanionChecks {
         return Boolean.TRUE.equals(tx.execute(status -> {
             db.update("INSERT INTO agent_companion_scan(tenant_id,owner_user_id,goal_id) VALUES(?,?,?) " +
                     "ON DUPLICATE KEY UPDATE goal_id=goal_id",tenant,user,goal);
+            boolean available = scanAvailable(db,tenant,user,goal);
             if (db.queryForObject("SELECT COUNT(*) FROM agent_companion_check"+SCOPE+"AND request_id=?",
                     Integer.class,tenant,user,goal,request)>0) return false;
-            if (!scanAvailable(db,tenant,user,goal)) throw new Busy();
+            if (!available) throw new Busy();
             db.update("UPDATE agent_companion_scan SET running=?,deadline=UTC_TIMESTAMP(6)+INTERVAL 2 MINUTE"+SCOPE,
                     request,tenant,user,goal);
             db.update("INSERT INTO agent_companion_check(tenant_id,owner_user_id,goal_id,request_id,goal_version,started_at,outcome) "+
@@ -164,7 +165,7 @@ public final class MysqlCompanionChecks {
                 reader.verify();
                 more |= Boolean.TRUE.equals(tx.execute(s -> {
                     lock(request);
-                    return ingest(source, column, after, rows, pending, isolated);
+                    return ingest(request, source, column, after, rows, pending, isolated);
                 }));
                 scanned += rows.size();
             }
@@ -255,7 +256,7 @@ public final class MysqlCompanionChecks {
 
     private record Prior(long revision,String hash,boolean pending,boolean isolated,String viewer) {}
 
-    private boolean ingest(Source source,String column,long after,List<Row> rows,Map<Key,CompanionClassifier.Item> pending,
+    private boolean ingest(String request,Source source,String column,long after,List<Row> rows,Map<Key,CompanionClassifier.Item> pending,
                            Map<Key,CompanionClassifier.Item> isolated) {
         if (rows.size()>100) throw new IllegalArgumentException("Invalid page");
         long end = rows.size()==100 ? rows.get(rows.size()-1).id() : Long.MAX_VALUE;
@@ -293,6 +294,10 @@ public final class MysqlCompanionChecks {
         // Reread pending pages after interruption; restart at zero after a sweep to catch late IDs and edits.
         long cursor = backlog ? after : rows.size()==100 ? last : 0;
         db.update("UPDATE agent_companion_scan SET "+column+"=?"+SCOPE,cursor,tenant,user,goal);
+        // Coverage describes what we read, even when pending classification pins the resume cursor.
+        String through = source==Source.COMMENT ? "comment_through" : "danmaku_through";
+        db.update("UPDATE agent_companion_check SET "+through+"=?"+SCOPE+"AND request_id=?",
+                rows.size()==100 ? last : 0,tenant,user,goal,request);
         return rows.size()==100 || cursor!=0;
     }
 }
