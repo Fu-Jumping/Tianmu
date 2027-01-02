@@ -96,17 +96,17 @@ async function run() {
         }
         if (pathname.endsWith('/events')) return route.fulfill({ contentType: 'text/event-stream', body: ': end\n\n' })
         if (pathname === '/api/agent/runs/' + replyRun) return route.fulfill({ json: {
-          runId: replyRun, sessionId, status: 'SUCCEEDED', answer: { text: '建议补充重启说明。', evidenceIds: [] }
+          runId: replyRun, sessionId, createdAt: '2027-01-02T08:42:00Z', status: 'SUCCEEDED', answer: { text: '可以在 02:05 附近补一句提醒，告诉观众先关闭原来的终端，再打开一个新窗口，输入 java -version 检查是否生效。', evidenceIds: [] }
         } })
         if (pathname === '/api/agent/runs/' + checkRun) return route.fulfill({ json: {
-          runId: checkRun, sessionId, status: 'SUCCEEDED', task: { originalQuery: '查证视频123中的问题' },
-          answer: { text: '没有展示重启终端的步骤。', evidenceIds: [] }
+          runId: checkRun, sessionId, createdAt: '2027-01-02T08:41:00Z', status: 'SUCCEEDED', task: { originalQuery: '帮我看一下这期 Java 入门教程里，为什么这么多人配置完环境变量后还是不能正常运行？' },
+          answer: { text: '视频里配置好环境变量后就直接执行了命令，没有展示重启终端的步骤。观众如果沿用之前打开的终端，可能会看到旧的环境变量。', evidenceIds: [] }
         } })
         if (pathname === '/api/agent/sessions/' + sessionId + '/messages') return route.fulfill({ json: [] })
         if (pathname === '/api/agent/runs' && request.method() === 'POST') {
           expect(request.postDataJSON()).toMatchObject({ sessionId, context: { videoId: '123' } })
-          return route.fulfill({ json: { runId: replyRun, sessionId, status: 'SUCCEEDED',
-            answer: { text: '建议补充重启说明。', evidenceIds: [] } } })
+          return route.fulfill({ json: { runId: replyRun, sessionId, createdAt: '2027-01-02T08:42:00Z', status: 'SUCCEEDED',
+            answer: { text: '可以在 02:05 附近补一句提醒，告诉观众先关闭原来的终端，再打开一个新窗口，输入 java -version 检查是否生效。', evidenceIds: [] } } })
         }
         if (pathname === '/api/agent/runs/' + runId) return route.fulfill({ json: {
           runId, status: 'SUCCEEDED', task: { originalQuery: '为视频123生成评论草稿', specification: { type: 'creator.draft', conditions: { video_id: 123 } } },
@@ -208,11 +208,12 @@ async function run() {
       await expect(page.locator('.ideas button').first()).toBeVisible()
       await button('常用提问').click()
       await button('帮我查一下').click()
-      await expect(page.getByText('没有展示重启终端的步骤。')).toBeVisible()
-      await page.locator('#assistant-message').fill('怎么改？')
+      await expect(page.getByText('视频里配置好环境变量后就直接执行了命令，没有展示重启终端的步骤。观众如果沿用之前打开的终端，可能会看到旧的环境变量。')).toBeVisible()
+      await page.locator('#assistant-message').fill('那我应该在哪个位置补充说明，怎么说更清楚？')
       await page.locator('#assistant-message').press('Enter')
-      await expect(page.getByText('建议补充重启说明。')).toBeVisible()
+      await expect(page.getByText('可以在 02:05 附近补一句提醒，告诉观众先关闭原来的终端，再打开一个新窗口，输入 java -version 检查是否生效。')).toBeVisible()
       await expect(page).toHaveURL(new RegExp('/platform/companion.*' + replyRun))
+      await expect(page.locator('.message-time')).toHaveCount(width >= 960 ? 1 : 0)
       await expect(page.locator('.fresh-turn')).toHaveCount(0)
       await expect(page.locator('.workspace-notice')).toHaveCount(0)
       if (process.env.COMPANION_SHOTS) await page.screenshot({ path: path.join(process.env.COMPANION_SHOTS, 'chat-' + width + '.png') })
@@ -225,7 +226,7 @@ async function run() {
       await audio.press('Enter')
       await expect(page.getByText('新提醒')).toHaveCount(0)
       await expect(page.getByText('3 位评论观众')).toBeVisible()
-      await expect(page.getByText('02:05 附近')).toHaveAttribute('href','/video/123?t=125')
+      await expect(page.getByRole('link', { name: '02:05 附近' })).toHaveAttribute('href','/video/123?t=125')
       await expect(page.locator('blockquote a')).toHaveCount(1)
       await expect(page.locator('blockquote').first()).toContainText('JAVA_HOME')
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
@@ -248,7 +249,7 @@ async function run() {
       await expect(page.getByText(/看过 5 条反馈/)).toBeVisible()
       await expect(page.locator('.timeline')).not.toContainText('待归类')
       await expect(page.locator('#assistant-message')).toBeHidden()
-      await expect(page.getByText('怎么改？')).toBeHidden()
+      await expect(page.getByText('那我应该在哪个位置补充说明，怎么说更清楚？')).toBeHidden()
       if (process.env.COMPANION_SHOTS) await page.screenshot({ path: path.join(process.env.COMPANION_SHOTS, 'activity-' + width + '.png') })
       await button('Echo 工作动态').click()
       await expect(page.locator('#assistant-message')).toBeVisible()

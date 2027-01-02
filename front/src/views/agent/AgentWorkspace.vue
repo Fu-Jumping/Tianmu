@@ -88,7 +88,10 @@
             class="results"
             aria-label="个人助手对话"
           >
-            <article v-for="turn in conversationTurns" :key="turn.localId || turn.runId" class="analysis-turn" :data-stream-run="turn.runId" :class="{ 'fresh-turn': turn === freshTurn }" @animationend.self="finishEntrance(turn)">
+            <article v-for="(turn, index) in conversationTurns" :key="turn.localId || turn.runId" class="analysis-turn" :data-stream-run="turn.runId" :class="{ 'fresh-turn': turn === freshTurn }" @animationend.self="finishEntrance(turn)">
+              <time v-if="desktop && startsGroup(turn, conversationTurns[index - 1])" class="message-time" :datetime="turn.snapshot.createdAt">
+                {{ messageTime.format(new Date(turn.snapshot.createdAt)) }}
+              </time>
               <div class="user-question">
                 <span>你</span>
                 <p>{{ turn.message }}<small v-if="turn.videoId && isSegmentQuestion(turn.message)" class="turn-video"> · {{ turn.videoTitle || '当前视频' }}{{ turn.playbackMs != null ? ' · ' + Math.floor(turn.playbackMs / 60000) + ':' + String(Math.floor(turn.playbackMs / 1000) % 60).padStart(2, '0') : '' }}</small></p>
@@ -233,7 +236,7 @@
         </div>
       </div>
       <div class="composer-wrap" :class="{ 'is-generating': running && !paused }">
-        <Transition name="workbench-popover"><button v-if="showJump" type="button" class="jump-to-latest" @click="jumpToLatest"><TraceIcon name="down" :size="14" />回到最新</button></Transition>
+        <Transition name="workbench-popover"><button v-if="showJump" type="button" class="jump-to-latest" @click="jumpToLatest"><TraceIcon name="down" :size="desktop ? 20 : 14" /><span :class="{ 'sr-only': desktop }">回到最新</span></button></Transition>
         <p v-if="needsInput && !pages" class="reply-hint">助手需要你补充信息</p>
         <div v-if="!companion && turns.length && !busy && (!needsInput || pages)" class="quick-suggestions" aria-label="常用提问">
           <button v-for="item in quickSuggestions" :key="item.text" type="button" @click="useSuggestion(item)">{{ item.title }}</button>
@@ -524,6 +527,13 @@ function failureLabel(code) {
 const isTerminal = terminal;
 function isSegmentQuestion(message = '') {
   return /当前(?:播放|画面|片段|视频位置)|此刻|这一(?:段|帧)|这个片段|某个片段|第\s*\d+\s*(?:秒|分钟)|\d{1,2}:\d{2}|时间点|播放位置|附近的画面/i.test(message);
+}
+const messageTime = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+function startsGroup(turn, previous) {
+  const at = Date.parse(turn.snapshot?.createdAt);
+  const before = Date.parse(previous?.snapshot?.createdAt);
+  return Number.isFinite(at) && (!Number.isFinite(before) || at - before >= 15 * 60000 ||
+    new Date(at).toDateString() !== new Date(before).toDateString());
 }
 function formatDate(value) {
   return value
@@ -2012,15 +2022,30 @@ onBeforeUnmount(() => {
   .companion .workspace-header {box-sizing:border-box;}
 }
 @media (min-width:960px) {
-  .companion .workspace-sidebar {display:flex;width:clamp(224px,19vw,276px);box-sizing:border-box;padding:28px 16px;background:#f3f4f6;border-right:1px solid #e7e8ea;}
+  .agent-workspace.companion {--workbench-paper:white;--workbench-soft:#f3f3f5;background:#f5f9f8;}
+  .companion .workspace-main {border:1px solid #e5e9e8;border-radius:16px 0 0 16px;overflow:hidden;}
+  .companion .workspace-sidebar {display:flex;width:clamp(220px,16.5vw,290px);box-sizing:border-box;padding:24px 12px;background:transparent;border:0;}
   .companion .workspace-brand {font-family:inherit;font-weight:650;font-size:20px;letter-spacing:-.5px;color:var(--workbench-ink);}
-  .companion .new-analysis {margin:26px 0 12px;border-radius:12px;padding:12px;gap:10px;}
+  .companion .new-analysis {margin:22px 0 2px;border-radius:12px;padding:12px 14px;gap:12px;background:transparent;border:0;box-shadow:none;font-size:15px;}
   .companion .history-toggle,.companion .history-close,.companion .history-heading span {display:none;}
-  .companion .workspace-header,.companion .workspace-content,.companion .composer-wrap {max-width:816px;padding-inline:32px;box-sizing:border-box;}
-  .companion .workspace-header {padding-block:24px 18px;}
-  .companion .assistant-navigation {display:flex;}
+  .companion .workspace-header,.companion .workspace-content,.companion .composer-wrap {max-width:944px;padding-inline:32px;box-sizing:border-box;}
+  .companion .workspace-header {padding-block:20px 8px;}
+  .companion .new-analysis:hover,.companion .history-list button.selected {background:#e8eeec;}
+  .companion .history-list button {border-radius:12px;}
+  .companion .message-time {display:block;text-align:center;font-size:13px;color:#737477;margin:20px 0 16px;}
+  #app .companion .user-question p,.companion .answer-text {max-width:88%;border-radius:26px;padding:10px 19px;line-height:1.48;}
+  .companion .user-question p {background:#00a4f5;color:white;font-weight:500;}
+  .companion .turn-video {color:inherit;}
+  .companion .answer-text {background:#f2f2f4;margin:0;}
+  .companion .analysis-turn {margin:0 0 16px;}
+  .companion .user-question {margin:0 0 16px;}
+  .companion .assistant-result {gap:0;}
+  .companion .jump-to-latest {width:38px;height:38px;border:1px solid #e5e5e5;padding:0;}
+  .companion .assistant-navigation {display:flex;justify-content:center;}
   .companion .composer-wrap {padding-bottom:28px;}
-  .companion .chat-composer {padding:10px 12px;border-radius:20px;background:white;box-shadow:0 4px 20px #171c2708;}
+  .companion .chat-composer {padding:8px 10px;border-radius:32px;background:white;box-shadow:0 2px 14px #171c270d;}
   .companion .chat-composer textarea {line-height:26px;}
+  .companion .composer-controls .send-button {background:#00a4f5;}
+  .companion .composer-controls .send-button:disabled {background:#83cffb;color:white;}
 }
 </style>

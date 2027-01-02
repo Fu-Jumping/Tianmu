@@ -236,12 +236,12 @@ select, input[type=search] { width: 100%; background: white; color: inherit; bor
 form {background:white;border:1px solid var(--workbench-border);border-radius:22px;}
 @media (min-width:960px) {
   .head-tools {display:none;}
-  .portrait {flex-direction:row;gap:12px;}
-  .face {width:52px;height:52px;}
-  .portrait strong {font-size:20px;background:none;border:0;box-shadow:none;margin:0;padding:0;align-items:start;}
-  .dock {flex-direction:column;border:0;box-shadow:none;background:none;border-radius:0;margin:0 0 30px;padding:0;gap:4px;}
+  .face {width:62px;height:62px;}
+  .portrait strong {flex-direction:row;gap:6px;align-items:center;font-size:17px;border-radius:22px;margin-top:3px;padding:3px 10px 3px 13px;background:white;box-shadow:none;}
+  .portrait strong::after {content:"›";color:#83878b;}
+  .dock {flex-direction:column;border:0;box-shadow:none;background:none;border-radius:0;margin:0 0 30px;padding:0;gap:1px;}
   .dock button {flex:none;width:100%;justify-content:flex-start;gap:12px;border-radius:12px;padding-inline:14px;}
-  .dock button[aria-pressed=true] {background:#e5e8ec;font-weight:600;}
+  .dock button[aria-pressed=true] {background:#e8eeec;font-weight:500;}
   .panel :deep(.composer-wrap) {display:none;}
 }
 </style>
