@@ -204,6 +204,7 @@ async function run() {
           return route.fulfill({ status: 204 })
         }
         if (removed && pathname === '/api/agent/companion/goal/evidence/first') return route.fulfill({ json: {
+          actions: [{ runId, action: 'COMMENT', status: 'SUCCEEDED', draftState: 'PUBLISHING' }],
           quotes: [{ source: 'COMMENT', text: '只剩这条评论' }], comments: 1, danmaku: 0, incomplete: true
         } })
         if (pathname === '/api/agent/companion/goal/evidence/first') return route.fulfill({ json: {
@@ -342,6 +343,8 @@ async function run() {
       removed = true
       await audio.click()
       await expect(page.getByText('只剩这条评论', { exact: false })).toBeVisible()
+      await page.getByText('最近处理 · 作者评论 · 发送结果待核对').click()
+      await expect(page.getByRole('link', { name: '作者评论 · 发送结果待核对 · 查看对话' })).toHaveAttribute('href', new RegExp(runId))
       await expect(page.getByText('1 位评论观众')).toBeVisible()
       await expect(page.getByText('3 位评论观众')).toHaveCount(0)
       await expect(page.locator('blockquote a')).toHaveCount(0)

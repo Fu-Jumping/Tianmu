@@ -57,6 +57,13 @@
           <p v-if="detailError" role="alert">原话暂时无法核对，请重新展开。</p>
           <p v-else-if="!detail">正在核对原话…</p>
           <template v-else>
+            <details v-if="detail.actions?.length" class="history">
+              <summary>最近处理 · {{ actionLabel(detail.actions[0]) }}</summary>
+              <router-link v-for="entry in detail.actions" :key="entry.runId"
+                :to="{ name: 'Companion', query: { runId: entry.runId, videoId: goal.video } }">
+                {{ actionLabel(entry) }} · 查看对话
+              </router-link>
+            </details>
             <p v-if="detail.incomplete">只显示本次核实的依据，最多 12 条。已删除或变更的内容不计入。</p>
             <p v-if="!detail.quotes.length">原依据已失效，请重新检查。</p>
             <template v-else>
@@ -130,6 +137,12 @@ import CompanionFollowup from './CompanionFollowup.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { companionCheck, companionGoals, companionInbox, handleFinding } from '@/api/agent'
 
+function actionLabel({ action, status, draftState }) {
+  const kind = { CHECK: '查证', COMMENT: '作者评论', DANMAKU: '作者弹幕' }[action]
+  const draft = { DRAFT: '草稿待确认', PUBLISHING: '发送结果待核对', PUBLISHED: '已发送' }[draftState]
+  const result = { SUCCEEDED: action === 'CHECK' ? '已完成' : '未生成草稿', NEEDS_INPUT: '待补充', FAILED: '未完成', CANCELLED: '已取消', WAITING_OPERATION: '待确认' }[status]
+  return kind + ' · ' + (draft || result || '进行中')
+}
 const labels = { AUTO_LIMIT: '自动检查额度已用完，仍可手动检查', FAILED: '检查失败，请重试', RUNNING: '正在检查', MORE: '还有反馈待核对', DEFERRED: '今天的检查次数已用完，明天继续', DONE: '检查完成' }
 const props = defineProps({ goals: { type: Array, required: true }, chatting: Boolean, activity: Boolean, sessionId: String })
 const selected = ref(props.goals[0].id)
@@ -439,6 +452,8 @@ h3 {font-size:22px;font-weight:650;line-height:42px;margin:0 0 18px;}
 }
 .tools {margin:16px 0 4px;flex-wrap:wrap;}
 .tools select {border:0;background:transparent;width:auto;max-width:65%;padding:5px;}
+.history {margin:10px 0;}
+.history a {display:block;padding:6px;}
 summary {cursor:pointer;padding:6px 0;}
 .options {position:relative;}
 .options summary {list-style:none;padding:6px 9px;}

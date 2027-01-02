@@ -1479,10 +1479,20 @@ class MysqlStorageIntegrationTest {
     }
     @Test void creatorConfirmationHasOneWriterAcrossRestartAndLostResponse() throws Exception {
         var run = create("creator confirmation");
+        var actions = new MysqlCompanionActions(source);
+        var goal = new MysqlCompanionSchedule.Goal(UUID.randomUUID(),1,1001,owner.tenantId(),owner.userId());
+        var request = UUID.randomUUID();
+        var finding = UUID.randomUUID();
+        actions.reserve(goal,finding,"COMMENT",request,null,run.sessionId);
+        assertTrue(actions.recent(goal,finding).isEmpty());
+        actions.link(goal,request,run.id);
+        assertTrue(actions.recent(goal,UUID.randomUUID()).isEmpty());
+        assertTrue(actions.recent(new MysqlCompanionSchedule.Goal(goal.id(),1,1001,goal.tenant(),"other"),finding).isEmpty());
         var store = new MysqlCreatorDraftStore(source,mapper);
         var draft = new CreatorDraft(run.id,owner.tenantId(),owner.userId(),"1001","COMMENT","DRAFT",
                 List.of(new CreatorDraft.Item("123","draft",null)));
         store.create(draft);
+        assertEquals("DRAFT",actions.recent(goal,finding).get(0).draftState());
         var edited = List.of(new CreatorDraft.Item("123","confirmed",null));
         var frozen = draft.with("PUBLISHING",edited);
         var port = mock(CreatorPublicationPort.class);
@@ -1506,11 +1516,18 @@ class MysqlStorageIntegrationTest {
         } finally { release.countDown(); }
         writer.get();
         assertEquals(frozen,second.status(run.id,owner));
+        assertEquals("PUBLISHING",actions.recent(goal,finding).get(0).draftState());
         assertThrows(AgentException.class,()->second.confirm(run.id,"1001",0L,draft.items(),owner));
         when(port.published(frozen,owner)).thenReturn(true);
         assertEquals("PUBLISHED",second.status(run.id,owner).state());
         assertEquals("PUBLISHED",first.confirm(run.id,"1001",0L,edited,owner).state());
         verify(port,times(1)).publish(any(),any());
+        var renewed = new MysqlCompanionSchedule.Goal(goal.id(),2,1001,goal.tenant(),goal.user());
+        assertEquals(1,actions.recent(renewed,finding).size());
+        assertEquals("PUBLISHED",actions.recent(renewed,finding).get(0).draftState());
+        faq(run);
+        repository.deleteSession(run.sessionId,owner);
+        assertTrue(actions.recent(goal,finding).isEmpty());
     }
 
     @Test void creatorDraftCasSurvivesReloadAndSessionDeletionRemovesIt() {
