@@ -301,6 +301,16 @@ class CreatorInteractionTest {
         verify(video,times(1)).analyze(anyLong(),any(),any(),anyString(),any(),any());
     }
 
+    @Test void clarificationKeepsFeedbackTaskWithoutForcingAReport() {
+        var meaning=TaskMeaning.defaults();
+        var query="分析一下这期教程，大家卡在哪？\n用户补充：视频1001";
+        assertEquals("comments.analysis",meaning.resolve(query,LocalDate.now()).type());
+        assertFalse(CommentAnalysisTask.requested("只看画面，分析视频1001，大家卡在哪？"));
+        assertFalse(CommentAnalysisTask.requested("分析视频1001的画面"));
+        assertFalse(CommentAnalysisTask.requested("分析视频1001的弹幕，大家卡在哪？"));
+        assertFalse(CommentAnalysisTask.requested("不要看评论，分析视频1001，大家卡在哪？"));
+    }
+
     @Test void findingRunsKeepQuotedInstructionsOutOfRouting() throws Exception {
         for (var action : CompanionCheckService.Action.values()) {
             String message = action.message(1001);
