@@ -30,8 +30,14 @@ jobs:
       - run: npm ci
       - run: npm run test:agent
       - run: npm run build
-      - run: npm run build:pages
       - run: npx playwright install --with-deps --only-shell chromium
+      - name: Check the authenticated companion on the regular site
+        env:
+          VUE_APP_COMPANION: 'true'
+        run: |
+          npm run build
+          node scripts/check-companion.cjs
+      - run: npm run build:pages
       - run: npm run test:browser
       - name: Save browser report and screenshots
         if: always()
