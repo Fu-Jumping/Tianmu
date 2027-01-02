@@ -1,9 +1,9 @@
 <template>
   <AgentWorkspace companion creator @show-chat="openTab('feed')" :class="{ panel: settings || editing || tab === 'activity' }">
     <template #controls="{ newChat, busy: running }">
-      <button class="portrait" aria-label="Echo 工作动态" :title="tab === 'activity' ? '返回发现' : '查看动态'" :aria-expanded="tab === 'activity'" @click="openTab(tab === 'activity' ? 'feed' : 'activity')">
+      <button class="portrait" aria-label="Echo Dots 工作动态" :title="tab === 'activity' ? '返回发现' : '查看动态'" :aria-expanded="tab === 'activity'" @click="openTab(tab === 'activity' ? 'feed' : 'activity')">
         <span class="face"><img src="@/assets/companion.jpg" alt="" width="78" height="78"></span>
-        <strong>Echo<small v-if="running">正在处理…</small></strong>
+        <strong>Echo Dots<small v-if="running">正在处理…</small></strong>
       </button>
       <div class="head-tools">
         <button aria-label="新对话" title="新对话" :disabled="running" @click="newChat"><EditPen /></button>
@@ -32,11 +32,11 @@
       </nav>
     </template>
     <template #opening="{ busy: chatting }">
-    <section ref="home" class="companion" aria-label="常驻搭档">
+    <section ref="home" class="companion" aria-label="Echo Dots">
     <p v-if="error" role="alert">{{ error }} <button @click="refresh" :disabled="busy">刷新</button></p>
     <template v-if="!settings && !editing && !busy && !error">
       <CompanionFindings v-if="active.length" :activity="tab === 'activity'" :goals="active" :chatting="chatting" />
-      <p v-else class="empty">{{ goals.length ? '暂时没有关注中的视频。你可以在任务里恢复关注。' : '我是 Echo，想先看哪期视频的反馈？' }}</p>
+      <p v-else class="empty">{{ goals.length ? '暂时没有关注中的视频。你可以在任务里恢复关注。' : '我是 Echo Dots，想先看哪期视频的反馈？' }}</p>
     </template>
     <div v-if="!editing && !busy && !error && (settings || !goals.length)" class="task-heading">
       <h2 v-if="settings">关注的视频</h2>
