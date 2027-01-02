@@ -4,6 +4,8 @@
 
 ## 文件
 
+- [Echo Dots 8.9 小型验收集](dots-8.9.md)包含 24 个合成场景，覆盖对话、任务、离线投递、追问、记忆与发布确认。
+
 - [Qwen4 视频运营实测](baselines/qwen4-video-ops.md)记录 11 道弹幕运营问题的本地复测方法、工具调用、耗时及逐题回答。
 
 - [Harness E7–E8 实验报告](baselines/harness-e78.md)、[逐轮性能](baselines/harness-e7.csv)、[报告核对](baselines/harness-e8.csv)和[模型用量](baselines/harness-e8-cost.csv)分开记录策略序列化、部分 Flash 实测与本地固定回复回放。
