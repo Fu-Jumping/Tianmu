@@ -66,12 +66,16 @@ public final class CompanionClassifier {
             require(prior.isNull() || id != null && used.add(id));
             if (id == null) {
                 for (Item item : items) {
-                    require(!title.equals(item.text().strip()) && (item.parent() == null || !title.equals(item.parent().strip())));
+                    if (title.equals(item.text().strip()) || item.parent()!=null && title.equals(item.parent().strip())) {
+                        title = title.matches(".*(声音|音量|听不清|人声).*") ? "观众反馈音频清晰度问题"
+                                : "CODE_ERROR".equals(group.path("signal").textValue()) ? "观众指出代码可能有误" : "观众反馈待核对的问题";
+                        break;
+                    }
                 }
             }
             List<Integer> ids = claim(group.path("ids"), seen, items.size());
             require(!ids.isEmpty());
-            groups.add(new Group(title, id, ids, Signal.valueOf(group.path("signal").textValue())));
+            groups.add(new Group(title, id, ids, signal(group.path("signal").textValue())));
         }
         claim(root.path("skip"), seen, items.size());
         require(seen.cardinality() == items.size());
@@ -91,7 +95,16 @@ public final class CompanionClassifier {
         return List.copyOf(result);
     }
 
+    public static final class InvalidBatch extends IllegalArgumentException {
+        private InvalidBatch() { super("Invalid companion batch"); }
+    }
+
+    private static Signal signal(String value) {
+        try { return Signal.valueOf(value); }
+        catch (IllegalArgumentException invalid) { throw new InvalidBatch(); }
+    }
+
     private static void require(boolean valid) {
-        if (!valid) throw new IllegalArgumentException("Invalid companion batch");
+        if (!valid) throw new InvalidBatch();
     }
 }
